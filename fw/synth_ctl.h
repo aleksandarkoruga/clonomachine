@@ -48,6 +48,8 @@ struct sy_voice {
     struct sy_env env[3];
     struct sy_lfo lfo[4];
     int lev[2];                    /* mip level per oscillator (0: choose afresh) */
+    int32_t posq[2];               /* table position per oscillator (frames Q16), slewed */
+    const void* ptab[2];           /* the table it was for (a new table jumps) */
     int idle_written;
     int32_t fkey[4][4];            /* each filter slot's last inputs (coefficients only when they move) */
 };
@@ -88,6 +90,10 @@ void sy_set_knob(struct sy_state* s, int p, int32_t knob_q16);
 void sy_set_cc(struct sy_state* s, int p, int v127);
 void sy_set_natural(struct sy_state* s, int p, int32_t x_q16);   /* OSC: natural units x 2^16 */
 int32_t sy_natural_q16(const struct sy_state* s, int p);
+int32_t sy_knob_of(int p, double natural);           /* natural units -> knob Q16 (no state) */
+double sy_natural_of(int p, int32_t knob);           /* and back */
+int32_t sy_default_knob(int p);
+int sy_param_is_int(int p);
 void sy_set_bpm(struct sy_state* s, uint32_t bpm_milli);
 void sy_note_on(struct sy_state* s, int note, int vel127, int degree);
 void sy_note_off(struct sy_state* s, int note, int degree);

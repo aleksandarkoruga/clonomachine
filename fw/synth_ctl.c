@@ -118,6 +118,9 @@ static uint32_t rnd32(struct sy_state* s) {
 #define A_FPROG(t) ((uint32_t)((1 << 11) | (2 << 9) | (t)))
 #define A_W(v, t) ((uint32_t)((2 << 11) | ((v) * 4 + (t))))
 #define A_AMP(v) ((uint32_t)((2 << 11) | 16 | (v)))
+#define POS_SLEW 65536   /* frames per tick, Q16 */
+#define LIVE_ENV 22938   /* the live attack / length range on the envelope knobs: +-0.35 */
+#define POLY_GAIN 37837  /* 1/sqrt(SY_VOICES), Q16 */
 
 static void W(struct sy_state* s, uint32_t a, uint32_t d) {
     a &= 8191;
@@ -142,9 +145,14 @@ static int32_t lin_q16(int p, int32_t k) { /* an SK_LIN parameter at knob k, nat
 static void env_derive(struct sy_state* s, int e) {
     const double dt = (double)SY_TICK * 65536.0 / s->fs_q16;
     const int b = SP_ENV1A + 5 * e;
-    const double a = nat_of(b, s->knob[b] / 65536.0), h = nat_of(b + 1, s->knob[b + 1] / 65536.0),
-                 d = nat_of(b + 2, s->knob[b + 2] / 65536.0), su = nat_of(b + 3, s->knob[b + 3] / 65536.0),
-                 r = nat_of(b + 4, s->knob[b + 4] / 65536.0);
+    /* the live controls move the attack and the decay + release on the knob (+-0.35: the
+       default attack 0.5 ms reaches ~0.6 s, a 0.2 s release ~2 s) */
+    const int32_t la = mul16(lin_q16(SP_LIVEATTACK, s->knob[SP_LIVEATTACK]), LIVE_ENV),
+                  ll = mul16(lin_q16(SP_LIVELENGTH, s->knob[SP_LIVELENGTH]), LIVE_ENV);
+    const double a = nat_of(b, clampi(s->knob[b] + la, 0, 65536) / 65536.0), h = nat_of(b + 1, s->knob[b + 1] / 65536.0),
+                 d = nat_of(b + 2, clampi(s->knob[b + 2] + ll, 0, 65536) / 65536.0),
+                 su = nat_of(b + 3, s->knob[b + 3] / 65536.0),
+                 r = nat_of(b + 4, clampi(s->knob[b + 4] + ll, 0, 65536) / 65536.0);
     struct sy_envp* E = &s->envp[e];
     E->atk_step = a > dt ? (int32_t)(dt / a * ONE24) : ONE24;
     if (E->atk_step < 1) E->atk_step = 1;
@@ -214,6 +222,9 @@ static void slot_models(struct sy_state* s);
 static void param_changed(struct sy_state* s, int p) {
     if (p >= SP_ENV1A && p <= SP_ENV3R)
         env_derive(s, (p - SP_ENV1A) / 5);
+    else if (p == SP_LIVEATTACK || p == SP_LIVELENGTH)
+        for (int e = 0; e < 3; ++e)
+            env_derive(s, e);
     else if (p >= SP_LFO1SHAPE && p <= SP_LFO4PHASE)
         lfo_derive(s, (p - SP_LFO1SHAPE) / 7);
     else if (p == SP_PORTA)
@@ -241,10 +252,11 @@ void sy_set_knob(struct sy_state* s, int p, int32_t k) {
 }
 void sy_set_cc(struct sy_state* s, int p, int v) { sy_set_knob(s, p, (v & 127) * 65536 / 127); }
 
-void sy_set_natural(struct sy_state* s, int p, int32_t xq) {
+/* natural units -> the knob (Q16, 0..65536); integers land exactly on their step */
+int32_t sy_knob_of(int p, double x) {
     if (p < 0 || p >= SP_NUM)
-        return;
-    const double x = xq / 65536.0, lo = P[p].lo, hi = P[p].hi;
+        return 0;
+    const double lo = P[p].lo, hi = P[p].hi;
     double k;
     switch (P[p].kind) {
     case SK_EXP: k = x <= lo ? 0 : d_log(x / lo) / d_log(hi / lo); break;
@@ -255,13 +267,29 @@ void sy_set_natural(struct sy_state* s, int p, int32_t xq) {
     }
     default: k = (x - lo) / (hi - lo); break;
     }
-    if (P[p].kind == SK_INT) { /* exactly the step asked for */
+    if (k < 0) k = 0;
+    if (k > 1) k = 1;
+    if (P[p].kind == SK_INT) {
         const double steps = hi - lo;
         const int st = (int)(k * steps + 0.5);
-        sy_set_knob(s, p, (int32_t)((st * 65536.0) / steps + 0.5));
-        return;
+        return (int32_t)((st * 65536.0) / steps + 0.5);
     }
-    sy_set_knob(s, p, (int32_t)(k * 65536.0 + 0.5));
+    return (int32_t)(k * 65536.0 + 0.5);
+}
+double sy_natural_of(int p, int32_t knob) {
+    if (p < 0 || p >= SP_NUM)
+        return 0;
+    if (P[p].kind == SK_INT)
+        return (int)P[p].lo + (int)(((int64_t)knob * (int)(P[p].hi - P[p].lo) + 32768) >> 16);
+    return nat_of(p, knob / 65536.0);
+}
+int32_t sy_default_knob(int p) { return sy_knob_of(p, P[p].def); }
+int sy_param_is_int(int p) { return p >= 0 && p < SP_NUM && P[p].kind == SK_INT; }
+
+void sy_set_natural(struct sy_state* s, int p, int32_t xq) {
+    if (p < 0 || p >= SP_NUM)
+        return;
+    sy_set_knob(s, p, sy_knob_of(p, xq / 65536.0));
 }
 int32_t sy_natural_q16(const struct sy_state* s, int p) {
     if (P[p].kind == SK_INT)
@@ -322,14 +350,7 @@ void sy_init(struct sy_state* s, uint32_t fs_q16, sy_write_fn wr) {
     s->inc_a4 = (uint32_t)(((uint64_t)440 << 47) / fs_q16);
     s->limit_inc = (uint32_t)((43200.0 * 65536.0 / (2.0 * fs_q16)) * 4294967296.0);
     for (int p = 0; p < SP_NUM; ++p) {
-        double k;
-        const double lo = P[p].lo, hi = P[p].hi, d = P[p].def;
-        switch (P[p].kind) {
-        case SK_EXP: k = d_log(d / lo) / d_log(hi / lo); break;
-        case SK_CUBE: k = d <= lo ? 0 : d_exp(d_log((d - lo) / (hi - lo)) / 3); break;
-        default: k = (d - lo) / (hi - lo); break;
-        }
-        s->knob[p] = clampi((int32_t)(k * 65536.0 + 0.5), 0, 65536);
+        s->knob[p] = sy_default_knob(p);
         if (P[p].mod)
             s->dst_param[++s->ndst] = (uint8_t)p;
     }
@@ -666,11 +687,17 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
     /* the mod matrix: knob deltas */
     int32_t K[SP_NUM];
     memcpy(K, s->knob, sizeof(K));
+    /* the live controls: cutoff +-half the knob (5 octaves), both table positions +-half, the
+       mod routes' amounts x 0..2 */
+    K[SP_CUTOFF] += lin_q16(SP_LIVECUTOFF, s->knob[SP_LIVECUTOFF]) / 2;
+    const int32_t lpos = lin_q16(SP_LIVEPOS, s->knob[SP_LIVEPOS]) / 2, lmod = lin_q16(SP_LIVEMOD, s->knob[SP_LIVEMOD]);
+    K[SP_A_POS] += lpos;
+    K[SP_B_POS] += lpos;
     for (int i = 0; i < 8; ++i) {
         const int sr = ival(s, SP_MOD1SRC + 3 * i), d = ival(s, SP_MOD1DST + 3 * i);
         if (sr <= 0 || sr >= SYS_NUM || d <= 0 || d > s->ndst)
             continue;
-        const int32_t amt = lin_q16(SP_MOD1AMT + 3 * i, s->knob[SP_MOD1AMT + 3 * i]);
+        const int32_t amt = mul16(lin_q16(SP_MOD1AMT + 3 * i, s->knob[SP_MOD1AMT + 3 * i]), lmod);
         K[s->dst_param[d]] += mul16(amt, src[sr]);
     }
     for (int d = 1; d <= s->ndst; ++d)
@@ -678,7 +705,7 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
 
     /* pitch: the note (glided), bend, the pitch parameter */
     const int32_t bend = (int32_t)(((int64_t)s->bend * ival(s, SP_BENDRANGE)) << 16 >> 13);
-    const int32_t pitch = v->pitch + bend + lin_q16(SP_PITCH, K[SP_PITCH]);
+    const int32_t pitch = v->pitch + bend + lin_q16(SP_PITCH, K[SP_PITCH]) + (ival(s, SP_LIVETUNE) << 16);
     const int filt = ival(s, SP_FILT_ON);
     int xm[2];
     for (int o = 0; o < 2; ++o)
@@ -735,7 +762,16 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
         const int logn = lev <= 2 ? 11 - lev : 8;
         W(s, A_OSC(oi, 9), T->lvl[lev] | (uint32_t)logn << 25);
         W(s, A_OSC(oi, 16), (uint32_t)(T->frames - 1));
-        W(s, A_OSC(oi, 8), (uint32_t)(((T->frames - 1) * (int64_t)K[SP_A_POS + b])) | (uint32_t)ival(s, SP_A_SMOOTH + b) << 24);
+        /* the position moves at most a frame per tick: the oscillator's two frame buffers then
+           always hold one of the frames it needs (a bigger jump replaces both and it drops out
+           until they are loaded: the clicks of a fast LFO on the position) */
+        const int32_t want = (int32_t)((T->frames - 1) * (int64_t)K[SP_A_POS + b]);
+        if (note_on || v->ptab[o] != (const void*)T)
+            v->posq[o] = want;
+        else
+            v->posq[o] += clampi(want - v->posq[o], -POS_SLEW, POS_SLEW);
+        v->ptab[o] = T;
+        W(s, A_OSC(oi, 8), (uint32_t)v->posq[o] | (uint32_t)ival(s, SP_A_SMOOTH + b) << 24);
         W(s, A_OSC(oi, 15), (uint32_t)K[SP_A_LEVEL + b] & 0x3FFFF);
         uint32_t mode = (uint32_t)w1 | (uint32_t)w2 << 5 | (uint32_t)(uni - 1) << 10 |
                         (uint32_t)(filt && ival(s, SP_A_FILT + b)) << 12 | 1u << 14;
@@ -788,7 +824,9 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
         W(s, A_W(vi, 3), (uint32_t)mul16(sx, sy) & 0x3FFFF);
     }
     /* gain: envelope 1 x velocity x volume */
-    const int32_t amp = mul16(mul16(mul16(v->env[0].v >> 8, v->vel), K[SP_VOLUME]), TRIM);
+    int32_t amp = mul16(mul16(mul16(v->env[0].v >> 8, v->vel), K[SP_VOLUME]), TRIM);
+    if (!ival(s, SP_MONO)) /* poly: headroom for the voices together (1/sqrt(3)) */
+        amp = mul16(amp, POLY_GAIN);
     W(s, A_AMP(vi), (uint32_t)amp & 0x3FFFF);
 }
 

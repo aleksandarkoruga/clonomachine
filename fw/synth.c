@@ -17,6 +17,7 @@
 #include "scales.h"
 #include "slot.h"
 #include "synth_ctl.h"
+#include "synth_preset.h"
 #include "synth_wt.h"
 
 #ifdef CSR_SAMPLER_SYNTH_CMD_DATA_ADDR
@@ -25,6 +26,7 @@
 
 static struct sy_state g_sy;
 static int g_on;
+static int iparam(int p) { return (sy_natural_q16(&g_sy, p) + 32768) >> 16; } /* an integer parameter */
 static uint32_t g_tick_at;
 #define WT_BASE ((uint32_t)((MAIN_RAM_SIZE - (SYNTH_TABLE_MB << 20)) / 2)) /* words */
 #define WT_END ((uint32_t)(MAIN_RAM_SIZE / 2))
@@ -49,7 +51,8 @@ int synth_present(void) { return 1; }
  * Without tables on the card a few shapes are built here instead (all resident). */
 #define WT_REGIONS 4
 #define WT_REGION_WORDS (1u << 20)
-#define WT_CAT 128
+#define WT_CAT 2048          /* 16 banks of 128 (aBank / bBank): the file number is the index */
+#define WT_BANK 128
 #define WT_SLICE (4u << 10)  /* words per main-loop slice (8 KB, ~2.5 ms of SD) */
 
 struct wtl_head {
@@ -113,26 +116,36 @@ static void load_builtins(void) {
     }
 }
 
-/* the catalog: the table files in the order of their numbers (= the table index), names from the
-   file names; a header is read when its table loads (boot stays quick with many files) */
+/* the catalog: each table file at its number (the table index: bank * 128 + table), names from
+   the file names; a number without a file is a gap. A header is read when its table loads (boot
+   stays quick with many files). */
 static void scan_tables(void) {
     g_ncat = 0;
+    for (int i = 0; i < WT_CAT; ++i) {
+        g_cat[i].file[0] = g_cat[i].name[0] = 0;
+        g_cat[i].frames = 0xFFFF;
+        g_cat[i].num = i;
+    }
     if (!samples_card_ok())
         return;
     DIR dj;
     FILINFO fi;
     if (f_opendir(&dj, WT_DIR) != FR_OK)
         return;
-    while (g_ncat < WT_CAT && f_readdir(&dj, &fi) == FR_OK && fi.fname[0]) {
+    while (f_readdir(&dj, &fi) == FR_OK && fi.fname[0]) {
         const size_t L = strlen(fi.fname);
-        if ((fi.fattrib & AM_DIR) || fi.fname[0] == '.' || L < 5 || L >= sizeof(g_cat[0].file))
+        if ((fi.fattrib & AM_DIR) || fi.fname[0] < '0' || fi.fname[0] > '9' || L < 5 || L >= sizeof(g_cat[0].file))
             continue;
         const char* e = fi.fname + L - 4;
         if (e[0] != '.' || (e[1] | 32) != 'w' || (e[2] | 32) != 't' || (e[3] | 32) != 'l')
             continue;
-        struct wt_entry* c = &g_cat[g_ncat++];
+        const int num = atoi(fi.fname);
+        if (num < 0 || num >= WT_CAT || g_cat[num].file[0])
+            continue; /* out of range, or a second file with that number: the first stays */
+        struct wt_entry* c = &g_cat[num];
+        if (num + 1 > g_ncat)
+            g_ncat = num + 1;
         strcpy(c->file, fi.fname);
-        c->num = atoi(fi.fname);
         const char* nm = fi.fname;
         while (*nm >= '0' && *nm <= '9')
             ++nm;
@@ -145,14 +158,6 @@ static void scan_tables(void) {
         c->frames = 0;
     }
     f_closedir(&dj);
-    for (int i = 1; i < g_ncat; ++i) /* by number, then name (insertion sort) */
-        for (int j = i; j > 0 && (g_cat[j - 1].num > g_cat[j].num ||
-                                  (g_cat[j - 1].num == g_cat[j].num && strcmp(g_cat[j - 1].file, g_cat[j].file) > 0));
-             --j) {
-            struct wt_entry t = g_cat[j];
-            g_cat[j] = g_cat[j - 1];
-            g_cat[j - 1] = t;
-        }
 }
 
 static int resident(int entry) {
@@ -176,9 +181,15 @@ static void use_resident(int o) {
 static void table_request(int o) {
     if (g_builtin || !g_ncat)
         return;
-    int idx = sy_natural_q16(&g_sy, o ? SP_B_TABLE : SP_A_TABLE) >> 16;
+    /* bank * 128 + table; a bank past the catalogue's end: its last bank */
+    int base = iparam(o ? SP_B_BANK : SP_A_BANK) * WT_BANK;
+    if (base >= g_ncat)
+        base = (g_ncat - 1) / WT_BANK * WT_BANK;
+    int idx = base + iparam(o ? SP_B_TABLE : SP_A_TABLE);
     if (idx >= g_ncat)
         idx = g_ncat - 1;
+    if (!g_cat[idx].file[0]) /* a gap in the numbers: the table plays on */
+        return;
     if (idx == g_want[o])
         return;
     g_dir[o] = idx < g_want[o] ? -1 : 1;
@@ -278,6 +289,184 @@ static void tables_service(void) {
     busy = 0;
 }
 
+/* ---- presets ------------------------------------------------------------------------------
+ * /presets/NNN_name.json (fw/synth_preset.h). presetA and presetB pick two by number (a program
+ * change on the synth channel picks A and morphs back to it), the patch is their morph
+ * (presetMorph). A preset is read when its number is picked (a few ms of SD in the main loop);
+ * "synth save" writes the current patch: with the MIDI map's "Send to board" the board's only
+ * writes to the card, and only on request. Preset 0, when the card has it, is the power-up sound. */
+#define PR_DIR "/presets"
+#define PR_MAX 128
+static char g_pfile[PR_MAX][48];   /* file names by number, "" none */
+static struct sy_preset g_pr[2];   /* A, B */
+static int g_pr_num[2] = {-1, -1}; /* the numbers g_pr was read for (also when there was no file) */
+static int g_pr_dirty;             /* the morph needs applying */
+static char g_pbuf[8192];
+
+static void scan_presets(void) {
+    memset(g_pfile, 0, sizeof(g_pfile));
+    if (!samples_card_ok())
+        return;
+    DIR dj;
+    FILINFO fi;
+    if (f_opendir(&dj, PR_DIR) != FR_OK)
+        return;
+    while (f_readdir(&dj, &fi) == FR_OK && fi.fname[0]) {
+        const size_t L = strlen(fi.fname);
+        if ((fi.fattrib & AM_DIR) || L < 6 || L >= sizeof(g_pfile[0]) || fi.fname[0] < '0' || fi.fname[0] > '9')
+            continue;
+        const char* e = fi.fname + L - 5;
+        if (e[0] != '.' || (e[1] | 32) != 'j' || (e[2] | 32) != 's' || (e[3] | 32) != 'o' || (e[4] | 32) != 'n')
+            continue;
+        const int n = atoi(fi.fname);
+        if (n >= 0 && n < PR_MAX)
+            strcpy(g_pfile[n], fi.fname);
+    }
+    f_closedir(&dj);
+}
+
+/* the name part of a preset file name: NNN_name.json -> name */
+static void preset_file_name(int n, char* out, int len) {
+    const char* f = g_pfile[n];
+    while (*f >= '0' && *f <= '9')
+        ++f;
+    if (*f == '_')
+        ++f;
+    int k = 0;
+    for (; f[k] && strcmp(f + k, ".json") && k < len - 1; ++k)
+        out[k] = f[k];
+    out[k] = 0;
+}
+
+static void preset_load(int o, int n) {
+    g_pr[o].valid = 0;
+    g_pr_num[o] = n;
+    if (n < 0 || n >= PR_MAX || !g_pfile[n][0])
+        return;
+    char path[64];
+    snprintf(path, sizeof(path), PR_DIR "/%s", g_pfile[n]);
+    FIL f;
+    UINT got = 0;
+    if (f_open(&f, path, FA_READ) != FR_OK)
+        return;
+    const FRESULT r = f_read(&f, g_pbuf, sizeof(g_pbuf) - 1, &got);
+    f_close(&f);
+    if (r != FR_OK)
+        return;
+    char err[48];
+    g_pr[o].num = n;
+    if (!spr_parse(&g_pr[o], g_pbuf, (int)got, err, sizeof(err)))
+        printf("synth: %s: %s\n", path, err);
+}
+
+static void table_by_name(int o, const char* name);
+static void after_param(int p);
+
+/* the morph of A and B onto the patch (the saved parameters and the tables) */
+static void presets_apply(void) {
+    if (!g_pr[0].valid && !g_pr[1].valid)
+        return;
+    const int32_t m = g_sy.knob[SP_PRESETMORPH];
+    int32_t K[SP_NUM];
+    memcpy(K, g_sy.knob, sizeof(K));
+    spr_morph(&g_pr[0], &g_pr[1], m, K);
+    for (int p = 0; p < SP_NUM; ++p)
+        if (spr_saved(p) && K[p] != g_sy.knob[p]) {
+            sy_set_knob(&g_sy, p, K[p]);
+            after_param(p);
+        }
+    for (int o = 0; o < 2; ++o) {
+        const char* t = spr_table(&g_pr[0], &g_pr[1], m, o);
+        if (t[0])
+            table_by_name(o, t);
+    }
+}
+
+static void presets_service(void) {
+    for (int o = 0; o < 2; ++o) {
+        const int n = iparam(o ? SP_PRESETB : SP_PRESETA);
+        if (n != g_pr_num[o]) {
+            preset_load(o, n);
+            g_pr_dirty = 1;
+        }
+    }
+    if (g_pr_dirty) {
+        g_pr_dirty = 0;
+        presets_apply();
+    }
+}
+
+/* the table oscillator o plays now, by name ("" none) */
+static const char* table_now(int o) {
+    if (g_builtin) {
+        const int i = iparam(o ? SP_B_TABLE : SP_A_TABLE);
+        return i < g_nbi ? g_bi[i].name : "";
+    }
+    return g_want[o] >= 0 ? g_cat[g_want[o]].name : "";
+}
+
+static void preset_save(int n, const char* name) {
+    if (n < 0 || n >= PR_MAX || !samples_card_ok()) {
+        puts("PRESET ERROR no card or number out of 0..127");
+        return;
+    }
+    char nm[33];
+    spr_clean_name(nm, sizeof(nm), (name && *name) ? name : "preset");
+    const int len = spr_write(g_pbuf, sizeof(g_pbuf), g_sy.knob, n, nm, table_now(0), table_now(1));
+    if (!len) {
+        puts("PRESET ERROR too long");
+        return;
+    }
+    f_mkdir(PR_DIR); /* fails harmlessly when it exists */
+    char path[64];
+    if (g_pfile[n][0]) { /* the number's old file (maybe another name) */
+        snprintf(path, sizeof(path), PR_DIR "/%s", g_pfile[n]);
+        f_unlink(path);
+        g_pfile[n][0] = 0;
+    }
+    char file[48];
+    snprintf(file, sizeof(file), "%03d_%s.json", n, nm);
+    snprintf(path, sizeof(path), PR_DIR "/%s", file);
+    FIL f;
+    UINT w = 0;
+    FRESULT r = f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE);
+    if (r == FR_OK) {
+        r = f_write(&f, g_pbuf, (UINT)len, &w);
+        const FRESULT rc = f_close(&f);
+        if (r == FR_OK)
+            r = rc;
+    }
+    if (r != FR_OK || w != (UINT)len) {
+        printf("PRESET ERROR writing %s (%d)\n", path, (int)r);
+        return;
+    }
+    strcpy(g_pfile[n], file);
+    for (int o = 0; o < 2; ++o) /* a slot holding this number takes the saved patch (no re-apply) */
+        if (g_pr_num[o] == n)
+            spr_parse(&g_pr[o], g_pbuf, len, 0, 0);
+    printf("SAVED %d %s\n", n, nm);
+}
+
+static void preset_delete(int n) {
+    scan_presets();
+    if (n < 0 || n >= PR_MAX || !g_pfile[n][0]) {
+        printf("PRESET ERROR no preset %d\n", n);
+        return;
+    }
+    char path[64];
+    snprintf(path, sizeof(path), PR_DIR "/%s", g_pfile[n]);
+    const FRESULT r = f_unlink(path);
+    if (r != FR_OK) {
+        printf("PRESET ERROR deleting %s (%d)\n", path, (int)r);
+        return;
+    }
+    g_pfile[n][0] = 0;
+    for (int o = 0; o < 2; ++o) /* a slot holding it keeps the sound, without a preset */
+        if (g_pr_num[o] == n)
+            g_pr[o].valid = 0;
+    printf("DELETED %d\n", n);
+}
+
 /* ---- control ------------------------------------------------------------------------------ */
 static void apply_send(void) {
     const int32_t x = sy_natural_q16(&g_sy, SP_FXSEND); /* 0..1 -> u4.12 */
@@ -330,8 +519,10 @@ static void after_param(int p) {
     }
     if (p == SP_FXSEND)
         apply_send();
-    else if (p == SP_A_TABLE || p == SP_B_TABLE)
-        table_request(p == SP_B_TABLE);
+    else if (p == SP_A_TABLE || p == SP_B_TABLE || p == SP_A_BANK || p == SP_B_BANK)
+        table_request(p == SP_B_TABLE || p == SP_B_BANK);
+    else if (p == SP_PRESETMORPH)
+        g_pr_dirty = 1;
 }
 static void set_knob(int p, int32_t k) {
     sy_set_knob(&g_sy, p, k);
@@ -350,6 +541,17 @@ static int table_named(const char* name, int fallback) {
                 return i;
     }
     return fallback;
+}
+
+/* a preset's table: its index -> bank and table of oscillator o */
+static void table_by_name(int o, const char* name) {
+    const int idx = table_named(name, -1);
+    if (idx < 0)
+        return;
+    const int pb = o ? SP_B_BANK : SP_A_BANK, pt = o ? SP_B_TABLE : SP_A_TABLE;
+    sy_set_knob(&g_sy, pb, sy_knob_of(pb, idx / WT_BANK));
+    sy_set_knob(&g_sy, pt, sy_knob_of(pt, idx % WT_BANK));
+    table_request(o);
 }
 
 /* the power-up patch: the reese (fw/synth_ctl.c), A on the saw, B on the reese table if the card
@@ -375,6 +577,7 @@ void synth_init(void) {
     for (int r = 0; r < WT_REGIONS; ++r)
         g_reg[r].entry = -1;
     scan_tables();
+    scan_presets();
     g_builtin = g_ncat == 0;
     if (g_builtin)
         load_builtins();
@@ -410,6 +613,7 @@ void synth_service(void) {
     if (now - g_tick_at > 4 * SY_TICK) /* fell behind (a long SD read): skip ahead */
         g_tick_at = now;
     sy_tick(&g_sy);
+    presets_service();
     tables_service();
 }
 
@@ -449,6 +653,11 @@ void synth_midi(const struct mm_synth* pg, uint8_t st, uint8_t d1, uint8_t d2) {
         }
         if (d1 >= pg->cc && d1 - pg->cc < pg->nknobs && pg->knobs[d1 - pg->cc] < SP_NUM)
             set_knob(pg->knobs[d1 - pg->cc], (d2 & 127) * 65536 / 127);
+        break;
+    case 0xC0: /* a program change: that preset as A, the morph back to A */
+        set_knob(SP_PRESETA, sy_knob_of(SP_PRESETA, d1 & 127));
+        set_knob(SP_PRESETMORPH, 0);
+        g_pr_dirty = 1;
         break;
     case 0xD0:
         if (pg->at < SP_NUM)
@@ -540,6 +749,12 @@ static void status(void) {
            scale_name(sy_natural_q16(&g_sy, SP_SCALE) >> 16), tuning_name(sy_natural_q16(&g_sy, SP_TUNING) >> 16),
            (int)(sy_natural_q16(&g_sy, SP_ROOT) >> 16), (int)(sy_natural_q16(&g_sy, SP_SCALEMAP) >> 16),
            (int)(sy_natural_q16(&g_sy, SP_NOTEOFFSET) >> 16));
+    {
+        char m[16];
+        spr_fmt_num(m, sizeof(m), g_sy.knob[SP_PRESETMORPH] / 65536.0);
+        printf("  presets: A %d %s, B %d %s, morph %s\n", iparam(SP_PRESETA), g_pr[0].valid ? g_pr[0].name : "(none)",
+               iparam(SP_PRESETB), g_pr[1].valid ? g_pr[1].name : "(none)", m);
+    }
     static const char* const modes[] = {"off", "play", "offset"};
     const int m = harmony_mode();
     printf("  harmony %s, steps on ", modes[m < 0 ? 0 : m > 2 ? 2 : m]);
@@ -554,7 +769,8 @@ void synth_console(int argc, char** argv) {
     if (argc < 2) {
         status();
         puts("synth tables | params | scales | note <n> [vel] | deg <d> [vel] | off | reese (the power-up patch) | "
-             "<param> <value> | reg <hex> <hex>");
+             "<param> <value> | reg <hex> <hex>\n"
+             "      presets | save <n> [name] | load <n> | delete <n> | dump (every parameter, full precision) | table <a|b> <name>");
         return;
     }
     const char* c = argv[1];
@@ -563,6 +779,8 @@ void synth_console(int argc, char** argv) {
             for (int i = 0; i < g_nbi; ++i)
                 printf("  %3d %-28s %3u frames (built in)\n", i, g_bi[i].name, g_bi[i].frames);
         for (int i = 0; i < g_ncat; ++i) {
+            if (!g_cat[i].file[0]) /* a gap in the numbers */
+                continue;
             const int r = resident(i);
             char fr[16];
             if (g_cat[i].frames == 0xFFFF)
@@ -593,6 +811,50 @@ void synth_console(int argc, char** argv) {
         sy_note_on(&g_sy, atoi(argv[2]), argc > 3 ? atoi(argv[3]) : 100, 0);
     } else if (!strcmp(c, "deg") && argc > 2) {
         sy_note_on(&g_sy, 64 + atoi(argv[2]), argc > 3 ? atoi(argv[3]) : 100, 1);
+    } else if (!strcmp(c, "presets")) { /* machine-readable: host/osc_bridge.py */
+        scan_presets();
+        for (int n = 0; n < PR_MAX; ++n)
+            if (g_pfile[n][0]) {
+                char nm[SPR_NAME];
+                preset_file_name(n, nm, sizeof(nm));
+                printf("PRESET %d %s\n", n, nm);
+            }
+        puts("PRESETS END");
+    } else if (!strcmp(c, "save") && argc > 2) {
+        char nm[SPR_NAME];
+        size_t k = 0;
+        for (int i = 3; i < argc; ++i) { /* the words of the name, joined by _ */
+            if (i > 3 && k + 1 < sizeof(nm))
+                nm[k++] = '_';
+            for (const char* w = argv[i]; *w && k + 1 < sizeof(nm); ++w)
+                nm[k++] = *w;
+        }
+        nm[k] = 0;
+        preset_save(atoi(argv[2]), nm);
+    } else if (!strcmp(c, "delete") && argc > 2) {
+        preset_delete(atoi(argv[2]));
+    } else if (!strcmp(c, "load") && argc > 2) {
+        const int n = atoi(argv[2]);
+        set_knob(SP_PRESETA, sy_knob_of(SP_PRESETA, n));
+        set_knob(SP_PRESETMORPH, 0);
+        g_pr_num[0] = -1; /* read it again (the card's file, not the edits since) */
+        presets_service();
+        printf("LOADED %d %s\n", n, g_pr[0].valid ? g_pr[0].name : "(no such preset)");
+    } else if (!strcmp(c, "table") && argc > 3 && (argv[2][0] == 'a' || argv[2][0] == 'b')) {
+        const int o = argv[2][0] == 'b', idx = table_named(argv[3], -1);
+        if (idx < 0)
+            printf("TABLE ERROR no table named %s\n", argv[3]);
+        else {
+            table_by_name(o, argv[3]);
+            printf("TABLE %c %d %s\n", o ? 'b' : 'a', idx, argv[3]);
+        }
+    } else if (!strcmp(c, "dump")) {
+        for (int p = 0; p < SP_NUM; ++p) {
+            char v[24];
+            spr_fmt_num(v, sizeof(v), sy_natural_of(p, g_sy.knob[p]));
+            printf("P %s %s\n", sy_param_name(p), v);
+        }
+        puts("DUMP END");
     } else if (!strcmp(c, "reese")) { /* the power-up patch again */
         sy_all_off(&g_sy);
         patch_reese();

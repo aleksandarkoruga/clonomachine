@@ -5,10 +5,13 @@
 // table index, aTable / bTable) and loads each into its SDRAM when an oscillator selects it
 // (fw/synth.c); the card holds as many as you like.
 //
-//   build/host/prepare_wt [--out DIR] [--builtins] [--clean] [inputs...]    (host/prepare_wt.sh)
+//   build/host/prepare_wt [--out DIR] [--builtins] [--clean] [--first N] [--table-per-folder] [inputs...]
+//                                                                         (host/prepare_wt.sh)
 //
 // inputs: WAV files or folders (their *.wav, sorted). Frames of another size are resampled to 2048;
-// more than 256 frames: 256 of them, evenly spaced.
+// more than 256 frames: 256 of them, evenly spaced. --first N: the numbers start at N (banks of
+// 128: aBank = N / 128; index.txt is appended to). --table-per-folder: a folder's WAVs are the
+// frames of one table named after the folder (single-cycle collections).
 //
 // .wtl: "SYWT", u32 version (1), u32 frames, u32 words (frames x 3328), char name[32], then the s16
 // words: level 1 (all frames), level 2, ... level 9.
@@ -29,7 +32,6 @@ namespace fs = std::filesystem;
 namespace {
 constexpr int kN0 = 2048, kMaxFrames = 256;
 constexpr uint32_t kFrameWords = 3328;
-constexpr int kBoardIndexes = 128;  // the board's catalogue (fw/synth.c WT_CAT)
 
 // one frame of n samples -> 2048 (spectrum zero-padded or truncated)
 std::vector<float> resample_frame(const float* x, int n) {
@@ -94,7 +96,8 @@ std::vector<float> builtin_frames(const std::string& name, int frames) {
 
 int main(int argc, char** argv) {
     fs::path out = ".";
-    bool builtins = false, clean = false;
+    bool builtins = false, clean = false, per_folder = false;
+    int first = 0;
     std::vector<fs::path> inputs;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -104,8 +107,13 @@ int main(int argc, char** argv) {
             builtins = true;
         else if (a == "--clean")
             clean = true;
+        else if (a == "--first" && i + 1 < argc)
+            first = std::atoi(argv[++i]);
+        else if (a == "--table-per-folder")
+            per_folder = true;
         else if (a == "-h" || a == "--help") {
-            std::printf("usage: %s [--out DIR] [--builtins] [--clean] [WAV files or folders...]\n", argv[0]);
+            std::printf("usage: %s [--out DIR] [--builtins] [--clean] [--first N] [--table-per-folder] [WAV files or "
+                        "folders...]\n", argv[0]);
             return 0;
         } else
             inputs.push_back(a);
@@ -130,18 +138,47 @@ int main(int argc, char** argv) {
             jobs.push_back({n, t});
         }
     }
+    auto wavs_in = [](const fs::path& dir) {
+        std::vector<fs::path> v;
+        for (auto& e : fs::directory_iterator(dir))
+            if (e.is_regular_file()) {
+                std::string ext = e.path().extension().string();
+                std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+                if (ext == ".wav")
+                    v.push_back(e.path());
+            }
+        std::sort(v.begin(), v.end());
+        return v;
+    };
     std::vector<fs::path> files;
     for (auto& in : inputs) {
-        if (fs::is_directory(in)) {
-            std::vector<fs::path> v;
-            for (auto& e : fs::directory_iterator(in))
-                if (e.is_regular_file()) {
-                    std::string ext = e.path().extension().string();
-                    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-                    if (ext == ".wav")
-                        v.push_back(e.path());
+        if (fs::is_directory(in) && per_folder) {  // one table: the folder's single cycles as frames
+            std::vector<float> frames;
+            for (auto& f : wavs_in(in)) {
+                wt::Table src;
+                if (!wt::load_clm_wav(f.string(), src) || src.frames < 1)
+                    continue;
+                for (int k = 0; k < src.frames && int(frames.size()) / kN0 < kMaxFrames; ++k) {
+                    std::vector<float> one(src.n0);
+                    for (int i = 0; i < src.n0; ++i)
+                        one[i] = src.at(0, k, i);
+                    const auto r = resample_frame(one.data(), src.n0);
+                    frames.insert(frames.end(), r.begin(), r.end());
                 }
-            std::sort(v.begin(), v.end());
+            }
+            float peak = 0;
+            for (float v : frames)
+                peak = std::max(peak, std::fabs(v));
+            if (frames.empty() || peak <= 0) {
+                std::printf("skipped %s (no frames)\n", in.c_str());
+                continue;
+            }
+            for (float& v : frames)
+                v /= peak;
+            const std::string nm = fs::path(in).filename().string();
+            jobs.push_back({nm, wt::build(nm, frames, kN0, 256)});
+        } else if (fs::is_directory(in)) {
+            const auto v = wavs_in(in);
             files.insert(files.end(), v.begin(), v.end());
         } else
             files.push_back(in);
@@ -172,8 +209,8 @@ int main(int argc, char** argv) {
         jobs.push_back({p.stem().string(), wt::build(p.stem().string(), frames, kN0, 256)});
     }
     uint32_t used = 0;
-    int idx = 0, written = 0;
-    FILE* index = std::fopen((out / "index.txt").c_str(), "w");  // the numbers to look up (the board ignores it)
+    int idx = first, written = 0;
+    FILE* index = std::fopen((out / "index.txt").c_str(), first ? "a" : "w");  // the numbers to look up (the board ignores it)
     for (auto& j : jobs) {
         const uint32_t w = uint32_t(j.t.frames) * kFrameWords;
         char fn[96];  // three digits (the board sorts by the number), the name kept short
@@ -194,7 +231,7 @@ int main(int argc, char** argv) {
     }
     if (index)
         std::fclose(index);
-    std::printf("%d tables, %u KB on the card%s\n", written, used / 512,
-                written > kBoardIndexes ? " (the board indexes the first 128)" : "");
+    std::printf("%d tables (%d .. %d: banks %d .. %d), %u KB on the card\n", written, first, idx - 1, first / 128,
+                (idx - 1) / 128, used / 512);
     return 0;
 }

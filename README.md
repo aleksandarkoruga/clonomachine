@@ -102,8 +102,12 @@ the sampler's own: `bank`, `algo`, `noteMode`, `fxSend`, `trig`, ...), `/midi/no
 `/bpm`, `/transport/start|stop`; the synth: `/synth/<param> <value>` in the parameter's units
 (`/synth/cutoff 800`, `/synth/scale 3`; the names in `include/synth_params.h`, console
 `synth params`), `/synth/note <note> <vel>`, `/synth/degree <degree> <vel>` (a scale degree, 0 =
-the root). `host/sampler_example.scd` drives it from SuperCollider; any OSC sender (TouchOSC,
-...) works the same way.
+the root), presets on the card: `/synth/preset/save <n> <name>`, `/synth/preset/load <n>`,
+`/synth/preset/delete <n>`, `/synth/preset/list`, and `/synth/dump` (every parameter), answered to the sender
+(`/synth/preset/saved|loaded|deleted|entry`, `/synth/param <name> <value>`). `host/sampler_example.scd`
+drives it from SuperCollider; any OSC sender (TouchOSC, ...) works the same way.
+`sclang host/synth_editor.scd` is a preset editor for the synth (every parameter, presets as
+JSON files on the computer and on the board) through the bridge.
 
 Planned:
 
@@ -195,10 +199,12 @@ up to +12 dB at 127), pitch bend = cutter handover (voice 0) / noteMode (the MD 
 stretcher, aftertouch = grainDur. gate: 1/32 bar .. 16 bars, exponential (64 ~ 3/4 bar), also
 while the cutter plays. `"noteOff": false` on a page: note-offs don't end its gate. `midimap defaults` rewrites the
 file with these (the old one stays as `/midimap.json.bak`). Other channels use the Monomachine
-table. The synth has a page of its own on **channel 9** (`"synth"`): notes play it, CC 16.. its
-parameters (cutoff res aPos noteOffset mod1Amt fxSend, the envelopes, warps, tables, ... then
-tuning and the harmony generator from CC 64; the editor and `midimap json` show the list), mod
-wheel / aftertouch = mod sources, pitch bend = bend.
+table. The synth has a page of its own on **channel 9** (`"synth"`), laid out for a drum
+machine's MIDI track (six CCs, mod wheel, aftertouch, pitch bend): notes play it, CC 16..21 =
+`liveAttack liveLength liveTune liveCutoff liveMod presetMorph`, mod wheel = `presetA`,
+aftertouch = `presetB`, pitch bend = `livePos`, a program change = preset A; CC 22.. the
+patch's own parameters (cutoff res aPos noteOffset mod1Amt fxSend, the envelopes, warps,
+tables, ..., tuning and the harmony generator; the editor and `midimap json` show the list).
 
 - **Clock:** the global bpm follows MIDI clock (least-squares slope over the last 96 ticks,
   ticks the cable lost counted in from the interval, 0.1 bpm steps); `clock 0` turns that off. **Start** restarts the beat and the time `bgAdvance` counts, **Stop**
@@ -280,9 +286,23 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
   the built-ins (basic, saw, square, pwm, sine, formant, fold) and any wavetable WAVs (frames
   from the `clm ` chunk, else 2048 samples; other sizes resampled, up to 256 frames) as
   `/wavetables/NN_name.wtl`: their band-limited levels, ready for SDRAM. The card holds as many
-  as you like (128 are indexed); `aTable` / `bTable` pick one by number (the CC value is the
-  index) and it loads in the background while the old one plays, the next one ahead; four stay
-  in the 8 MB. The board only reads them.
+  as you like: the file's number is its index, `aBank` / `bBank` pick a bank of 128 (up to 16
+  banks) and `aTable` / `bTable` the table in it (two MIDI controls, like the sample banks).
+  The chosen table loads in the background while the old one plays, the next one ahead; four
+  stay in the 8 MB. The board only reads them. `host/wt_banks.sh <clone> <dir>`
+  lays out a clone of mattetti's wavetable collection on GitHub as banks 1..13 (digital, analog +
+  EDM, classic, by instrument, by manufacturer, and its single-cycle folders as one table each)
+  next to the card's first 128 (`prepare_wt --first N` numbers from N; `--table-per-folder`).
+- **Presets** on the card, `/presets/NNN_name.json` (`fw/synth_preset.h`: the patch in natural
+  units with the parameter names, the tables by name). `presetA` and `presetB` pick two by
+  number, `presetMorph` morphs the patch between them (knobs move along their curve, switches
+  and tables change at the middle); a program change on channel 9 picks A. Preset 0 is the
+  power-up sound when the card has it. Console `synth save <n> [name]` (the board writes the
+  current patch: only on request), `synth load <n>`, `synth delete <n>`, `synth presets`, `synth dump`.
+- **Live controls** for a drum machine's few knobs, offsets on whatever the preset set (not
+  saved in presets): `liveAttack` (every attack), `liveLength` (every decay and release: short
+  to long notes in one knob), `liveTune` (semitones), `liveCutoff` (+-5 octaves), `liveMod`
+  (every mod route x 0..2), `livePos` (both table positions).
 - **Scales:** `scaleMap` on: consecutive MIDI keys are consecutive degrees of `scale` (109: the
   usual ones, the Arabic maqamat in quarter tones, Partch's) in `tuning` (35: just,
   Pythagorean, meantones, well temperaments, equal divisions to 53, Partch's 43, the harmonic
@@ -307,7 +327,12 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
 
 The firmware's control runs every 64 samples (integer arithmetic) and writes only the registers
 that change; `sim/tb_synth_fw.cpp` runs it against the RTL in Verilator (pitch, filter, ladders,
-scales, degrees, glide, the budget) and checks its table levels against the model.
+scales, degrees, glide, the budget, presets, the live controls) and checks its table levels
+against the model. A table position moves at most one frame per tick: an oscillator caches two
+frames, and a bigger jump (a fast LFO on the position) would replace both and drop out until
+they load. In poly mode each voice plays at 1/sqrt(3) so three voices don't clip; a DC blocker
+(7.5 Hz) follows the decimator, and the plate reverb has one on its input and its return (its
+gain at DC is large: an offset in the send pinned the return to a rail).
 
 ### The RTL
 
@@ -333,8 +358,8 @@ filter engine 11.9k LUTs, 4 block RAMs and 15 multipliers (62 MHz). Of the 1024 
 the oscillators use 925 with 3 voices x 2 oscillators x unison 4, the filter engine 980 with four
 TB-303 slots. In the full gateware it needs 203 of the 208 block RAMs (with the BIOS built with LTO
 and without its console, which frees 9; the boot sequence stays, the prompt goes) and 92 % of the
-logic; routing then takes 1-2 hours. Seed 1 (the default): audio 55.2 MHz (49.15 needed), sys
-52.0 (45), USB 76.2 (48); 203 / 208 block RAMs, 92 % of the logic, 87 multipliers. The USB host's control port sits behind a register stage
+logic; routing then takes 1-2 hours. Seed 4 (the default): audio 53.4 MHz (49.15 needed), sys
+54.8 (45), USB 77.4 (48); 203 / 208 block RAMs, 93 % of the logic, 87 multipliers. The USB host's control port sits behind a register stage
 (`_WbSlice` in `soc/ulx3s_sampler.py`): the shared bus's decode into its clock-crossing inputs had
 become the sys clock's worst path.
 

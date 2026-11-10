@@ -88,6 +88,40 @@ int json_q16(struct json* j, int32_t* v) {
     return 1;
 }
 
+/* a number with its full precision (exponents too: 5e-4) */
+int json_number(struct json* j, double* v) {
+    if (j->err)
+        return 0;
+    ws(j);
+    int neg = 0, digits = 0;
+    double x = 0;
+    if (j->p < j->end && (*j->p == '-' || *j->p == '+'))
+        neg = *j->p++ == '-';
+    while (j->p < j->end && *j->p >= '0' && *j->p <= '9') {
+        x = x * 10 + (*j->p++ - '0');
+        ++digits;
+    }
+    if (j->p < j->end && *j->p == '.') {
+        double f = 0.1;
+        for (++j->p; j->p < j->end && *j->p >= '0' && *j->p <= '9'; ++j->p, f *= 0.1, ++digits)
+            x += (*j->p - '0') * f;
+    }
+    if (!digits)
+        return fail(j);
+    if (j->p < j->end && (*j->p == 'e' || *j->p == 'E')) {
+        ++j->p;
+        int eneg = 0, e = 0;
+        if (j->p < j->end && (*j->p == '-' || *j->p == '+'))
+            eneg = *j->p++ == '-';
+        while (j->p < j->end && *j->p >= '0' && *j->p <= '9')
+            e = e * 10 + (*j->p++ - '0');
+        for (; e > 0; --e)
+            x = eneg ? x * 0.1 : x * 10;
+    }
+    *v = neg ? -x : x;
+    return 1;
+}
+
 int json_int(struct json* j, int* v) {
     int32_t q;
     if (!json_q16(j, &q))

@@ -19,6 +19,7 @@ int json_member(struct json* j, int* first, char* key, int n);
 int json_element(struct json* j, int* first);
 int json_string(struct json* j, char* out, int n);
 int json_q16(struct json* j, int32_t* v);
+int json_number(struct json* j, double* v);
 int json_int(struct json* j, int* v);
 int json_bool(struct json* j, int* v);
 int json_skip(struct json* j); /* any value */

@@ -226,6 +226,11 @@ module synth_top #(
     reg  signed [32:0] pre;
     reg  signed [17:0] cq1, cq2;
     reg  signed [50:0] dacc, dprod;
+    // DC blocker on the output: one-pole high-pass y = x - x1 + y1 - y1/1024 (~7.5 Hz), 8 fraction
+    // bits, before the saturation (asymmetric warps and clipping make DC; the plate amplifies it)
+    reg  signed [33:0] hx1, hd;
+    reg  signed [47:0] hy, hl;
+    reg  [1:0]         hs;
     reg  [4:0]   dk1, dk2, dk3;
     reg          dv1, dv2, dv3;
     wire [6:0]   doff = (dk == 0) ? 7'd0 : {1'b0, dk, 1'b0} - 7'd1;
@@ -238,6 +243,9 @@ module synth_top #(
             dv2 <= 0;
             dv3 <= 0;
             out_pending <= 0;
+            hs <= 0;
+            hx1 <= 0;
+            hy <= 0;
         end else begin
             if (dc_go)
                 dw <= 2'd2;
@@ -272,10 +280,17 @@ module synth_top #(
                 if (dk3 == 5'd18)
                     out_pending <= 1'b1;
             end
-            if (out_pending) begin
+            if (out_pending) begin   // the DC blocker's first stage
                 out_pending <= 1'b0;
-                out <= sat24(dacc >>> 18);
+                hd  <= (dacc >>> 18) - hx1;
+                hx1 <= dacc >>> 18;
+                hl  <= hy - (hy >>> 10);
             end
+            hs <= {hs[0], out_pending};
+            if (hs[0])
+                hy <= hl + (hd <<< 8);
+            if (hs[1])
+                out <= sat24(hy >>> 8);
         end
     end
 endmodule

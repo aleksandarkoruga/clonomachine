@@ -232,6 +232,17 @@ const SYN_DESC = {
   harmGate: "Note length as a fraction of the step (with harmTrig: of the last trig interval); 1 = held (only changed voices move).",
   harmVel: "Velocity of the chords.", harmMelody: "On: the generated melody moves the chord roots (as in the SuperCollider version).",
   harmSeed: "A new melody from this seed (the same seed, the same melody).",
+  liveAttack: "Live: every envelope's attack shorter (below the centre) or longer. An offset on the patch, not saved in presets.",
+  liveLength: "Live: every envelope's decay and release shorter or longer (short / long notes in one knob).",
+  liveTune: "Live: transpose the whole synth, semitones (the centre = the patch's tuning).",
+  liveCutoff: "Live: the filter cutoff down or up from the patch's, +-5 octaves.",
+  liveMod: "Live: every mod route's amount x 0 .. 2 (the centre = as the patch has it).",
+  livePos: "Live: both oscillators' table positions back or forward from the patch's.",
+  presetA: "Preset A: the card's /presets/NNN_name.json with this number. A program change on this channel picks it too.",
+  presetB: "Preset B: the second preset the morph goes to.",
+  presetMorph: "Morph from preset A (0) to preset B (1): knobs move continuously, switches and tables change at the middle.",
+  aBank: "Oscillator A's table bank: aTable picks one of the 128 tables of this bank (the card's tables 128 .. are banks 1 ..).",
+  bBank: "Oscillator B's table bank.",
 };
 function synDesc(name) {
   if (SYN_DESC[name]) return SYN_DESC[name];
@@ -439,7 +450,8 @@ function render() {
     c.append(g);
     knobTable(c, sy, S.filter(n => n !== "bend"), I);
     const n = document.createElement("div"); n.className = "note";
-    n.textContent = "Notes on this channel play the synth (velocity: its level) unless the harmony generator plays (harmony 1). " +
+    n.textContent = "Notes on this channel play the synth (velocity: its level) unless the harmony generator plays (harmony 1); " +
+      "a program change picks preset A. The live* controls offset the patch, presetA / presetB / presetMorph morph between two presets on the card. " +
       "The same parameters by OSC: /synth/<name> <value> in their units (host/osc_bridge.py).";
     c.append(n);
     cards.append(c);

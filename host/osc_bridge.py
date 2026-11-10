@@ -19,6 +19,14 @@ SuperCollider (or TouchOSC, ...) sends to this host; the bridge forwards to the 
                                 "synth params"), e.g. /synth/cutoff 800, /synth/scale 3
   /synth/note i note i vel      a note on the synth (vel 0 = off), as MIDI on its channel
   /synth/degree i deg i vel     a scale degree (0 = the root) through the synth's scale / tuning
+  /synth/preset/save i n s name the board saves its patch as preset n (0..127) on the card
+                                -> /synth/preset/saved i n s name
+  /synth/preset/load i n        the board loads preset n (as A, morph 0) -> /synth/preset/loaded i n s name
+  /synth/preset/delete i n      the board deletes preset n's file -> /synth/preset/deleted i n
+  /synth/preset/list            -> /synth/preset/entry i n s name ..., /synth/preset/list/done
+  /synth/dump                   -> /synth/param s name f value (every parameter), /synth/dump/done
+  /synth/table s a|b s name     an oscillator's table by its name (the board's catalogue)
+                                (replies go to the sender's address and port)
   /transport/start, /transport/stop, /clock
 
 MIDI channels are SuperCollider's 0-based numbers (slot 0 = chan 9, slot 1 = chan 10).
@@ -131,6 +139,92 @@ def parse_osc(data):
     yield addr, args
 
 
+def osc_message(addr, *args):
+    """An OSC message: ints, floats, strings."""
+    def pad(b):
+        return b + b"\0" * (4 - len(b) % 4)
+    tags, data = ",", b""
+    for a in args:
+        if isinstance(a, int):
+            tags += "i"; data += struct.pack(">i", a)
+        elif isinstance(a, float):
+            tags += "f"; data += struct.pack(">f", a)
+        else:
+            tags += "s"; data += pad(str(a).encode())
+    return pad(addr.encode()) + pad(tags.encode()) + data
+
+
+class Replies:
+    """Synth preset / dump requests: a console line to the board, its answer lines back as OSC."""
+    def __init__(self, sock):
+        self.sock, self.waiting, self.buf = sock, [], ""
+
+    def request(self, addr, args, src):
+        """The console line for an OSC request (None: not one of these)."""
+        n = [int(round(a)) for a in args if isinstance(a, (int, float))]
+        s = [a for a in args if isinstance(a, str)]
+        if addr == "/synth/preset/save" and n:
+            name = re.sub(r"[^A-Za-z0-9_-]+", "_", s[0]) if s else "preset"
+            line = f"synth save {n[0]} {name}"
+        elif addr == "/synth/preset/load" and n:
+            line = f"synth load {n[0]}"
+        elif addr == "/synth/preset/delete" and n:
+            line = f"synth delete {n[0]}"
+        elif addr == "/synth/preset/list":
+            line = "synth presets"
+        elif addr == "/synth/dump":
+            line = "synth dump"
+        elif addr == "/synth/table" and len(s) >= 2 and s[0].lower() in ("a", "b"):
+            return f"synth table {s[0].lower()} " + re.sub(r"[^A-Za-z0-9_.-]+", "_", s[1])  # no answer
+        else:
+            return None
+        self.waiting.append((line.split()[1], src, time.time() + 5.0))
+        return line
+
+    def feed(self, text):
+        self.buf += text.replace("\r", "")
+        while "\n" in self.buf:
+            ln, self.buf = self.buf.split("\n", 1)
+            self.line(ln.strip())
+        self.waiting = [w for w in self.waiting if w[2] > time.time()]
+
+    def send(self, src, addr, *args):
+        try:
+            self.sock.sendto(osc_message(addr, *args), src)
+        except OSError:
+            pass
+
+    def line(self, ln):
+        while ln.startswith("smp> "):
+            ln = ln[5:]
+        if not self.waiting:
+            return
+        kind, src, _ = self.waiting[0]
+        w = ln.split()
+        if kind == "presets" and len(w) >= 2 and w[0] == "PRESET":
+            self.send(src, "/synth/preset/entry", int(w[1]), " ".join(w[2:]))
+        elif kind == "presets" and ln == "PRESETS END":
+            self.send(src, "/synth/preset/list/done")
+            self.waiting.pop(0)
+        elif kind == "dump" and len(w) == 3 and w[0] == "P":
+            self.send(src, "/synth/param", w[1], float(w[2]))
+        elif kind == "dump" and ln == "DUMP END":
+            self.send(src, "/synth/dump/done")
+            self.waiting.pop(0)
+        elif kind == "save" and w[:1] == ["SAVED"] and len(w) >= 2:
+            self.send(src, "/synth/preset/saved", int(w[1]), " ".join(w[2:]))
+            self.waiting.pop(0)
+        elif kind == "load" and w[:1] == ["LOADED"] and len(w) >= 2:
+            self.send(src, "/synth/preset/loaded", int(w[1]), " ".join(w[2:]))
+            self.waiting.pop(0)
+        elif kind == "delete" and w[:1] == ["DELETED"] and len(w) >= 2:
+            self.send(src, "/synth/preset/deleted", int(w[1]))
+            self.waiting.pop(0)
+        elif ln.startswith("PRESET ERROR") and kind in ("save", "load", "delete"):
+            self.send(src, "/synth/preset/error", ln[len("PRESET ERROR "):])
+            self.waiting.pop(0)
+
+
 # ---- OSC -> events ---------------------------------------------------------------------------
 class Mapper:
     def __init__(self, params, synth=None):
@@ -227,6 +321,7 @@ def main():
     print(f"[osc_bridge] OSC udp://{a.bind}:{a.osc_port} -> {a.port}  ({len(params)} slot params)", flush=True)
 
     stats = {"osc": 0, "events": 0, "unknown": 0}
+    replies = Replies(sock)
     pending, deadline = [], None
 
     def key(e):
@@ -258,6 +353,14 @@ def main():
                     data, src = sock.recvfrom(65536)
                     for addr, args in parse_osc(data):
                         stats["osc"] += 1
+                        line = replies.request(addr, args, src)
+                        if line is not None:  # a console command (the events so far go first)
+                            if pending:
+                                flush()
+                            link.write(line.encode() + b"\r")
+                            if a.verbose:
+                                print(f"[osc_bridge] {addr} {args} -> '{line}'", flush=True)
+                            continue
                         evs = mapper(addr, args)
                         if evs is None:
                             stats["unknown"] += 1
@@ -285,8 +388,11 @@ def main():
             link.write(line.rstrip("\n").encode() + b"\r")
         d = link.read()
         if d:
-            sys.stdout.write(d.decode(errors="replace"))
-            sys.stdout.flush()
+            t = d.decode(errors="replace")
+            replies.feed(t)
+            if not (replies.waiting and replies.waiting[0][0] == "dump"):  # a dump is 170 lines
+                sys.stdout.write(t)
+                sys.stdout.flush()
 
 
 if __name__ == "__main__":

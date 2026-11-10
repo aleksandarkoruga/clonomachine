@@ -36,6 +36,21 @@ void ReverbModel::taps(uint32_t D, int32_t t[4]) {
 }
 
 int32_t ReverbModel::step(int32_t in) {
+    /* at the start: the input the plate takes is last sample's, high-passed; the output is the
+       one before, high-passed (rtl: three cycles after start, long before busy drops) */
+    const int32_t xin = hp_in;
+    {
+        const int64_t d = (int64_t)in - hx_in;
+        hx_in = in;
+        hy_in = hy_in - (hy_in >> 10) + d * 256;
+        hp_in = sat24(hy_in >> 8);
+    }
+    {
+        const int64_t d = (int64_t)out_raw - hx_out;
+        hx_out = out_raw;
+        hy_out = hy_out - (hy_out >> 10) + d * 256;
+        out_hp = sat24(hy_out >> 8);
+    }
     if (cnt == 0) { /* block start: the soft core's registers */
         for (int r = 0; r < NR; ++r) {
             gain[r] = next.gain[r];
@@ -61,7 +76,7 @@ int32_t ReverbModel::step(int32_t in) {
         const int E = J ^ 1, S = J ^ 2;
         p[J] = sat24(rnd((int64_t)wave[J * 4 + 0] + wave[J * 4 + 1] + wave[E * 4 + 2] + wave[S * 4 + 3], 1));
     }
-    p[0] = sat24(p[0] + rnd((int64_t)in * 52429, 17)); /* 0.4 in */
+    p[0] = sat24(p[0] + rnd((int64_t)xin * 52429, 17)); /* 0.4 in */
     const int slot = (w - 1) & MASK;
     for (int J = 0; J < 4; ++J) {
         const int W = J ^ 1, N = J ^ 2;
@@ -78,5 +93,6 @@ int32_t ReverbModel::step(int32_t in) {
     for (int r = 0; r < NR; ++r)
         len[r] += (uint32_t)inc[r];
     cnt = (cnt + 1) & ((1 << RV_BLOCK_LOG2) - 1);
-    return sat24(rnd((int64_t)p[3] + p[1], 1));
+    out_raw = sat24(rnd((int64_t)p[3] + p[1], 1));
+    return out_hp;
 }

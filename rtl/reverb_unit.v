@@ -69,6 +69,41 @@ module reverb_unit #(
             if ( waddr[5] && !waddr[4]) nxt_pole[waddr[3:0]] <= wdata[16:0];
         end
 
+    // ------------------------------------------------------------------ DC blockers
+    // One-pole high-pass on the input and the output, y = x - x1 + y1 - y1/1024 (~7.5 Hz), 8
+    // fraction bits: the plate's gain at DC is large, so a DC offset in the send would pin the
+    // return at a rail. Updated at each start (two stages): the plate takes last sample's input,
+    // out is the output before last (model/reverb_model.cpp, bit-exact).
+    reg signed [23:0] out_raw, hx_in, hx_out, hp_in;
+    reg signed [24:0] hd_in, hd_out;
+    reg signed [39:0] hy_in, hy_out, hl_in, hl_out;
+    reg [1:0]         hp_s;
+    wire              hp_go;
+    always @(posedge clk) begin
+        if (rst) begin
+            hp_s <= 2'd0;
+            hx_in <= 0; hx_out <= 0; hp_in <= 0; out <= 0;
+            hy_in <= 0; hy_out <= 0;
+        end else begin
+            hp_s <= {hp_s[0], hp_go};
+            if (hp_go) begin
+                hd_in  <= $signed({in[23], in}) - $signed({hx_in[23], hx_in});
+                hd_out <= $signed({out_raw[23], out_raw}) - $signed({hx_out[23], hx_out});
+                hx_in  <= in;
+                hx_out <= out_raw;
+                hl_in  <= hy_in - (hy_in >>> 10);
+                hl_out <= hy_out - (hy_out >>> 10);
+            end
+            if (hp_s[0]) begin
+                hy_in  <= hl_in + ($signed({{15{hd_in[24]}}, hd_in}) <<< 8);
+                hy_out <= hl_out + ($signed({{15{hd_out[24]}}, hd_out}) <<< 8);
+            end
+            if (hp_s[1]) begin
+                hp_in <= sat24(hy_in >>> 8);
+                out   <= sat24(hy_out >>> 8);
+            end
+        end
+    end
     // ------------------------------------------------------------------ memories
     reg [17:0] ram [0:32767];
     reg [14:0] ram_ra, ram_wa;
@@ -113,6 +148,7 @@ module reverb_unit #(
     localparam S_IDLE = 3'd0, S_PRE = 3'd1, S_RAIL = 3'd2, S_JUNC = 3'd3, S_JIN = 3'd4, S_SCAT = 3'd5,
                S_SCAT0 = 3'd6;
     reg [2:0]  state;
+    assign hp_go = start && state == S_IDLE;  // the FSM takes the sample now
     reg [3:0]  r;              // rail; in S_SCAT the write index
     reg [3:0]  rs;             // S_SCAT: the index whose value is formed (one ahead of r)
     reg [3:0]  st;             // cycle within a rail / the pre-roll
@@ -150,7 +186,7 @@ module reverb_unit #(
             w     <= 11'd0;
             cnt   <= 8'd0;
             rng   <= 32'h2545F491;
-            out   <= 24'sd0;
+            out_raw <= 24'sd0;
             for (i = 0; i < 16; i = i + 1) begin
                 len[i]  <= 32'd1024 << 20;
                 inc[i]  <= 32'sd0;
@@ -170,7 +206,7 @@ module reverb_unit #(
                     gain[i] <= nxt_gain[i];
                     pole[i] <= nxt_pole[i];
                 end
-            ma    <= {in[23], in};             // 0.4 in
+            ma    <= {hp_in[23], hp_in};       // 0.4 in (last sample's, DC blocked)
             mb    <= 18'sd52429;
             st    <= 4'd0;
             state <= S_PRE;
@@ -280,7 +316,7 @@ module reverb_unit #(
             ram_wd <= sat18(($signed({{7{sv_q[24]}}, sv_q}) + $signed({26'd0, rn[31:26]})) >>> 6);
             r      <= r + 1'b1;
             if (r == 4'd15) begin
-                out   <= sat24(($signed(p[3]) + $signed(p[1]) + 48'sd1) >>> 1);
+                out_raw <= sat24(($signed(p[3]) + $signed(p[1]) + 48'sd1) >>> 1);
                 w     <= w + 1'b1;
                 cnt   <= cnt + 1'b1;
                 state <= S_IDLE;

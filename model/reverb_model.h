@@ -29,13 +29,17 @@ struct ReverbModel {
     int32_t gain[NR]{}, pole[NR]{}, lp[NR]{}, wave[NR]{}, p[4]{}; // lp, wave, p: s24
     uint32_t rng = 0x2545F491u;  // stochastic rounding of the ring writes
     rv_regs next{};          // the soft core's writes, taken at the next block start
+    // DC blockers on the input and the output (one-pole high-pass, y = x - x1 + y1 - y1/1024,
+    // 8 fraction bits): the plate's gain at DC is large, a DC offset in the send would pin it
+    int32_t hx_in = 0, hx_out = 0, hp_in = 0, out_raw = 0, out_hp = 0;
+    int64_t hy_in = 0, hy_out = 0;
     int w = 0, cnt = 0;
 
     ReverbModel() {
         for (int r = 0; r < NR; ++r)
             len[r] = next.target[r] = 1024u << 20;
     }
-    int32_t step(int32_t in); // in, out: s24 Q2.22
+    int32_t step(int32_t in); // in, out: s24 Q2.22 (the input a sample late, the output two, both DC blocked)
     static void taps(uint32_t D, int32_t t[4]); // the interpolation taps for a length
     static int32_t tap_table(int which, int k);  // T0 / T1 at k (0..1023), Q15: the ROMs' contents
 };

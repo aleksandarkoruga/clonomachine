@@ -188,7 +188,21 @@ enum { SK_LIN, SK_EXP, SK_CUBE, SK_INT };
     SY(HARMVEL,     harmVel,     SK_INT,  1,     127,   100,    0)                               \
     SY(HARMMELODY,  harmMelody,  SK_INT,  0,     1,     1,      0)  /* the melody moves the chords */ \
     SY(HARMSEED,    harmSeed,    SK_INT,  0,     127,   0,      0)  /* a new melody from this seed */ \
-    SY(HARMTRIG,    harmTrig,    SK_INT,  0,     1,     0,      0)  /* 0 the beat, 1 the synth channel's note-ons step it */
+    SY(HARMTRIG,    harmTrig,    SK_INT,  0,     1,     0,      0)  /* 0 the beat, 1 the synth channel's note-ons step it */ \
+    /* live controls (a drum machine's few knobs): offsets on the patch, kept out of presets */ \
+    SY(LIVEATTACK,  liveAttack,  SK_LIN,  -1,    1,     0,      0)  /* every envelope's attack shorter / longer */ \
+    SY(LIVELENGTH,  liveLength,  SK_LIN,  -1,    1,     0,      0)  /* every decay and release shorter / longer */ \
+    SY(LIVETUNE,    liveTune,    SK_INT,  -24,   24,    0,      0)  /* semitones */                \
+    SY(LIVECUTOFF,  liveCutoff,  SK_LIN,  -1,    1,     0,      0)  /* cutoff, +-5 octaves */       \
+    SY(LIVEMOD,     liveMod,     SK_LIN,  0,     2,     1,      0)  /* every mod route's amount x this */ \
+    SY(LIVEPOS,     livePos,     SK_LIN,  -1,    1,     0,      0)  /* A and B table positions, +-half */ \
+    /* presets on the card (/presets/NNN_name.json): the patch morphs from A to B */             \
+    SY(PRESETA,     presetA,     SK_INT,  0,     127,   0,      0)                               \
+    SY(PRESETB,     presetB,     SK_INT,  0,     127,   0,      0)                               \
+    SY(PRESETMORPH, presetMorph, SK_LIN,  0,     1,     0,      0)  /* 0 = A, 1 = B */             \
+    /* table banks: aTable / bTable pick one of the 128 tables of bank aBank / bBank */           \
+    SY(A_BANK,      aBank,       SK_INT,  0,     15,    0,      0)                               \
+    SY(B_BANK,      bBank,       SK_INT,  0,     15,    0,      0)
 
 #define SY_ENUM(id, name, kind, lo, hi, def, mod) SP_##id,
 enum { SYNTH_PARAMS(SY_ENUM) SP_NUM };

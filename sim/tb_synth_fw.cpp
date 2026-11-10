@@ -22,6 +22,7 @@
 #include "../model/wt_tables.h"
 #include "../fw/scales.h"
 #include "../fw/synth_ctl.h"
+#include "../fw/synth_preset.h"
 #include "../fw/synth_wt.h"
 
 namespace {
@@ -435,6 +436,154 @@ int main(int argc, char** argv) {
                     top->filt_cyc_max, wpt);
         check(r > 0.02 && r < 1.0, "three voices sound");
         check(top->osc_cyc_max < 1024 && top->filt_cyc_max < 1024, "within the cycle budget");
+    });
+
+    run("lab", [&] {  // exploring: LAB_SET="name=value,...", LAB_CHORD="40,47" (held together), LAB_N samples
+        sy_patch_reese(&s);
+        set(s, "aTable", 1);
+        set(s, "bTable", 0);
+        auto kv = [&](const char* env, std::function<void(const std::string&, const std::string&)> f) {
+            const char* e = std::getenv(env);
+            if (!e) return;
+            std::string all = e;
+            for (size_t p0 = 0; p0 < all.size();) {
+                size_t c = all.find(',', p0);
+                if (c == std::string::npos) c = all.size();
+                const std::string it = all.substr(p0, c - p0);
+                const size_t eq = it.find('=');
+                f(eq == std::string::npos ? it : it.substr(0, eq), eq == std::string::npos ? "" : it.substr(eq + 1));
+                p0 = c + 1;
+            }
+        };
+        kv("LAB_SET", [&](const std::string& k, const std::string& v) { set(s, k.c_str(), std::atof(v.c_str())); });
+        std::vector<int> notes;
+        kv("LAB_CHORD", [&](const std::string& k, const std::string&) { notes.push_back(std::atoi(k.c_str())); });
+        if (notes.empty()) notes.push_back(40);
+        const int n = std::getenv("LAB_N") ? std::atoi(std::getenv("LAB_N")) : 48000;
+        const size_t a = out.size();
+        for (int nt : notes) sy_note_on(&s, nt, 110, 0);
+        samples(s, n);
+        for (int nt : notes) sy_note_off(&s, nt, 0);
+        samples(s, 4800);
+        save("lab", a);
+        const size_t b = a + 4800, e = a + n;  // the held part after the attack
+        double peak = 0, mean = 0, d2s = 0;
+        int clip = 0;
+        std::vector<double> d2;
+        for (size_t i = b; i < e; ++i) {
+            peak = std::max(peak, double(std::fabs(out[i])));
+            mean += out[i];
+            clip += std::fabs(out[i]) > 0.999;
+            const double d = out[i] - 2 * out[i - 1] + out[i - 2];
+            d2.push_back(std::fabs(d));
+            d2s += d * d;
+        }
+        mean /= double(e - b);
+        const double d2r = std::sqrt(d2s / double(e - b));
+        int spikes = 0;
+        for (double d : d2) spikes += d > 8 * d2r;
+        std::printf("  rms %.3f, peak %.3f, mean (DC) %+.4f, clipped %d, 2nd-difference spikes %d (> 8x its rms), lag %u\n",
+                    rms(out, b, e - b), peak, mean, clip, spikes, (unsigned)top->lag);
+    });
+
+    run("presets", [&] {  // a patch through JSON and back; the morph between two presets
+        set(s, "cutoff", 1234.5);
+        set(s, "env1A", 0.0005);
+        set(s, "env2R", 2.25);
+        set(s, "mono", 1);
+        set(s, "aWarp", 3);
+        set(s, "lfo2Rate", 7.3);
+        set(s, "mod3Amt", -0.4);
+        set(s, "liveCutoff", 0.5);  // live: not saved
+        static char buf[8192];
+        const int len = spr_write(buf, sizeof(buf), s.knob, 7, "test patch", "saw", "reese_x");
+        static sy_preset pr;
+        char err[64] = "";
+        const int ok = spr_parse(&pr, buf, len, err, sizeof(err));
+        int worst = 0, wp = -1, unsaved_default = 1;
+        for (int p = 0; p < SP_NUM; ++p) {
+            if (!spr_saved(p)) {
+                unsaved_default &= pr.knob[p] == sy_default_knob(p);
+                continue;
+            }
+            const int d = std::abs(pr.knob[p] - s.knob[p]);
+            if (d > worst) worst = d, wp = p;
+        }
+        std::printf("  %d bytes of JSON, parsed %d (%s), worst knob difference %d (%s), name '%s', tables '%s' '%s'\n",
+                    len, ok, err, worst, wp >= 0 ? sy_param_name(wp) : "-", pr.name, pr.table[0], pr.table[1]);
+        check(ok && pr.valid && pr.num == 7, "the JSON parses");
+        check(worst <= 2, "every saved parameter comes back (within 2 / 65536 of the knob)");
+        check(unsaved_default, "live, preset, harmony, table numbers: not in presets (their defaults)");
+        check(!std::strcmp(pr.table[0], "saw") && !std::strcmp(pr.table[1], "reese_x") && !std::strcmp(pr.name, "test patch"),
+              "names and tables by name");
+        // the morph
+        static sy_preset a, b;
+        for (int p = 0; p < SP_NUM; ++p) a.knob[p] = b.knob[p] = sy_default_knob(p);
+        a.valid = b.valid = 1;
+        const int pc = sy_param_of("cutoff"), pm = sy_param_of("mono");
+        a.knob[pc] = sy_knob_of(pc, 200), b.knob[pc] = sy_knob_of(pc, 3200);
+        a.knob[pm] = sy_knob_of(pm, 0), b.knob[pm] = sy_knob_of(pm, 1);
+        std::strcpy(a.table[0], "saw"), std::strcpy(b.table[0], "square");
+        int32_t K[SP_NUM];
+        spr_morph(&a, &b, 16384, K);
+        const double c25 = sy_natural_of(pc, K[pc]);
+        const int m25 = (int)sy_natural_of(pm, K[pm]);
+        spr_morph(&a, &b, 49152, K);
+        const double c75 = sy_natural_of(pc, K[pc]);
+        const int m75 = (int)sy_natural_of(pm, K[pm]);
+        std::printf("  morph 0.25: cutoff %.1f Hz mono %d table %s; 0.75: cutoff %.1f Hz mono %d table %s\n", c25, m25,
+                    spr_table(&a, &b, 16384, 0), c75, m75, spr_table(&a, &b, 49152, 0));
+        check(std::fabs(c25 - 400) < 2 && std::fabs(c75 - 1600) < 8, "continuous: along the knob (cutoff 200 -> 3200 Hz: 400, 1600)");
+        check(m25 == 0 && m75 == 1, "switches: A below the middle, B from it");
+        check(!std::strcmp(spr_table(&a, &b, 16384, 0), "saw") && !std::strcmp(spr_table(&a, &b, 49152, 0), "square"),
+              "tables: A below the middle, B from it");
+        b.valid = 0;
+        spr_morph(&a, &b, 49152, K);
+        check(std::fabs(sy_natural_of(pc, K[pc]) - 200) < 1, "only A there: A whatever the morph");
+        char nm[16];
+        spr_clean_name(nm, sizeof(nm), "Big Reese #2!");
+        char num[24];
+        spr_fmt_num(num, sizeof(num), 0.0005);
+        std::printf("  clean name '%s', 0.0005 -> '%s'\n", nm, num);
+        check(!std::strcmp(nm, "big_reese__2_") && !std::strcmp(num, "0.0005"), "file names and numbers");
+    });
+
+    run("live", [&] {  // the live controls: tune, cutoff, attack, length on the sound
+        set(s, "aTable", 1);
+        set(s, "mono", 1);
+        set(s, "cutoff", 1500);
+        auto take = [&](int n) {
+            const size_t a = out.size();
+            sy_note_on(&s, 45, 110, 0);
+            samples(s, n);
+            const size_t b = out.size();
+            sy_note_off(&s, 45, 0);
+            samples(s, 9600);
+            return std::make_pair(a, b);
+        };
+        auto [a0, b0] = take(12000);
+        const double f0 = f0_of(out, a0 + 3000, 8192), hf0 = hf_ratio(out, a0 + 2000, 8192, 3000);
+        const double early0 = rms(out, a0, 960), tail0 = rms(out, b0 + 2400, 2400);
+        set(s, "liveTune", 12);
+        auto [a1, b1] = take(12000);
+        const double f1 = f0_of(out, a1 + 3000, 8192);
+        set(s, "liveTune", 0);
+        set(s, "liveCutoff", -1);
+        auto [a2, b2] = take(12000);
+        const double hf2 = hf_ratio(out, a2 + 2000, 8192, 3000);
+        set(s, "liveCutoff", 0);
+        set(s, "liveAttack", 1);
+        set(s, "liveLength", 1);
+        auto [a3, b3] = take(12000);
+        const double early3 = rms(out, a3, 960), tail3 = rms(out, b3 + 2400, 2400);
+        set(s, "liveAttack", 0);
+        set(s, "liveLength", 0);
+        std::printf("  f0 %.1f -> tune +12: %.1f Hz; highs %.4f -> cutoff -1: %.5f; first 20 ms %.3f -> attack +1: %.3f;"
+                    " 50 ms after the release %.4f -> length +1: %.4f\n", f0, f1, hf0, hf2, early0, early3, tail0, tail3);
+        check(std::fabs(f1 / f0 - 2) < 0.01, "liveTune +12 = an octave up");
+        check(hf2 < hf0 * 0.2, "liveCutoff -1 darkens it");
+        check(early3 < early0 * 0.5, "liveAttack +1: a slower attack");
+        check(tail3 > tail0 * 2, "liveLength +1: a longer release");
     });
 
     run("reese", [&] {  // the power-up patch: a bass line (legato, glide), level without clipping
