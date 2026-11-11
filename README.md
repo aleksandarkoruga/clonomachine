@@ -104,10 +104,14 @@ the sampler's own: `bank`, `algo`, `noteMode`, `fxSend`, `trig`, ...), `/midi/no
 `synth params`), `/synth/note <note> <vel>`, `/synth/degree <degree> <vel>` (a scale degree, 0 =
 the root), presets on the card: `/synth/preset/save <n> <name>`, `/synth/preset/load <n>`,
 `/synth/preset/delete <n>`, `/synth/preset/list`, and `/synth/dump` (every parameter), answered to the sender
-(`/synth/preset/saved|loaded|deleted|entry`, `/synth/param <name> <value>`). `host/sampler_example.scd`
+(`/synth/preset/saved|loaded|deleted|entry`, `/synth/param <name> <value>`); `/synth/watch 1` follows
+the board: every parameter once, then each one that changes (MIDI knobs, presets, the morph) as
+`/synth/param`, until `/synth/watch 0`. `host/sampler_example.scd`
 drives it from SuperCollider; any OSC sender (TouchOSC, ...) works the same way.
 `sclang host/synth_editor.scd` is a preset editor for the synth (every parameter, presets as
-JSON files on the computer and on the board) through the bridge.
+JSON files on the computer and on the board) through the bridge; it follows the board's
+parameters as they change ("Follow the board") and shows its presets A and B and the morph
+(`host/test_synth_editor.scd` checks it headless).
 
 Planned:
 

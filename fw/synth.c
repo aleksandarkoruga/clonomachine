@@ -604,6 +604,34 @@ void synth_init(void) {
            (unsigned long)((eng_status(SMP_SG_SAMPLES) - t0) / 48));
 }
 
+/* ---- watch: the parameters that changed, to the console as "W name value" (natural units, as
+ * OSC /synth/<name>); host/osc_bridge.py passes them on as /synth/param (the editor follows the
+ * board). Every 50 ms at most 24 lines, round robin: a morph's ~150 changes take ~0.3 s. ---- */
+#define WATCH_EVERY 2400 /* samples */
+#define WATCH_LINES 24
+static int g_watch, g_wcur;
+static uint32_t g_wat;
+static int32_t g_wshadow[SP_NUM];
+static uint8_t g_wknown[SP_NUM];
+
+static void watch_service(uint32_t now) {
+    if (!g_watch || now - g_wat < WATCH_EVERY)
+        return;
+    g_wat = now;
+    for (int i = 0, lines = 0; i < SP_NUM && lines < WATCH_LINES; ++i) {
+        const int p = g_wcur;
+        g_wcur = g_wcur + 1 < SP_NUM ? g_wcur + 1 : 0;
+        if (g_wknown[p] && g_wshadow[p] == g_sy.knob[p])
+            continue;
+        g_wknown[p] = 1;
+        g_wshadow[p] = g_sy.knob[p];
+        char v[24];
+        spr_fmt_num(v, sizeof(v), sy_natural_of(p, g_sy.knob[p]));
+        printf("W %s %s\n", sy_param_name(p), v);
+        ++lines;
+    }
+}
+
 void synth_service(void) {
     if (!g_on)
         return;
@@ -616,6 +644,7 @@ void synth_service(void) {
     sy_tick(&g_sy);
     presets_service();
     tables_service();
+    watch_service(now);
 }
 
 void synth_bpm(uint32_t bpm_milli) {
@@ -737,7 +766,8 @@ static int32_t parse_q16(const char* s) {
 static void print_q16(int32_t v) {
     const int neg = v < 0;
     const uint32_t a = (uint32_t)(neg ? -v : v);
-    printf("%s%lu.%03lu", neg ? "-" : "", (unsigned long)(a >> 16), (unsigned long)(((a & 0xFFFF) * 1000 + 32768) >> 16));
+    const uint64_t m = ((uint64_t)a * 1000 + 32768) >> 16; /* thousandths, rounded (1.99998 -> 2.000) */
+    printf("%s%lu.%03lu", neg ? "-" : "", (unsigned long)(m / 1000), (unsigned long)(m % 1000));
 }
 
 static void status(void) {
@@ -771,7 +801,8 @@ void synth_console(int argc, char** argv) {
         status();
         puts("synth tables | params | scales | note <n> [vel] | deg <d> [vel] | off | reese (the power-up patch) | "
              "<param> <value> | reg <hex> <hex>\n"
-             "      presets | save <n> [name] | load <n> | delete <n> | dump (every parameter, full precision) | table <a|b> <name>");
+             "      presets | save <n> [name] | load <n> | delete <n> | dump (every parameter, full precision) | table <a|b> <name>\n"
+             "      watch <1|0> (the parameters that change, as W name value)");
         return;
     }
     const char* c = argv[1];
@@ -832,6 +863,10 @@ void synth_console(int argc, char** argv) {
         }
         nm[k] = 0;
         preset_save(atoi(argv[2]), nm);
+    } else if (!strcmp(c, "watch") && argc > 2) { /* 1: every parameter once, then the changes */
+        g_watch = atoi(argv[2]) != 0;
+        memset(g_wknown, 0, sizeof(g_wknown));
+        printf("WATCH %d\n", g_watch);
     } else if (!strcmp(c, "delete") && argc > 2) {
         preset_delete(atoi(argv[2]));
     } else if (!strcmp(c, "load") && argc > 2) {

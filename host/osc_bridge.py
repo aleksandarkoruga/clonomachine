@@ -26,6 +26,8 @@ SuperCollider (or TouchOSC, ...) sends to this host; the bridge forwards to the 
   /synth/preset/list            -> /synth/preset/entry i n s name ..., /synth/preset/list/done
   /synth/dump                   -> /synth/param s name f value (every parameter), /synth/dump/done
   /synth/table s a|b s name     an oscillator's table by its name (the board's catalogue)
+  /synth/watch i 1|0            follow the board: every parameter once, then each one that
+                                changes (MIDI, presets, morph) -> /synth/param s name f value
                                 (replies go to the sender's address and port)
   /transport/start, /transport/stop, /clock
 
@@ -158,6 +160,7 @@ class Replies:
     """Synth preset / dump requests: a console line to the board, its answer lines back as OSC."""
     def __init__(self, sock):
         self.sock, self.waiting, self.buf = sock, [], ""
+        self.watchers = set()  # addresses following the board's parameters (/synth/watch 1)
 
     def request(self, addr, args, src):
         """The console line for an OSC request (None: not one of these)."""
@@ -174,6 +177,12 @@ class Replies:
             line = "synth presets"
         elif addr == "/synth/dump":
             line = "synth dump"
+        elif addr == "/synth/watch":  # no answer: the W lines follow
+            if n and n[0]:
+                self.watchers.add(src)
+            else:
+                self.watchers.discard(src)
+            return f"synth watch {1 if self.watchers else 0}"
         elif addr == "/synth/table" and len(s) >= 2 and s[0].lower() in ("a", "b"):
             return f"synth table {s[0].lower()} " + re.sub(r"[^A-Za-z0-9_.-]+", "_", s[1])  # no answer
         else:
@@ -182,11 +191,16 @@ class Replies:
         return line
 
     def feed(self, text):
+        """The board's output in; returns the complete lines worth printing (not the dump's
+        P lines, not the watch's W lines)."""
         self.buf += text.replace("\r", "")
+        shown = []
         while "\n" in self.buf:
             ln, self.buf = self.buf.split("\n", 1)
-            self.line(ln.strip())
+            if self.line(ln.strip()):
+                shown.append(ln + "\n")
         self.waiting = [w for w in self.waiting if w[2] > time.time()]
+        return "".join(shown)
 
     def send(self, src, addr, *args):
         try:
@@ -195,12 +209,21 @@ class Replies:
             pass
 
     def line(self, ln):
+        """One line of the board's output; False: not for the terminal."""
         while ln.startswith("smp> "):
             ln = ln[5:]
-        if not self.waiting:
-            return
-        kind, src, _ = self.waiting[0]
         w = ln.split()
+        if len(w) == 3 and w[0] == "W":  # watch: a parameter that changed
+            try:
+                v = float(w[2])
+            except ValueError:
+                return True
+            for dst in list(self.watchers):
+                self.send(dst, "/synth/param", w[1], v)
+            return False
+        if not self.waiting:
+            return True
+        kind, src, _ = self.waiting[0]
         if kind == "presets" and len(w) >= 2 and w[0] == "PRESET":
             self.send(src, "/synth/preset/entry", int(w[1]), " ".join(w[2:]))
         elif kind == "presets" and ln == "PRESETS END":
@@ -208,9 +231,11 @@ class Replies:
             self.waiting.pop(0)
         elif kind == "dump" and len(w) == 3 and w[0] == "P":
             self.send(src, "/synth/param", w[1], float(w[2]))
+            return False
         elif kind == "dump" and ln == "DUMP END":
             self.send(src, "/synth/dump/done")
             self.waiting.pop(0)
+            return False
         elif kind == "save" and w[:1] == ["SAVED"] and len(w) >= 2:
             self.send(src, "/synth/preset/saved", int(w[1]), " ".join(w[2:]))
             self.waiting.pop(0)
@@ -223,6 +248,7 @@ class Replies:
         elif ln.startswith("PRESET ERROR") and kind in ("save", "load", "delete"):
             self.send(src, "/synth/preset/error", ln[len("PRESET ERROR "):])
             self.waiting.pop(0)
+        return True
 
 
 # ---- OSC -> events ---------------------------------------------------------------------------
@@ -322,6 +348,7 @@ def main():
 
     stats = {"osc": 0, "events": 0, "unknown": 0}
     replies = Replies(sock)
+    link.write(b"synth watch 0\r")  # no follower yet (a watch an earlier bridge left on stops)
     pending, deadline = [], None
 
     def key(e):
@@ -388,10 +415,9 @@ def main():
             link.write(line.rstrip("\n").encode() + b"\r")
         d = link.read()
         if d:
-            t = d.decode(errors="replace")
-            replies.feed(t)
-            if not (replies.waiting and replies.waiting[0][0] == "dump"):  # a dump is 170 lines
-                sys.stdout.write(t)
+            out = replies.feed(d.decode(errors="replace"))
+            if out:
+                sys.stdout.write(out)
                 sys.stdout.flush()
 
 

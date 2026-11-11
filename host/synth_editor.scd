@@ -26,9 +26,13 @@
 //   /synth/preset/delete i:number       ->  /synth/preset/deleted i   (then: list)
 //   /synth/preset/list   ->  /synth/preset/entry i:number s:name ..., /synth/preset/list/done
 //   /synth/dump          ->  /synth/param s:name f:value ..., /synth/dump/done
+//   /synth/watch i:1|0   ->  /synth/param s:name f:value for every parameter, then each one that
+//                            changes on the board (MIDI knobs, presets, the morph): "Follow the board"
 //   failures             ->  /synth/preset/error s:message
 // "Get from board" (/synth/dump) only sets the editor; it sends nothing back. The editor asks
-// for the dump and the list when it opens.
+// for the dump and the list when it opens, and follows the board while "Follow the board" is on
+// (a parameter sent from here in the last half second keeps the editor's value: no tug of war
+// with a slider being dragged).
 //
 // Dragging sends at most one message per parameter every 20 ms (and always the last value).
 // Started from the command line (sclang without an IDE), closing the window quits sclang.
@@ -52,7 +56,7 @@ var applyPreset, saveFile, loadFile, loadSelected, initPatch, sendAll, sendTable
 var boardSave, boardLoad, boardDelete, boardList, getFromBoard, onEntry, onParam;
 var ui, guiOpen = false, ignoreSel = false, status, log, fileList, boardEntries, confirm;
 var dumpCount = 0, dumpUnknown = 0, awaitSave = false, awaitLoad = false, awaitDelete = false;
-var confirmDelete, exitOnClose, oscDefs;
+var confirmDelete, exitOnClose, oscDefs, follow = true, nowText;
 var fnt, fntB, fntS, rowH = 20, labelW = 92, numW = 64, unitW = 46;
 var makeSlider, makeNumber, makeMenu, makeCheck, makeUnit, makeMarks, addRow, addNameRow;
 var makeSection, buildMatrix, makePage, buildWindow;
@@ -584,9 +588,25 @@ onParam = { |name, value|
     var p;
     name = name.asString;
     p = byName[name] ?? { byLower[name.toLower] };
-    if(p.notNil and: { value.isNumber }) { setParam.(p, value, false); dumpCount = dumpCount + 1 } {
+    if(p.notNil and: { value.isNumber }) {
+        // the board's report of a value sent from here just now: the editor's value stays
+        if(Main.elapsedTime - (p[\lastSent] ? -10) > 0.5) { setParam.(p, value, false) };
+        dumpCount = dumpCount + 1;
+        if(#["presetA", "presetB", "presetMorph"].includesEqual(p[\name])) { nowText.() };
+    } {
         dumpUnknown = dumpUnknown + 1
     };
+};
+// the board's presets A and B (names from its list) and the morph
+nowText = {
+    var nm = { |n| var e = boardEntries.detect { |e| e[0] == n }; if(e.notNil) { e[1] } { "-" } };
+    var a = byName["presetA"], b = byName["presetB"], m = byName["presetMorph"];
+    var na, nb;
+    if(guiOpen and: { ui[\now].notNil } and: { a.notNil } and: { b.notNil } and: { m.notNil }) {
+        na = a[\value].round.asInteger; nb = b[\value].round.asInteger;
+        ui[\now].string = "A " ++ na ++ "  " ++ nm.(na) ++ "\nB " ++ nb ++ "  " ++ nm.(nb)
+            ++ "\nmorph " ++ m[\value].round(0.01).asString;
+    }
 };
 
 // ---- the window -----------------------------------------------------------------------------
@@ -819,6 +839,10 @@ buildWindow = {
         }
     };
     ui[\log] = TextView().editable_(false).font_(fntS).fixedHeight_(120);
+    ui[\follow] = CheckBox().string_("Follow the board").font_(fnt).value_(follow)
+        .toolTip_("/synth/watch: the board reports each parameter that changes (MIDI knobs, presets, the morph)")
+        .action_({ |c| follow = c.value; osc.("/synth/watch", follow.binaryValue) });
+    ui[\now] = StaticText().font_(fnt).string_("").toolTip_("The board's presets A and B and the morph between them");
 
     left = View().fixedWidth_(300).layout_(VLayout(
         head.("Bridge"),
@@ -836,6 +860,8 @@ buildWindow = {
             btn.("List", "/synth/preset/list: the presets on the board's SD card", { boardList.() }),
             btn.("Get from board", "/synth/dump: set the editor from the board's patch (sends nothing)", { getFromBoard.() })),
         [ui[\board], stretch: 2],
+        ui[\follow],
+        ui[\now],
         HLayout(
             btn.("Save on board", "/synth/preset/save number name: the board stores its current patch", { boardSave.() }),
             btn.("Load on board", "/synth/preset/load number: the board loads it, then Get from board", { boardLoad.() }),
@@ -859,6 +885,7 @@ buildWindow = {
     selectTab.(0);
     ui[\win].onClose = {
         guiOpen = false;
+        osc.("/synth/watch", 0);
         oscDefs.do { |k| OSCdef(k).free };
         if(exitOnClose) { { 0.exit }.defer(0.2) };
     };
@@ -918,7 +945,7 @@ main = {
     }, '/synth/preset/error');
     OSCdef(\synthEditorEntry, { |msg| { onEntry.(msg[1], msg[2]) }.defer }, '/synth/preset/entry');
     OSCdef(\synthEditorListDone, { |msg|
-        { status.("board: " ++ boardEntries.size.asString ++ " presets") }.defer
+        { status.("board: " ++ boardEntries.size.asString ++ " presets"); nowText.() }.defer
     }, '/synth/preset/list/done');
     OSCdef(\synthEditorParam, { |msg| { onParam.(msg[1], msg[2]) }.defer }, '/synth/param');
     OSCdef(\synthEditorDumpDone, { |msg|
@@ -947,9 +974,10 @@ main = {
         keepRunning: { exitOnClose = false },
         window: ui[\win], ui: ui
     );
-    // start from the board's patch and list its presets (when the bridge answers)
+    // start from the board's patch and list its presets (when the bridge answers), then follow it
     getFromBoard.();
     boardList.();
+    if(follow) { osc.("/synth/watch", 1) };
 };
 
 if(File.exists(hdrPath)) { main.() } {
