@@ -200,7 +200,7 @@ const SYN_SOURCES = ["none", "env1", "env2", "env3", "lfo1", "lfo2", "lfo3", "lf
 const WARPS = ["off", "sync", "sync window", "bend+", "bend-", "bend+-", "pwm", "asym+", "asym-", "asym+-", "flip",
                "mirror", "quantize", "odd/even", "fm (from the other)", "fm from sub", "fm from noise", "am", "rm", "thru-zero fm"];
 const SYN_DESC = {
-  volume: "Synth volume (with envelope 1 and the velocity).",
+  volume: "Synth volume (with envelope 1 and the velocity), 0 .. 2: 1 the former full, 2 = +6 dB (the output clips hard when it's too much). The reverb send comes after it.",
   mono: "One voice; with legato the next note glides without a new attack.",
   legato: "Mono: overlapping notes don't restart the envelopes.",
   porta: "Glide time between notes (0 off).",

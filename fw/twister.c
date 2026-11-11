@@ -136,15 +136,17 @@ static const struct inst {
 } g_inst[] = {
     {"drums", 85, 0, L_VOICE},          /* red        */
     {"melody 1", 72, 1, L_VOICE},       /* orange     */
-    {"melody 2", 61, 2, L_VOICE},       /* yellow     */
-    {"synth osc", 22, 0, L_OSC},        /* cyan       */
-    {"synth filter", 8, 0, L_FILTER},   /* light blue */
-    {"synth mod", 116, 0, L_MOD},       /* violet     */
+    {"melody 2", 66, 2, L_VOICE},       /* yellow (61 looked green)        */
+    {"synth osc", 22, 0, L_OSC},        /* cyan                            */
+    {"synth filter", 15, 0, L_FILTER},  /* light blue (8 looked dark blue) */
+    {"synth mod", 108, 0, L_MOD},       /* violet (116 looked dark blue)   */
     {"harmony", 45, 0, L_HARM},         /* green      */
     {"cutter", 100, 0, L_CUT},          /* magenta    */
     {"reverb", 33, 0, L_REV},           /* sea green  */
 };
 #define NINST ((int)(sizeof(g_inst) / sizeof(g_inst[0])))
+static uint8_t g_hue[NINST]; /* the colours in use: g_inst's, or set from the console (twister colour) */
+static uint8_t hue_of(int i) { return g_hue[i] ? g_hue[i] : g_inst[i].hue; }
 
 /* ---- state ---------------------------------------------------------------------------------- */
 enum { BR_OFF = 17, BR_ON = 37, BR_DETENT = 47, RING_OFF = 65, RING_ON = 95, BLINK = 6 /* strobe 1/4 beat */ };
@@ -340,7 +342,7 @@ static void bank_changed(void) {
     for (int i = 0; i < 16; ++i) {
         const int n = g_tw.bank * 16 + i;
         g_e[n].ring = g_e[n].bright = g_e[n].ringbr = -1;
-        cc_out(2, n, g_inst[g_tw.inst].hue);
+        cc_out(2, n, hue_of(g_tw.inst));
     }
     if (g_tw.blink >= 0)
         g_e[g_tw.blink].bright = -1; /* its brightness back */
@@ -422,7 +424,7 @@ void twister_midi(uint8_t st, uint8_t d1, uint8_t d2) {
     else if (ch == 2) {          /* its switch: pressed = coarse */
         g_e[d1].pressed = (int8_t)on;
         if (!on) {               /* released: its colour (it showed the switch's) */
-            cc_out(2, d1, g_inst[g_tw.inst].hue);
+            cc_out(2, d1, hue_of(g_tw.inst));
             g_e[d1].bright = -1;
         }
     }
@@ -451,7 +453,22 @@ void twister_console(int argc, char** argv) {
         g_tw.monitor = atoi(argv[2]);
     else if (!strcmp(c, "inst") && argc > 2)
         set_inst(atoi(argv[2]));
-    else if (!strcmp(c, "fine") && argc > 2 && atoi(argv[2]) > 0)
+    else if (!strcmp(c, "colour") && argc > 3) { /* twister colour <instrument> <hue 1..126>: until a reboot */
+        const int i = atoi(argv[2]);
+        if (i >= 0 && i < NINST)
+            g_hue[i] = (uint8_t)(atoi(argv[3]) & 127);
+        g_tw.dirty = 1;
+    } else if (!strcmp(c, "palette") && argc > 2) { /* the visible encoders: hues first .. first + 15 */
+        const int first = atoi(argv[2]);
+        for (int i = 0; i < 16; ++i) {
+            const int n = g_tw.bank * 16 + i;
+            cc_out(2, n, (first + i) & 127);
+            cc_out(3, n, BR_ON);
+        }
+        printf("twister: bank %d encoders 1..16 = hues %d..%d (twister inst <n> puts the colours back)\n",
+               g_tw.bank + 1, first, first + 15);
+        return;
+    } else if (!strcmp(c, "fine") && argc > 2 && atoi(argv[2]) > 0)
         g_tw.fine = atoi(argv[2]);
     else if (!strcmp(c, "coarse") && argc > 2 && atoi(argv[2]) > 0)
         g_tw.coarse = atoi(argv[2]);
@@ -462,14 +479,15 @@ void twister_console(int argc, char** argv) {
         return;
     }
     else if (*c) {
-        printf("twister | mon <0|1> | inst <n> | fine <ticks a whole range> | coarse <ticks, pressed> |"
+        printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | palette <first hue> | fine <ticks a whole range> |"
+               " coarse <ticks, pressed> |"
                " cc <channel 1..16> <cc> <value> | in <status> <d1> <d2> (hex, as from it)\n");
         return;
     }
     printf("twister: %s  instrument %d %s (colour %u)  bank %d  messages in %lu  sent %lu"
            "  (a whole range in %d ticks, %d pressed)\n",
            usbh_twister_ok() ? "attached" : "not attached", g_tw.inst, g_inst[g_tw.inst].name,
-           g_inst[g_tw.inst].hue, g_tw.bank + 1, (unsigned long)g_tw.msgs, (unsigned long)g_tw.sent, g_tw.fine,
+           hue_of(g_tw.inst), g_tw.bank + 1, (unsigned long)g_tw.msgs, (unsigned long)g_tw.sent, g_tw.fine,
            g_tw.coarse);
     for (int i = 0; i < NINST; ++i)
         printf("  %d %s%s\n", i, g_inst[i].name, i == g_tw.inst ? "  <" : "");

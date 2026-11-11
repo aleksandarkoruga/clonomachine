@@ -17,7 +17,7 @@ enum { SK_LIN, SK_EXP, SK_CUBE, SK_INT };
 
 #define SYNTH_PARAMS(SY)                                                                         \
     /* voice / global */                                                                         \
-    SY(VOLUME,      volume,      SK_LIN,  0,     1,     0.7,    1)                               \
+    SY(VOLUME,      volume,      SK_LIN,  0,     2,     0.7,    1)  /* 1 = the old full; 2 = +6 dB */ \
     SY(MONO,        mono,        SK_INT,  0,     1,     0,      0)                               \
     SY(LEGATO,      legato,      SK_INT,  0,     1,     0,      0)                               \
     SY(PORTA,       porta,       SK_CUBE, 0,     2,     0,      0)  /* glide time, s       */    \

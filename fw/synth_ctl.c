@@ -831,7 +831,8 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
         W(s, A_W(vi, 3), (uint32_t)mul16(sx, sy) & 0x3FFFF);
     }
     /* gain: envelope 1 x velocity x volume */
-    int32_t amp = mul16(mul16(mul16(v->env[0].v >> 8, v->vel), K[SP_VOLUME]), TRIM);
+    /* the volume in natural units (0..2, presets keep theirs): at most 1.5 into the s18 Q1.16 amp */
+    int32_t amp = mul16(mul16(mul16(v->env[0].v >> 8, v->vel), lin_q16(SP_VOLUME, K[SP_VOLUME])), TRIM);
     if (!ival(s, SP_MONO)) /* poly: headroom for the voices together (1/sqrt(3)) */
         amp = mul16(amp, POLY_GAIN);
     W(s, A_AMP(vi), (uint32_t)amp & 0x3FFFF);
