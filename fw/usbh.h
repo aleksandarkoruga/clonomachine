@@ -15,6 +15,9 @@ void usbh_set_pull(int mode);    /* US2 resistors: 0 pull-downs (host), 1 releas
 void usbh_watch(int ms);         /* debug: time the device's connects / disconnects     */
 void usbh_debug(void);           /* debug: controller registers, bulk-IN descriptors     */
 
+int usbh_twister_send(uint8_t st, uint8_t d1, uint8_t d2); /* MIDI out to the Twister: 1 queued, 0 not */
+int usbh_twister_ok(void);       /* a Twister is attached (with MIDI out)                */
+
 extern int g_midi_monitor;       /* 1 print every MIDI message, 2/3 raw USB packets      */
 
 #endif
