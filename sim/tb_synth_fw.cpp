@@ -6,6 +6,8 @@
 //
 //   make synthfw && ./obj_sfw/Vsynth_top [scenario]
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <complex>
 #include <cstdint>
 #include <cstdio>
@@ -455,6 +457,20 @@ int main(int argc, char** argv) {
                 p0 = c + 1;
             }
         };
+        if (const char* f = std::getenv("LAB_PRESET")) {  // a preset file's patch first (as the board applies it)
+            std::ifstream in(f);
+            const std::string txt((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            static sy_preset pr;
+            char err[64];
+            if (spr_parse(&pr, txt.data(), int(txt.size()), err, sizeof err)) {
+                for (int p = 0; p < SP_NUM; ++p)
+                    if (spr_saved(p))
+                        sy_set_knob(&s, p, pr.knob[p]);
+                std::printf("  preset %s (tables %s / %s: the built-ins set by LAB_SET stand in)\n", pr.name, pr.table[0],
+                            pr.table[1]);
+            } else
+                std::printf("  %s: %s\n", f, err);
+        }
         kv("LAB_SET", [&](const std::string& k, const std::string& v) { set(s, k.c_str(), std::atof(v.c_str())); });
         std::vector<int> notes;
         kv("LAB_CHORD", [&](const std::string& k, const std::string&) { notes.push_back(std::atoi(k.c_str())); });
@@ -484,6 +500,150 @@ int main(int argc, char** argv) {
         for (double d : d2) spikes += d > 8 * d2r;
         std::printf("  rms %.3f, peak %.3f, mean (DC) %+.4f, clipped %d, 2nd-difference spikes %d (> 8x its rms), lag %u\n",
                     rms(out, b, e - b), peak, mean, clip, spikes, (unsigned)top->lag);
+    });
+
+    run("sweep", [&] {  // exploring: every preset in LAB_DIR in turn (as presetA moves), a note on each, its level
+        const char* dir = std::getenv("LAB_DIR");
+        if (!dir) return;
+        if (const char* e = std::getenv("LAB_SET")) {
+            std::string all = e;
+            for (size_t p0 = 0; p0 < all.size();) {
+                size_t c = all.find(',', p0);
+                if (c == std::string::npos) c = all.size();
+                const std::string it = all.substr(p0, c - p0);
+                const size_t eq = it.find('=');
+                if (eq != std::string::npos) set(s, it.substr(0, eq).c_str(), std::atof(it.substr(eq + 1).c_str()));
+                p0 = c + 1;
+            }
+        }
+        std::vector<std::string> files;
+        std::vector<int> nums;
+        if (const char* l = std::getenv("LAB_LIST"))  // "41,62": these, in this order
+            for (const char* q = l; *q; q += std::strcspn(q, ",") + (q[std::strcspn(q, ",")] ? 1 : 0))
+                nums.push_back(std::atoi(q));
+        else
+            for (int n = 0; n < 128; ++n) nums.push_back(n);
+        for (int n : nums) {
+            char pat[512];
+            std::snprintf(pat, sizeof pat, "ls %s/%03d_*.json 2>/dev/null", dir, n);
+            if (FILE* f = popen(pat, "r")) {
+                char line[512];
+                if (std::fgets(line, sizeof line, f)) {
+                    line[std::strcspn(line, "\n")] = 0;
+                    files.push_back(line);
+                }
+                pclose(f);
+            }
+        }
+        const int note = std::getenv("LAB_NOTE") ? std::atoi(std::getenv("LAB_NOTE")) : 60;
+        const int len = std::getenv("LAB_N") ? std::atoi(std::getenv("LAB_N")) : 9600;
+        const size_t sweep0 = out.size();
+        static sy_preset pr;
+        for (const std::string& f : files) {
+            std::ifstream in(f);
+            const std::string txt((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            char err[64];
+            if (!spr_parse(&pr, txt.data(), int(txt.size()), err, sizeof err)) {
+                std::printf("  %s: %s\n", f.c_str(), err);
+                continue;
+            }
+            for (int p = 0; p < SP_NUM; ++p)  // as presets_apply: the changed ones
+                if (spr_saved(p) && pr.knob[p] != s.knob[p])
+                    sy_set_knob(&s, p, pr.knob[p]);
+            const size_t a = out.size();
+            sy_note_on(&s, note, 110, 0);
+            samples(s, len);
+            sy_note_off(&s, note, 0);
+            samples(s, 480);
+            double pk = 0;
+            for (size_t i = a; i < out.size(); ++i) pk = std::max(pk, double(std::fabs(out[i])));
+            std::printf("  %3d %-28s rms %.4f peak %.3f  vol %.3f mono %d osc %u filt %u\n", pr.num, pr.name,
+                        rms(out, a + len / 4, len * 3 / 4), pk, sy_natural_of(SP_VOLUME, s.knob[SP_VOLUME]),
+                        (int)sy_natural_of(SP_MONO, s.knob[SP_MONO]), top->osc_cyc_max, top->filt_cyc_max);
+        }
+        save("sweep", sweep0);
+    });
+
+    run("diff", [&] {  // exploring: LAB_LIST's last preset fresh vs after the others; the registers that differ
+        const char* dir = std::getenv("LAB_DIR");
+        const char* l = std::getenv("LAB_LIST");
+        if (!dir || !l) return;
+        std::vector<int> nums;
+        for (const char* q = l; *q; q += std::strcspn(q, ",") + (q[std::strcspn(q, ",")] ? 1 : 0))
+            nums.push_back(std::atoi(q));
+        auto apply = [&](int n) {
+            char pat[512];
+            std::snprintf(pat, sizeof pat, "cat %s/%03d_*.json", dir, n);
+            std::string txt;
+            if (FILE* f = popen(pat, "r")) {
+                char b[4096];
+                size_t k;
+                while ((k = std::fread(b, 1, sizeof b, f)) > 0) txt.append(b, k);
+                pclose(f);
+            }
+            static sy_preset pr;
+            char err[64];
+            if (spr_parse(&pr, txt.data(), int(txt.size()), err, sizeof err)) {
+                for (int p = 0; p < SP_NUM; ++p)
+                    if (spr_saved(p) && pr.knob[p] != s.knob[p])
+                        sy_set_knob(&s, p, pr.knob[p]);
+            }
+        };
+        const int len = 9600;
+        auto play = [&](int n) {
+            apply(n);
+            const size_t a = out.size();
+            sy_note_on(&s, 72, 110, 0);
+            samples(s, len);
+            const double r = rms(out, a + len / 4, len * 3 / 4);
+            return r;
+        };
+        static uint32_t sh0[8192];
+        static uint8_t va0[1024];
+        static sy_voice v0;
+        const double r0 = play(nums.back());
+        std::memcpy(sh0, s.shadow, sizeof sh0), std::memcpy(va0, s.valid, sizeof va0), v0 = s.v[0];
+        fresh(s);
+        samples(s, 256);
+        for (size_t i = 0; i + 1 < nums.size(); ++i) {
+            play(nums[i]);
+            sy_note_off(&s, 72, 0);
+            samples(s, 480);
+        }
+        if (std::getenv("LAB_FRESHVOICE"))  // the last note on an idle voice (its filter lane reset)
+            for (auto& v : s.v) v.active = 0;
+        const double r1 = play(nums.back());
+        std::printf("  fresh rms %.4f, after the others %.4f\n", r0, r1);
+        for (uint32_t a = 0; a < 8192; ++a) {
+            const int k0 = (va0[a >> 3] >> (a & 7)) & 1, k1 = (s.valid[a >> 3] >> (a & 7)) & 1;
+            if (!k0 && !k1) continue;
+            if (k0 && k1 && sh0[a] == s.shadow[a]) continue;
+            std::printf("  reg %04x: fresh %s%08x  after %s%08x\n", a, k0 ? "" : "(unwritten)", sh0[a], k1 ? "" : "(unwritten)",
+                        s.shadow[a]);
+        }
+        const sy_voice& v1 = s.v[0];
+        if (std::getenv("LAB_VOICEMAP"))  // fresh voice 0's oscillators and voice registers vs the after voice
+            for (int i = 0; i < SY_VOICES; ++i)
+                if (s.v[i].gate) {
+                    for (uint32_t r = 0; r < 64; ++r)
+                        if (sh0[r] != s.shadow[64 * i + r])
+                            std::printf("  osc reg %2u.%2u: fresh v0 %08x  after v%d %08x\n", r >> 5, r & 31, sh0[r], i,
+                                        s.shadow[64 * i + r]);
+                    for (uint32_t r = 0; r < 16; ++r)
+                        if (sh0[0x100 + r] != s.shadow[0x100 + 16 * i + r])
+                            std::printf("  voice reg %2u: fresh v0 %08x  after v%d %08x\n", r, sh0[0x100 + r], i,
+                                        s.shadow[0x100 + 16 * i + r]);
+                    for (uint32_t r = 0; r < 4; ++r)
+                        std::printf("  morph weight %u: fresh v0 %08x  after v%d %08x\n", r, sh0[(2 << 11) + r], i,
+                                    s.shadow[(2 << 11) + 4 * i + r]);
+                    std::printf("  amp: fresh v0 %08x  after v%d %08x\n", sh0[(2 << 11) | 16], i, s.shadow[(2 << 11) | 16 | i]);
+                }
+        for (int i = 0; i < SY_VOICES; ++i)
+            std::printf("  after: voice %d active %d gate %d age %u env1 st %d v %d\n", i, s.v[i].active, s.v[i].gate,
+                        s.v[i].age, s.v[i].env[0].st, s.v[i].env[0].v);
+        std::printf("  voice 0 fresh: active %d gate %d age %u lev %d/%d pitch %d target %d; after: active %d gate %d age %u lev %d/%d pitch %d target %d\n",
+                    v0.active, v0.gate, v0.age, v0.lev[0], v0.lev[1], v0.pitch, v0.target, v1.active, v1.gate, v1.age,
+                    v1.lev[0], v1.lev[1], v1.pitch, v1.target);
     });
 
     run("presets", [&] {  // a patch through JSON and back; the morph between two presets

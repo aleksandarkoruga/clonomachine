@@ -91,6 +91,7 @@ SFW_C = synth_ctl.c synth_filt_ctl.c synth_wt.c scales.c synth_preset.c jsonp.c
 obj_sfwlib/libsfw.a: $(addprefix ../fw/,$(SFW_C)) ../fw/synth_preset.h ../fw/jsonp.h ../fw/synth_ctl.h ../fw/synth_wt.h ../fw/scales.h ../fw/synth_ucode.h ../fw/dmath.h ../include/synth_params.h
 	mkdir -p obj_sfwlib && cd obj_sfwlib && gcc -O2 -std=gnu11 -Wall -Wextra -c $(addprefix ../../fw/,$(SFW_C)) && ar rcs libsfw.a $(SFW_C:.c=.o)
 obj_sfw/Vsynth_top: $(ST_RTL) tb_synth_fw.cpp obj_sfwlib/libsfw.a ../model/wt_tables.cpp ../model/wav.h
+	rm -f $@   # verilator's own check doesn't see the library: link again
 	$(VERILATOR) --cc --exe --build -O3 -j 8 --x-assign 0 --x-initial 0 --Mdir obj_sfw --top-module synth_top \
 	  -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNUSEDPARAM -Wno-BLKSEQ \
 	  -GSINC_HEX='"../rtl/sy_sinc.hex"' -GFN_HEX='"../rtl/sy_fn.hex"' -GUCODE_HEX='"../rtl/sy_ucode.hex"' \
