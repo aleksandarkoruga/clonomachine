@@ -528,6 +528,11 @@ static void set_knob(int p, int32_t k) {
     sy_set_knob(&g_sy, p, k);
     after_param(p);
 }
+int32_t synth_knob_get(int p) { return g_on && p >= 0 && p < SP_NUM ? g_sy.knob[p] : 0; }
+void synth_knob_set(int p, int32_t knob) {
+    if (g_on && p >= 0 && p < SP_NUM)
+        set_knob(p, knob);
+}
 
 /* a table's index by name (the card's catalog, or the built-ins), else fallback */
 static int table_named(const char* name, int fallback) {
@@ -921,6 +926,8 @@ int synth_present(void) { return 0; }
 void synth_init(void) {}
 void synth_service(void) {}
 void synth_bpm(uint32_t bpm_milli) { (void)bpm_milli; }
+int32_t synth_knob_get(int p) { (void)p; return 0; }
+void synth_knob_set(int p, int32_t knob) { (void)p, (void)knob; }
 void synth_midi(const struct mm_synth* pg, uint8_t st, uint8_t d1, uint8_t d2) { (void)pg, (void)st, (void)d1, (void)d2; }
 void synth_event(const struct smp_event* e) { (void)e; }
 void synth_harm_tick(uint32_t step) { (void)step; }

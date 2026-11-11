@@ -3,53 +3,385 @@
  * banks and side buttons, 5 shifted encoders, 6 ring animations, 8 sequencer) would collide with
  * the Machinedrum's pages, so fw/usbh.c hands everything it sends here.
  *
- * The board talks back (its user guide): ch 1 CC n = encoder n's ring value, ch 2 CC n = its
- * colour (1..126 the hue wheel from blue through cyan, green, yellow, orange, red, magenta back
- * to blue; 0 / 127 its configured off / on colour), ch 3 / ch 6 CC n animations and brightness,
- * ch 4 CC 0..3 (127) its bank.
+ * The board talks back (its user guide): ch 1 CC n = encoder n's ring (0..127), ch 2 CC n = its
+ * colour (1..126 the hue wheel from blue through cyan, green, yellow, orange, red, magenta back to
+ * blue), ch 3 CC n its colour's animation / brightness (1..8 strobe, 17..47 brightness), ch 6 CC n
+ * the ring's (65..95 brightness), ch 4 CC 0..3 = 127 its bank.
  *
- * The left side buttons (CC Hold on ch 4: top CC 8, bottom CC 10) step through the instruments;
- * every encoder takes the instrument's colour (sent again after a press, which shows the switch
- * colour). The encoders' parameters per instrument come next. */
+ * Its encoders are relative (Enc 3FH/41H: 65 a step clockwise, 63 one back; CC n = bank * 16 +
+ * encoder), so the board owns every value: an instrument's 64 controls (4 banks of 16, related ones
+ * in one row, never split over two banks) act on the parameters themselves, finer than MIDI's 128
+ * steps where the parameter allows it (the synth's knobs, the sampler voices' curves interpolated;
+ * the reverb's knobs and the cutter's CCs keep 128). Turning a pressed encoder takes coarse steps.
+ * A centred parameter (rate / pitch / amp / volume at 1, the synth's bipolar ones at 0) stops at
+ * its centre for a few steps (a detent) and lights brighter there. Controls without a parameter
+ * are dark. The rings follow the parameters whatever moves them (Machinedrum, presets, OSC).
+ *
+ * Side buttons (CC Hold, system channel 4): left top CC 8 the next instrument, left bottom CC 10
+ * the one before; the middle ones change its bank (it reports CC 0..3). After a bank or instrument
+ * change the encoder with the bank's number (1..4 in the top row) blinks for two seconds. */
 #include "twister.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../include/sampler_regs.h"
+#include "../include/synth_params.h"
+#include "engine.h"
+#include "esplink.h"
+#include "mapping.h"
+#include "midimap.h"
+#include "reverb.h"
+#include "synth.h"
+#include "synth_ctl.h"
 #include "usbh.h"
 
-static const struct {
+#define NENC 64
+
+/* ---- the controls ------------------------------------------------------------------------------ */
+enum { TK_NONE, TK_SYN, TK_VOICE, TK_REV, TK_CUT };
+struct ctl {
+    uint8_t kind, id, voice; /* id: SP_*, MT_*, RK_*, the cutter's CC; voice: VI = the instrument's */
+};
+#define VI 0xFF
+#define S(x) {TK_SYN, SP_##x, 0}
+#define V(x) {TK_VOICE, MT_##x, VI}
+#define VS(x, v) {TK_VOICE, MT_##x, v}
+#define R(x) {TK_REV, RK_##x, 0}
+#define C(n) {TK_CUT, n, 0}
+#define __ {TK_NONE, 0, 0}
+
+/* a sampler voice (drums, melody 1, 2) */
+static const struct ctl L_VOICE[NENC] = {
+    /* bank 1 */
+    V(BUFNUM), V(BANK), V(RATE), V(PITCH),
+    V(GATE), V(VOLUME), V(AMP), V(FXSEND),
+    V(REPEATS), V(INTERVAL), V(PROB), V(SEPARATION), /* stutter: repeats and their time together */
+    V(OVERLAP), V(GRAINDUR), V(RANDPOS), V(RANDOMPITCH),
+    /* bank 2 */
+    V(ALGO), V(PVTRANSIENT), V(TEMPOLOCK), V(BGADVANCE),
+    V(ENVHOLD), V(NOTEMODE), V(MAXGRAINS), V(OUT),
+    V(CUTTER), /* voice 0 only */
+};
+/* the synth: oscillators and the voice */
+static const struct ctl L_OSC[NENC] = {
+    S(A_ON), S(A_TABLE), S(A_BANK), S(A_LEVEL),       /* bank 1: oscillator A */
+    S(A_OCT), S(A_SEMI), S(A_FINE), S(A_POS),
+    S(A_WARP), S(A_WARPAMT), S(A_WARP2), S(A_WARP2AMT),
+    S(A_UNISON), S(A_DETUNE), S(A_BLEND), S(A_SMOOTH),
+    S(B_ON), S(B_TABLE), S(B_BANK), S(B_LEVEL),       /* bank 2: B, in A's places */
+    S(B_OCT), S(B_SEMI), S(B_FINE), S(B_POS),
+    S(B_WARP), S(B_WARPAMT), S(B_WARP2), S(B_WARP2AMT),
+    S(B_UNISON), S(B_DETUNE), S(B_BLEND), S(B_SMOOTH),
+    S(A_PHASE), S(A_RAND), S(A_FILT), __,             /* bank 3: phases, routing, sub, noise */
+    S(B_PHASE), S(B_RAND), S(B_FILT), __,
+    S(SUB_ON), S(SUB_LEVEL), S(SUB_OCT), S(SUB_SHAPE),
+    S(NOISE_ON), S(NOISE_LEVEL), S(SUB_FILT), S(NOISE_FILT),
+    S(VOLUME), S(PITCH), S(FXSEND), S(NOTEOFFSET),    /* bank 4: the voice */
+    S(MONO), S(LEGATO), S(PORTA), S(PORTAALWAYS),
+    S(BENDRANGE), S(ARPRETRIG), __, __,
+};
+/* the synth: filter, envelopes, macros, the live controls */
+static const struct ctl L_FILTER[NENC] = {
+    S(CUTOFF), S(RES), S(DRIVE), S(FILTKEY),          /* bank 1: the filter */
+    S(MORPHX), S(MORPHY), S(FILT_ON), __,             /* morph X and Y together */
+    S(SLOT1), S(SLOT1TYPE), S(SLOT1OCT), __,
+    S(SLOT2), S(SLOT2TYPE), S(SLOT2OCT), __,
+    S(ENV1A), S(ENV1D), S(ENV1S), S(ENV1R),           /* bank 2: the envelopes, one a row */
+    S(ENV2A), S(ENV2D), S(ENV2S), S(ENV2R),
+    S(ENV3A), S(ENV3D), S(ENV3S), S(ENV3R),
+    S(ENV1H), S(ENV2H), S(ENV3H), __,
+    S(SLOT3), S(SLOT3TYPE), S(SLOT3OCT), __,          /* bank 3 */
+    S(SLOT4), S(SLOT4TYPE), S(SLOT4OCT), __,
+    S(MACRO1), S(MACRO2), S(MACRO3), S(MACRO4),
+    S(SCALE), S(TUNING), S(ROOT), S(SCALEMAP),
+    S(LIVEATTACK), S(LIVELENGTH), S(LIVETUNE), S(LIVECUTOFF), /* bank 4: live, presets */
+    S(LIVEMOD), S(LIVEPOS), __, __,
+    S(PRESETA), S(PRESETB), S(PRESETMORPH), __,
+};
+/* the synth: LFOs and the mod routes, one LFO in two rows, one route a row */
+#define LFO(n) S(LFO##n##SHAPE), S(LFO##n##RATE), S(LFO##n##SYNC), S(LFO##n##MODE), \
+               S(LFO##n##RISE), S(LFO##n##DELAY), S(LFO##n##PHASE), __
+#define ROUTE(n) S(MOD##n##SRC), S(MOD##n##DST), S(MOD##n##AMT), __
+static const struct ctl L_MOD[NENC] = {
+    LFO(1), LFO(2), LFO(3), LFO(4),
+    ROUTE(1), ROUTE(2), ROUTE(3), ROUTE(4), ROUTE(5), ROUTE(6), ROUTE(7), ROUTE(8),
+};
+static const struct ctl L_HARM[NENC] = {
+    S(HARMONY), S(HARMTRIG), S(HARMBEATS), S(HARMPHRASE),
+    S(HARMOCTAVE), S(HARMVOICES), S(HARMGATE), S(HARMVEL),
+    S(HARMMELODY), S(HARMSEED), __, __,
+    S(SCALE), S(TUNING), S(ROOT), S(SCALEMAP),
+};
+/* the cutter (on the ESP: its channel's CCs, README), and voice 0 handed to it */
+static const struct ctl L_CUT[NENC] = {
+    C(16), C(17), C(18), C(19), /* energy density syncopation anchor */
+    C(20), C(21), C(22), C(23), /* build character release memory */
+    C(24), C(25), C(26), C(27), /* surprise, phrase bars, phrases per section, silences */
+    C(28), C(29), C(30), VS(CUTTER, 0), /* samples, arrangement, preset; the cutter on voice 0 */
+};
+static const struct ctl L_REV[NENC] = {
+    R(SIZE), R(DECAY), R(DAMP), R(DIFFUSION),
+    R(WANDER), R(RETURN), R(GLIDE), R(SPREAD),
+    R(GLIDEMODE), __, __, __,
+    VS(FXSEND, 0), VS(FXSEND, 1), VS(FXSEND, 2), S(FXSEND), /* the sends: drums, melody 1, 2, synth */
+};
+
+static const struct inst {
     const char* name;
-    uint8_t hue; /* the Twister's colour wheel, 1..126 */
+    uint8_t hue;  /* the Twister's colour wheel, 1..126 */
+    uint8_t voice;
+    const struct ctl* layout;
 } g_inst[] = {
-    {"drums", 85},          /* red          */
-    {"melody 1", 72},       /* orange       */
-    {"melody 2", 61},       /* yellow       */
-    {"synth osc", 22},      /* cyan         */
-    {"synth filter", 8},    /* light blue   */
-    {"synth mod", 116},     /* violet       */
-    {"harmony", 45},        /* green        */
-    {"cutter", 100},        /* magenta      */
-    {"reverb", 33},         /* sea green    */
+    {"drums", 85, 0, L_VOICE},          /* red        */
+    {"melody 1", 72, 1, L_VOICE},       /* orange     */
+    {"melody 2", 61, 2, L_VOICE},       /* yellow     */
+    {"synth osc", 22, 0, L_OSC},        /* cyan       */
+    {"synth filter", 8, 0, L_FILTER},   /* light blue */
+    {"synth mod", 116, 0, L_MOD},       /* violet     */
+    {"harmony", 45, 0, L_HARM},         /* green      */
+    {"cutter", 100, 0, L_CUT},          /* magenta    */
+    {"reverb", 33, 0, L_REV},           /* sea green  */
 };
 #define NINST ((int)(sizeof(g_inst) / sizeof(g_inst[0])))
-#define NENC 64
+
+/* ---- state ---------------------------------------------------------------------------------- */
+enum { BR_OFF = 17, BR_ON = 37, BR_DETENT = 47, RING_OFF = 65, RING_ON = 95, BLINK = 6 /* strobe 1/4 beat */ };
 
 static struct {
     int on, inst, bank, monitor;
-    int dirty;              /* every encoder's colour to send */
+    int dirty;               /* the visible bank's colours, brightness, rings to send again */
+    int fine, coarse;        /* ticks for the whole range: turning, turning pressed */
+    int blink;               /* the encoder blinking, -1 none */
+    uint32_t blink_until, poll_at;
     uint32_t msgs, sent;
-} g_tw;
+} g_tw = {.fine = 512, .coarse = 64, .blink = -1};
+
+static struct {
+    int8_t pressed, have;    /* have: pos / rd hold */
+    int16_t acc;             /* ticks not yet a step (stepped controls) / held at the detent */
+    int16_t ring, bright, ringbr; /* last sent, -1 not */
+    int32_t pos, rd;         /* a continuous control's exact position, and what reading it gave then:
+                                while the reading stays, the position is ours (no drift through a
+                                voice's curve); a new reading (the Machinedrum, a preset) replaces it */
+} g_e[NENC];
+
+static int8_t g_cut[16];     /* the cutter's CCs 16..31 as last sent (the ESP doesn't tell) */
+
+static inline uint32_t now(void) { return eng_status(SMP_SG_SAMPLES); }
+/* on a centre: a position read back through a voice's curve can be a few units off */
+static inline int at(int32_t a, int32_t b) { return a - b <= 16 && b - a <= 16; }
 
 static void cc_out(int ch, int cc, int v) { /* ch 1..16 */
     g_tw.sent += (uint32_t)usbh_twister_send((uint8_t)(0xB0 | ((ch - 1) & 15)), (uint8_t)(cc & 127), (uint8_t)(v & 127));
 }
 
-static void color(int enc) { cc_out(2, enc, g_inst[g_tw.inst].hue); }
+/* encoder n's control for the instrument, the voice filled in; NULL none */
+static const struct ctl* ctl_of(int n, struct ctl* tmp) {
+    const struct inst* in = &g_inst[g_tw.inst];
+    const struct ctl* c = &in->layout[n];
+    if (c->kind == TK_NONE)
+        return 0;
+    *tmp = *c;
+    if (tmp->voice == VI)
+        tmp->voice = in->voice;
+    if (tmp->kind == TK_VOICE && tmp->id == MT_CUTTER && tmp->voice != 0)
+        return 0; /* only voice 0 is the cutter's */
+    if (tmp->kind == TK_SYN && !synth_present())
+        return 0;
+    if (tmp->kind == TK_CUT && !mapping_cutter_channel())
+        return 0;
+    return tmp;
+}
+
+static int syn_lo(int p) { return (int)(sy_natural_of(p, 0) + (sy_natural_of(p, 0) < 0 ? -0.5 : 0.5)); }
+
+/* stepped controls: their states (0: continuous) */
+static int states(const struct ctl* c) {
+    switch (c->kind) {
+    case TK_SYN:
+        if (!sy_param_is_int(c->id))
+            return 0;
+        {
+            const double hi = sy_natural_of(c->id, 65536);
+            return (int)(hi + (hi < 0 ? -0.5 : 0.5)) - syn_lo(c->id) + 1;
+        }
+    case TK_VOICE: return mapping_slot_states(c->id);
+    case TK_REV:
+    case TK_CUT: return 128;
+    default: return 0;
+    }
+}
+
+/* the value: a state, or a position 0..65536 */
+static int32_t get(const struct ctl* c) {
+    switch (c->kind) {
+    case TK_SYN:
+        if (sy_param_is_int(c->id)) {
+            const double x = sy_natural_of(c->id, synth_knob_get(c->id));
+            return (int32_t)(x + (x < 0 ? -0.5 : 0.5)) - syn_lo(c->id);
+        }
+        return synth_knob_get(c->id);
+    case TK_VOICE: return mapping_slot_get(c->voice, c->id);
+    case TK_REV: return reverb_knob_value(c->id);
+    case TK_CUT: return g_cut[c->id & 15] < 0 ? 64 : g_cut[c->id & 15];
+    default: return 0;
+    }
+}
+
+static void set(const struct ctl* c, int32_t x) {
+    switch (c->kind) {
+    case TK_SYN:
+        if (sy_param_is_int(c->id))
+            synth_knob_set(c->id, sy_knob_of(c->id, syn_lo(c->id) + x));
+        else
+            synth_knob_set(c->id, x);
+        break;
+    case TK_VOICE: mapping_slot_set(c->voice, c->id, x); break;
+    case TK_REV: reverb_knob(c->id, (int)x); break;
+    case TK_CUT: {
+        const int ch = mapping_cutter_channel();
+        g_cut[c->id & 15] = (int8_t)x;
+        if (ch)
+            esplink_forward_midi((uint8_t)(0xB0 | (ch - 1)), c->id, (uint8_t)x);
+        break;
+    }
+    default: break;
+    }
+}
+
+/* a continuous control's centre (its detent), -1 none */
+static int32_t detent(const struct ctl* c) {
+    if (c->kind == TK_VOICE)
+        return mapping_slot_states(c->id) ? -1 : mapping_slot_detent(c->id);
+    if (c->kind != TK_SYN || sy_param_is_int(c->id))
+        return -1;
+    if (c->id == SP_LIVEMOD)
+        return sy_knob_of(c->id, 1.0);
+    const double lo = sy_natural_of(c->id, 0), hi = sy_natural_of(c->id, 65536);
+    return lo < 0 && hi > 0 ? sy_knob_of(c->id, 0.0) : -1;
+}
+
+static int ring_of(const struct ctl* c) {
+    const int n = states(c);
+    const int32_t x = get(c);
+    if (n > 1)
+        return (int)(x * 127 / (n - 1));
+    return x >= 65536 ? 127 : (int)(x >> 9);
+}
+
+/* ---- turning ------------------------------------------------------------------------------- */
+static void turn(int n, int d) {
+    struct ctl tmp;
+    const struct ctl* c = ctl_of(n, &tmp);
+    if (!c || !d)
+        return;
+    const int coarse = g_e[n].pressed;
+    const int ns = states(c);
+    if (ns) { /* stepped */
+        int steps;
+        if (c->kind == TK_REV || c->kind == TK_CUT) /* 128 steps: one a tick, 8 pressed */
+            steps = coarse ? 8 * d : d;
+        else {
+            const int big = ns > 16;
+            const int tps = coarse ? 1 : big ? 2 : 4; /* ticks a step */
+            if ((g_e[n].acc > 0) != (d > 0))
+                g_e[n].acc = 0; /* turned back: start over */
+            g_e[n].acc = (int16_t)(g_e[n].acc + d);
+            steps = g_e[n].acc / tps;
+            g_e[n].acc = (int16_t)(g_e[n].acc - steps * tps);
+            if (coarse && big)
+                steps *= 4;
+        }
+        if (!steps)
+            return;
+        int32_t x = get(c) + steps;
+        x = x < 0 ? 0 : x >= ns ? ns - 1 : x;
+        set(c, x);
+        return;
+    }
+    const int32_t step = 65536 / (coarse ? g_tw.coarse : g_tw.fine);
+    const int32_t rd = get(c), cen = detent(c);
+    int32_t pos = g_e[n].have && at(rd, g_e[n].rd) ? g_e[n].pos : rd;
+    if (cen >= 0 && at(pos, cen))
+        pos = cen;
+    int32_t np = pos + d * (step > 0 ? step : 1);
+    if (cen >= 0) {
+        const int hold = coarse ? 2 : 4; /* ticks the detent holds */
+        if (pos == cen) {
+            if ((g_e[n].acc > 0) != (d > 0))
+                g_e[n].acc = 0;
+            g_e[n].acc = (int16_t)(g_e[n].acc + d);
+            if (g_e[n].acc < hold && g_e[n].acc > -hold) {
+                if (!g_e[n].have || g_e[n].pos != cen) { /* on the centre exactly (a reading was near it) */
+                    set(c, cen);
+                    g_e[n].pos = cen;
+                    g_e[n].rd = get(c);
+                    g_e[n].have = 1;
+                }
+                return;
+            }
+            g_e[n].acc = 0;
+        } else if ((pos < cen && np >= cen) || (pos > cen && np <= cen)) {
+            np = cen; /* into the detent */
+            g_e[n].acc = 0;
+        }
+    }
+    np = np < 0 ? 0 : np > 65536 ? 65536 : np;
+    set(c, np);
+    g_e[n].pos = np;
+    g_e[n].rd = get(c);
+    g_e[n].have = 1;
+}
+
+/* ---- the encoders' look ----------------------------------------------------------------------- */
+static void bank_changed(void) {
+    for (int i = 0; i < 16; ++i) {
+        const int n = g_tw.bank * 16 + i;
+        g_e[n].ring = g_e[n].bright = g_e[n].ringbr = -1;
+        cc_out(2, n, g_inst[g_tw.inst].hue);
+    }
+    if (g_tw.blink >= 0)
+        g_e[g_tw.blink].bright = -1; /* its brightness back */
+    g_tw.blink = g_tw.bank * 16 + g_tw.bank;  /* the bank's number: its encoder in the top row */
+    g_tw.blink_until = now() + 2 * 48000;
+    cc_out(3, g_tw.blink, BLINK);
+}
+
+/* the visible bank: rings, brightness (dark without a control, brighter on a detent) */
+static void refresh(void) {
+    for (int i = 0; i < 16; ++i) {
+        const int n = g_tw.bank * 16 + i;
+        struct ctl tmp;
+        const struct ctl* c = ctl_of(n, &tmp);
+        int br = BR_OFF, rb = RING_OFF, ring = 0;
+        if (c) {
+            ring = ring_of(c);
+            rb = RING_ON;
+            const int32_t cen = detent(c);
+            br = cen >= 0 && at(get(c), cen) ? BR_DETENT : BR_ON;
+        }
+        if (n == g_tw.blink)
+            br = -2; /* blinking: left alone */
+        if (br != -2 && br != g_e[n].bright) {
+            cc_out(3, n, br);
+            g_e[n].bright = (int16_t)br;
+        }
+        if (rb != g_e[n].ringbr) {
+            cc_out(6, n, rb);
+            g_e[n].ringbr = (int16_t)rb;
+        }
+        if (c && ring != g_e[n].ring) {
+            cc_out(1, n, ring);
+            g_e[n].ring = (int16_t)ring;
+        }
+    }
+}
 
 static void set_inst(int i) {
     g_tw.inst = ((i % NINST) + NINST) % NINST;
+    memset(g_e, 0, sizeof(g_e));
     g_tw.dirty = 1;
     if (g_tw.monitor)
         printf("[twister] instrument %d %s\n", g_tw.inst, g_inst[g_tw.inst].name);
@@ -57,8 +389,12 @@ static void set_inst(int i) {
 
 void twister_attach(int on) {
     g_tw.on = on;
-    if (on)
-        g_tw.dirty = 1; /* its colours from the board */
+    if (on) {
+        memset(g_cut, -1, sizeof(g_cut));
+        g_tw.bank = 0;
+        cc_out(4, 0, 127); /* bank 1 */
+        set_inst(g_tw.inst);
+    }
 }
 
 void twister_midi(uint8_t st, uint8_t d1, uint8_t d2) {
@@ -70,24 +406,43 @@ void twister_midi(uint8_t st, uint8_t d1, uint8_t d2) {
         return;
     const int on = type != 0x80 && d2 != 0;
     if (ch == 4) {            /* system: banks, side buttons */
-        if (d1 <= 3 && on)
+        if (d1 <= 3 && on) {
             g_tw.bank = d1;
-        else if (d1 == 8 && on)
+            bank_changed();
+        } else if (d1 == 8 && on)
             set_inst(g_tw.inst + 1);  /* left top: the next instrument */
         else if (d1 == 10 && on)
             set_inst(g_tw.inst - 1);  /* left bottom: the one before */
         return;
     }
-    if (ch == 2 && d1 < NENC && !on) /* a switch released: its colour back */
-        color(d1);
+    if (d1 >= NENC)
+        return;
+    if (ch == 1 && type == 0xB0) /* an encoder, relative: 65 a step on, 63 one back */
+        turn(d1, (int)d2 - 64);
+    else if (ch == 2) {          /* its switch: pressed = coarse */
+        g_e[d1].pressed = (int8_t)on;
+        if (!on) {               /* released: its colour (it showed the switch's) */
+            cc_out(2, d1, g_inst[g_tw.inst].hue);
+            g_e[d1].bright = -1;
+        }
+    }
 }
 
 void twister_poll(void) {
-    if (!g_tw.on || !g_tw.dirty)
+    if (!g_tw.on)
         return;
-    g_tw.dirty = 0;
-    for (int e = 0; e < NENC; ++e)
-        color(e);
+    if (g_tw.dirty) {
+        g_tw.dirty = 0;
+        bank_changed();
+    }
+    if (g_tw.blink >= 0 && (int32_t)(now() - g_tw.blink_until) >= 0) {
+        g_e[g_tw.blink].bright = -1; /* its brightness again (ends the strobe) */
+        g_tw.blink = -1;
+    }
+    if (now() - g_tw.poll_at < 960) /* 20 ms */
+        return;
+    g_tw.poll_at = now();
+    refresh();
 }
 
 void twister_console(int argc, char** argv) {
@@ -96,13 +451,26 @@ void twister_console(int argc, char** argv) {
         g_tw.monitor = atoi(argv[2]);
     else if (!strcmp(c, "inst") && argc > 2)
         set_inst(atoi(argv[2]));
+    else if (!strcmp(c, "fine") && argc > 2 && atoi(argv[2]) > 0)
+        g_tw.fine = atoi(argv[2]);
+    else if (!strcmp(c, "coarse") && argc > 2 && atoi(argv[2]) > 0)
+        g_tw.coarse = atoi(argv[2]);
     else if (!strcmp(c, "cc") && argc > 4) /* raw: twister cc <ch 1..16> <cc> <value> */
         cc_out(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
-    else if (*c) {
-        printf("twister | mon <0|1> | inst <n> | cc <channel 1..16> <cc> <value>\n");
+    else if (!strcmp(c, "in") && argc > 4) { /* as if it sent: twister in <status> <d1> <d2> (hex) */
+        twister_midi((uint8_t)strtoul(argv[2], 0, 16), (uint8_t)strtoul(argv[3], 0, 16), (uint8_t)strtoul(argv[4], 0, 16));
         return;
     }
-    printf("twister: %s  instrument %d %s (colour %u)  bank %d  messages in %lu  sent %lu\n",
+    else if (*c) {
+        printf("twister | mon <0|1> | inst <n> | fine <ticks a whole range> | coarse <ticks, pressed> |"
+               " cc <channel 1..16> <cc> <value> | in <status> <d1> <d2> (hex, as from it)\n");
+        return;
+    }
+    printf("twister: %s  instrument %d %s (colour %u)  bank %d  messages in %lu  sent %lu"
+           "  (a whole range in %d ticks, %d pressed)\n",
            usbh_twister_ok() ? "attached" : "not attached", g_tw.inst, g_inst[g_tw.inst].name,
-           g_inst[g_tw.inst].hue, g_tw.bank + 1, (unsigned long)g_tw.msgs, (unsigned long)g_tw.sent);
+           g_inst[g_tw.inst].hue, g_tw.bank + 1, (unsigned long)g_tw.msgs, (unsigned long)g_tw.sent, g_tw.fine,
+           g_tw.coarse);
+    for (int i = 0; i < NINST; ++i)
+        printf("  %d %s%s\n", i, g_inst[i].name, i == g_tw.inst ? "  <" : "");
 }

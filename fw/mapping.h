@@ -22,5 +22,12 @@ extern int g_clock_follow;           /* 1: MIDI clock sets the global bpm       
 extern int g_md_slot0_external;      /* pitch bend 'cutter' below the centre: voice 0 is
                                         played by the cutter (ESP32 or OSC), MIDI notes ignored */
 void mapping_set_cutter(int on);     /* the same by hand (console "cutter") */
+/* a voice's MIDI-page control t (MT_*) for fw/twister.c: continuous ones at a position Q16
+   0..65536 over the knob's 0..127 (finer than the CCs), stepped ones a state 0..states-1 */
+int mapping_slot_states(int t);      /* 0: continuous */
+int32_t mapping_slot_detent(int t);  /* the position of 1 (rate, pitch, amp, volume) or 0 (randomPitch), -1 none */
+int32_t mapping_slot_get(int s, int t);
+void mapping_slot_set(int s, int t, int32_t x);
+int mapping_cutter_channel(void);    /* the cutter's MIDI channel 1..16, 0 none */
 
 #endif

@@ -194,7 +194,19 @@ channels (mixed to mono), any rate.
 A class-compliant USB-MIDI interface on **US2** (tested: CH345 cables `1a86:752d`; "U2MIDI Pro" `7104:1400`, which stays clean with the board's audio going into the Machinedrum) is
 enumerated by the firmware, directly or behind USB hubs (up to 3 hubs, 7-port ones are two hubs in
 one box, and 9 MIDI devices, e.g. the cable and a Midi Fighter Twister; their MIDI merges; a hub
-needs its own power supply); console `usb` shows the tree. MIDI pages from **`/midimap.json`** on the card (written with the
+needs its own power supply); console `usb` shows the tree. A **Midi Fighter Twister** there is a
+port of its own (`fw/twister.c`, never the MIDI pages: its channels would collide with them), with
+MIDI out to it. Its encoders set to relative (Enc 3FH/41H in its configuration, `host/mft_web.sh`
+serves a browser editor for it), the board owns every value: the left side buttons step through
+the instruments (drums, melody 1, melody 2, synth osc / filter / mod, harmony, cutter, reverb),
+its four banks are their pages (related controls in one row, never split over two banks), the
+rings follow the parameters whatever moves them, controls without one are dark. Turning acts on
+the parameter itself, finer than 128 steps (the synth's knobs, the voices' curves interpolated;
+the reverb's knobs and the cutter's CCs keep 128); turning a pressed encoder takes coarse steps;
+centred parameters (a voice's rate, pitch, amp and volume at 1, the synth's bipolar ones at 0)
+hold at the centre for a few steps and light brighter there. After a bank or instrument change
+the encoder with the bank's number blinks. Console `twister` (status, `fine` / `coarse` ticks
+for a whole range, `in` to feed it a message). MIDI pages from **`/midimap.json`** on the card (written with the
 defaults when missing; edit on a PC, `midimap reload` on the console) map channels to voices:
 default Machinedrum MIDI machines on channel 5 (drums, voice 0), 3 (melody, voice 1), 6
 (third voice). Consecutive CCs from the page's first one (16, 16, 25) drive bufNum bank rate

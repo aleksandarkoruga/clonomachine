@@ -602,3 +602,158 @@ void mapping_midi_status(void) {
 }
 
 void mapping_set_cutter(int on) { md_set_external(!!on); }
+
+/* ---- a voice's controls at a position (fw/twister.c) --------------------------------------
+ * Continuous controls: pos Q16 0..65536 over the knob's 0..127, on the same curves as the MIDI
+ * pages (their tables interpolated, so finer than 128 steps), read back from the slot's state
+ * (the tables inverted). Stepped controls: a state 0..n-1. */
+static int page_of_voice(int s) {
+    for (int pi = 0; pi < g_mm.npages; ++pi)
+        if (g_mm.page[pi].voice == s)
+            return pi;
+    return -1;
+}
+
+/* an increasing table of n entries over the knob's range: the position where it has v */
+static int32_t lut_pos(const int32_t* lut, int n, int32_t v) {
+    if (v <= lut[0])
+        return 0;
+    if (v >= lut[n - 1])
+        return 65536;
+    int lo = 0, hi = n - 1;
+    while (hi - lo > 1) {
+        const int m = (lo + hi) / 2;
+        if (lut[m] <= v)
+            lo = m;
+        else
+            hi = m;
+    }
+    const int32_t d = lut[hi] - lut[lo];
+    const int64_t f = d > 0 ? ((int64_t)(v - lut[lo]) << 16) / d : 0;
+    return (int32_t)((((int64_t)lo << 16) + f) / (n - 1));
+}
+
+/* the table at a position, interpolated; a position on an entry (as the detent's 63 / 127) gives
+   that entry exactly */
+static int32_t lut_at(const int32_t* lut, int n, int32_t pos) {
+    const int64_t e = ((int64_t)pos * (n - 1) + 32768) >> 16; /* the nearest entry */
+    if (e >= 0 && e < n && (int32_t)((e << 16) / (n - 1)) == pos)
+        return lut[e];
+    const int64_t x = (int64_t)pos * (n - 1);
+    const int i = (int)(x >> 16);
+    if (i >= n - 1)
+        return lut[n - 1];
+    if (i < 0)
+        return lut[0];
+    return lut[i] + (int32_t)(((int64_t)(lut[i + 1] - lut[i]) * (x & 0xFFFF)) >> 16);
+}
+
+static uint32_t isqrt64(uint64_t v) {
+    uint64_t r = 0, b = 1ull << 62;
+    while (b > v)
+        b >>= 2;
+    for (; b; b >>= 2)
+        if (v >= r + b) {
+            v -= r + b;
+            r = (r >> 1) + b;
+        } else
+            r >>= 1;
+    return (uint32_t)r;
+}
+
+int mapping_slot_states(int t) {
+    switch (t) {
+    case MT_BUFNUM: case MT_BANK: return 128;
+    case MT_REPEATS: return 127;
+    case MT_MAXGRAINS: return 32;
+    case MT_NOTEMODE: case MT_OUT: return 3;
+    case MT_TEMPOLOCK: case MT_BGADVANCE: case MT_ENVHOLD: case MT_PVTRANSIENT: case MT_ALGO: case MT_CUTTER: return 2;
+    default: return 0;
+    }
+}
+
+/* the position of 1 (rate, pitch, amp, volume) / 0 (random pitch): the knob's 63 */
+int32_t mapping_slot_detent(int t) {
+    return (t == MT_RATE || t == MT_PITCH || t == MT_AMP || t == MT_VOLUME || t == MT_RANDOMPITCH) ? 63 * 65536 / 127 : -1;
+}
+
+static const int32_t* rate_lut(int s) {
+    const int pi = page_of_voice(s);
+    return pi >= 0 ? g_pg[pi].lut_rate : lut_rate;
+}
+
+int32_t mapping_slot_get(int s, int t) {
+    if (s < 0 || s >= NUM_SLOTS)
+        return 0;
+    const struct slot* sl = &g_slots[s];
+    switch (t) {
+    case MT_BUFNUM: return sl->want_buf < 0 ? 0 : sl->want_buf > 127 ? 127 : sl->want_buf;
+    case MT_BANK: return sl->want_bank < 0 ? 0 : sl->want_bank > 127 ? 127 : sl->want_bank;
+    case MT_REPEATS: return sl->repeats < 0 ? 0 : sl->repeats > 126 ? 126 : sl->repeats;
+    case MT_MAXGRAINS: return sl->max_grains < 1 ? 0 : sl->max_grains > 32 ? 31 : sl->max_grains - 1;
+    case MT_NOTEMODE: return sl->note_mode;
+    case MT_OUT: return sl->out;
+    case MT_TEMPOLOCK: return !!sl->tempo_lock;
+    case MT_BGADVANCE: return !!sl->bg_advance;
+    case MT_ENVHOLD: return !!sl->env_hold;
+    case MT_PVTRANSIENT: return !!sl->pv_transient;
+    case MT_ALGO: return !!sl->algo;
+    case MT_CUTTER: return s == 0 && g_md_slot0_external;
+    case MT_RATE: return lut_pos(rate_lut(s), 128, sl->rate_q16);
+    case MT_PITCH: return lut_pos(lut_pitch, 128, sl->pitch_q16);
+    case MT_GATE: return lut_pos(lut_gate, 128, sl->env_bars_q16);
+    case MT_INTERVAL: return lut_pos(lut_interval, 129, sl->interval_q16);
+    case MT_AMP: return lut_pos(lut_amp, 128, sl->amp_q16);
+    case MT_OVERLAP: return lut_pos(lut_overlap, 128, sl->overlap_q16);
+    case MT_RANDPOS: return (int32_t)isqrt64((uint64_t)(sl->randpos_q16 < 0 ? 0 : sl->randpos_q16) << 16);
+    case MT_RANDOMPITCH: return lut_pos(lut_randpitch, 128, sl->randompitch_q16);
+    case MT_PROB: return sl->prob_q16;
+    case MT_SEPARATION: return sl->separation_q16;
+    case MT_GRAINDUR: return lut_pos(lut_graindur_at, 128, sl->graindur_q16);
+    case MT_FXSEND: return sl->fxsend_q16;
+    case MT_VOLUME: return lut_pos(lut_vol, 128, sl->vol_q16);
+    default: return 0;
+    }
+}
+
+void mapping_slot_set(int s, int t, int32_t x) {
+    if (s < 0 || s >= NUM_SLOTS || t <= MT_NONE || t >= MT_NUM)
+        return;
+    const int n = mapping_slot_states(t), pi = page_of_voice(s);
+    if (n) { /* a state: through the page's own path (bufNum to the cutter, the cutter switch, ...) */
+        x = x < 0 ? 0 : x >= n ? n - 1 : x;
+        if (t == MT_CUTTER) {
+            if (s == 0)
+                md_set_external((int)x);
+            return;
+        }
+        int v = (int)((x * 128 + 64) / n);
+        v = v > 127 ? 127 : v;
+        if (pi >= 0)
+            apply(pi, t, v);
+        return;
+    }
+    int32_t pos = x < 0 ? 0 : x > 65536 ? 65536 : x;
+    if (pi >= 0)
+        g_pg[pi].last[t] = (int8_t)((pos * 127 + 32768) >> 16);
+    if (s == 0 && g_md_slot0_external && g_cutter_owns[t])
+        return;
+    switch (t) {
+    case MT_RATE: raw_param(s, P_RATE, lut_at(rate_lut(s), 128, pos)); break;
+    case MT_PITCH: raw_param(s, P_PITCH, lut_at(lut_pitch, 128, pos)); break;
+    case MT_GATE: raw_param(s, P_ENVBARS, lut_at(lut_gate, 128, pos)); break;
+    case MT_INTERVAL: raw_param(s, P_INTERVAL, lut_at(lut_interval, 129, pos)); break;
+    case MT_AMP: raw_param(s, P_AMP, lut_at(lut_amp, 128, pos)); break;
+    case MT_OVERLAP: raw_param(s, P_OVERLAP, lut_at(lut_overlap, 128, pos)); break;
+    case MT_RANDPOS: raw_param(s, P_RANDPOS, (int32_t)(((int64_t)pos * pos) >> 16)); break;
+    case MT_RANDOMPITCH: raw_param(s, P_RANDOMPITCH, lut_at(lut_randpitch, 128, pos)); break;
+    case MT_PROB: raw_param(s, P_PROB, pos); break;
+    case MT_SEPARATION: raw_param(s, P_SEPARATION, pos); break;
+    case MT_GRAINDUR: raw_param(s, P_GRAINDUR, lut_at(lut_graindur_at, 128, pos)); break;
+    case MT_FXSEND: raw_param(s, P_FXSEND, pos); break;
+    case MT_VOLUME: g_slots[s].vol_q16 = lut_at(lut_vol, 128, pos); slot_apply_output(s); break;
+    default: break;
+    }
+}
+
+int mapping_cutter_channel(void) { return g_mm.cutter_chan; }

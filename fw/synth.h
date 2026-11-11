@@ -23,5 +23,8 @@ void synth_esp_state(void);                  /* the harmony generator's paramete
    link's 32nd ticks (harmTrig 0: the pending offset's step), start / stop */
 void synth_harm_tick(uint32_t step);
 void synth_harm_transport(void);
+/* a parameter's knob (Q16 0..65536, include/synth_params.h), as MIDI and OSC set it (fw/twister.c) */
+int32_t synth_knob_get(int p);
+void synth_knob_set(int p, int32_t knob);
 
 #endif
