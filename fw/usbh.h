@@ -1,6 +1,6 @@
-/* USB host on the ULX3S US2 port: one USB-MIDI device (Elektron TM-1 or any class-compliant
- * USB-MIDI interface) through the OHCI controller in the gateware. Polled from the main loop;
- * every MIDI message goes to mapping_midi() (fw/mapping.c). */
+/* USB host on the ULX3S US2 port: USB-MIDI devices (any class-compliant USB-MIDI interface or
+ * controller), directly or behind hubs, through the OHCI controller in the gateware. Polled from
+ * the main loop; every MIDI message, all devices merged, goes to mapping_midi_at() (fw/mapping.c). */
 #ifndef USBH_H
 #define USBH_H
 

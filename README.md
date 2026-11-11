@@ -192,7 +192,9 @@ channels (mixed to mono), any rate.
 ## MIDI (USB-MIDI cable on US2)
 
 A class-compliant USB-MIDI interface on **US2** (tested: CH345 cables `1a86:752d`; "U2MIDI Pro" `7104:1400`, which stays clean with the board's audio going into the Machinedrum) is
-enumerated by the firmware. MIDI pages from **`/midimap.json`** on the card (written with the
+enumerated by the firmware, directly or behind USB hubs (up to 3 hubs, 7-port ones are two hubs in
+one box, and 9 MIDI devices, e.g. the cable and a Midi Fighter Twister; their MIDI merges; a hub
+needs its own power supply); console `usb` shows the tree. MIDI pages from **`/midimap.json`** on the card (written with the
 defaults when missing; edit on a PC, `midimap reload` on the console) map channels to voices:
 default Machinedrum MIDI machines on channel 5 (drums, voice 0), 3 (melody, voice 1), 6
 (third voice). Consecutive CCs from the page's first one (16, 16, 25) drive bufNum bank rate
