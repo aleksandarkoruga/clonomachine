@@ -584,6 +584,7 @@ void synth_init(void) {
     flush_cpu_dcache();
     flush_l2_cache();
     sy_init(&g_sy, eng_fs_q16(), hw_write);
+    g_hm.mode = harmony_mode(); /* the default mode (offset), sent to the ESP with the rest */
     if (g_builtin)
         sy_set_tables(&g_sy, g_bi, g_nbi);
     sy_set_bpm(&g_sy, g_bpm_milli);

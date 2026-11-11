@@ -201,9 +201,9 @@ while the cutter plays. `"noteOff": false` on a page: note-offs don't end its ga
 file with these (the old one stays as `/midimap.json.bak`). Other channels use the Monomachine
 table. The synth has a page of its own on **channel 9** (`"synth"`), laid out for a drum
 machine's MIDI track (six CCs, mod wheel, aftertouch, pitch bend): notes play it, CC 16..21 =
-`liveAttack liveLength liveTune liveCutoff liveMod presetMorph`, mod wheel = `presetA`,
+`liveAttack liveLength noteOffset liveCutoff liveMod presetMorph`, mod wheel = `presetA`,
 aftertouch = `presetB`, pitch bend = `livePos`, a program change = preset A; CC 22.. the
-patch's own parameters (cutoff res aPos noteOffset mod1Amt fxSend, the envelopes, warps,
+patch's own parameters (cutoff res aPos, `liveTune` on CC 25, mod1Amt fxSend, the envelopes, warps,
 tables, ..., tuning and the harmony generator; the editor and `midimap json` show the list).
 
 - **Clock:** the global bpm follows MIDI clock (least-squares slope over the last 96 ticks,
@@ -310,7 +310,7 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
   when it counts in as many steps, else that many equal steps; the chromatic scales play every
   step of the tuning. `noteOffset` adds to the incoming note (held notes too): an LFO on its CC
   is an arpeggiator, in degrees with `scaleMap`.
-- **Harmony generator** (ESP32, beside the cutter; `harmony` 1 or 2): functional harmony after the
+- **Harmony generator** (ESP32, beside the cutter; `harmony` 1 or 2, 2 from power-up): functional harmony after the
   SuperCollider HarmonyGenerator: a chain of degrees 1 3 6 (resolution) -> 2 4 (preparation) ->
   5 7 (tension) that only moves forward (jumps allowed, often staying), a melody grown from a
   seed by inversion / retrograde / transposition / shuffle / rotation that moves the chords,

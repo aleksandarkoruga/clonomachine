@@ -179,7 +179,7 @@ enum { SK_LIN, SK_EXP, SK_CUBE, SK_INT };
     /* the harmony generator on the ESP32 (esp/harmony): 1 play, it plays the voices (MIDI notes \
        on the synth channel are ignored then); 2 offset, the chord's root is added to the MIDI   \
        notes (in scale degrees, like noteOffset); chords in scale degrees, through scale / tuning */ \
-    SY(HARMONY,     harmony,     SK_INT,  0,     2,     0,      0)  /* 0 off, 1 play, 2 offset */ \
+    SY(HARMONY,     harmony,     SK_INT,  0,     2,     2,      0)  /* 0 off, 1 play, 2 offset */ \
     SY(HARMBEATS,   harmBeats,   SK_INT,  1,     16,    4,      0)  /* beats (harmTrig: trigs) per chord step */ \
     SY(HARMPHRASE,  harmPhrase,  SK_INT,  1,     32,    8,      0)  /* steps per phrase (its cadence at the end) */ \
     SY(HARMOCTAVE,  harmOctave,  SK_INT,  -2,    2,     0,      0)                               \

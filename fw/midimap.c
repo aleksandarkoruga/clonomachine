@@ -53,8 +53,8 @@ int mm_syn_of(const char* name) {
    controllers with more knobs. */
 static void synth_defaults(struct mm_synth* y) {
     static const uint8_t k[] = {
-        SP_LIVEATTACK, SP_LIVELENGTH, SP_LIVETUNE, SP_LIVECUTOFF, SP_LIVEMOD, SP_PRESETMORPH,
-        SP_CUTOFF,   SP_RES,      SP_A_POS,     SP_NOTEOFFSET, SP_MOD1AMT,  SP_FXSEND,   SP_ENV1A,    SP_ENV1D,
+        SP_LIVEATTACK, SP_LIVELENGTH, SP_NOTEOFFSET, SP_LIVECUTOFF, SP_LIVEMOD, SP_PRESETMORPH,
+        SP_CUTOFF,   SP_RES,      SP_A_POS,     SP_LIVETUNE, SP_MOD1AMT,  SP_FXSEND,   SP_ENV1A,    SP_ENV1D,
         SP_ENV1S,    SP_ENV1R,    SP_ENV2A,     SP_ENV2D,      SP_ENV2S,    SP_ENV2R,    SP_A_WARP,   SP_A_WARPAMT,
         SP_A_TABLE,  SP_B_ON,     SP_B_TABLE,   SP_B_POS,      SP_B_LEVEL,  SP_B_SEMI,   SP_B_WARP,   SP_B_WARPAMT,
         SP_A_UNISON, SP_A_DETUNE, SP_SUB_ON,    SP_SUB_LEVEL,  SP_NOISE_ON, SP_NOISE_LEVEL, SP_DRIVE, SP_MORPHX,
