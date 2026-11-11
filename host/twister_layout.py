@@ -196,8 +196,10 @@ def main():
     tmp = os.path.splitext(out)[0] + ".html"
     with open(tmp, "w") as f:
         f.write(page)
-    subprocess.run(["brave", "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--print-to-pdf={out}",
-                    "file://" + os.path.abspath(tmp)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    prof = os.path.join(ROOT, "build", "brave-headless")  # a throwaway profile: the user's Brave stays untouched
+    subprocess.run(["brave", "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={prof}",
+                    "--no-first-run", f"--print-to-pdf={out}", "file://" + os.path.abspath(tmp)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(out, f"({len(pages)} instruments; {tmp})")
 
 
