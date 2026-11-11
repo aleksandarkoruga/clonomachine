@@ -191,8 +191,8 @@ class Replies:
         return line
 
     def feed(self, text):
-        """The board's output in; returns the complete lines worth printing (not the dump's
-        P lines, not the watch's W lines)."""
+        """The board's output in; returns the complete lines worth printing (not the answers to
+        a dump or a preset list, not the watch's W lines)."""
         self.buf += text.replace("\r", "")
         shown = []
         while "\n" in self.buf:
@@ -226,9 +226,11 @@ class Replies:
         kind, src, _ = self.waiting[0]
         if kind == "presets" and len(w) >= 2 and w[0] == "PRESET":
             self.send(src, "/synth/preset/entry", int(w[1]), " ".join(w[2:]))
+            return False
         elif kind == "presets" and ln == "PRESETS END":
             self.send(src, "/synth/preset/list/done")
             self.waiting.pop(0)
+            return False
         elif kind == "dump" and len(w) == 3 and w[0] == "P":
             self.send(src, "/synth/param", w[1], float(w[2]))
             return False
