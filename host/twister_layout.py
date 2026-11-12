@@ -78,21 +78,13 @@ def instruments(src):
 
 
 def types(src):
-    """the firmware's parameter types: ({(kind, id): type}, {type: (hue, variant)})"""
+    """the firmware's parameter types: {(kind, id): VOLUME | PITCH | TIME}"""
     out = {}
     for ty, kind, body in re.findall(r"TYPE_(VOLUME|PITCH|TIME)_(SYN|VOICE|REV|CUT)\[\]\s*=\s*\{(.*?)\};", src, re.S):
         k = {"SYN": "S", "VOICE": "V", "REV": "R", "CUT": "C"}[kind]
         for item in re.findall(r"(?:SP_|MT_|RK_)?(\w+)", body):
             out[(k, int(item) if item.isdigit() else item)] = ty
-    m = re.search(r"g_ty_hue\[TY_NUM\]\s*=\s*\{0, (\d+), (\d+), (\d+)\}", src)
-    h = [int(x) for x in m.groups()]
-    return out, {"VOLUME": h[0], "PITCH": h[1], "TIME": h[2]}
-
-
-def type_look(ty, inst_hue, hues):
-    """as fw/twister.c enc_type: ('alt', hue) alternating with the instrument's, ('blink', None) too near it"""
-    d = abs(hues[ty] - inst_hue)
-    return ("blink", None) if min(d, 126 - d) <= 12 else ("alt", hues[ty])
+    return out
 
 
 def hue_rgb(v):
@@ -177,13 +169,16 @@ def figure(title, cells, color, colors):
             continue
         name, note = cell
         cls = "note det" if note.startswith("detent") else "note"
-        look = colors[i]
-        if look and look[0] == "alt":  # half the instrument's colour, half the type's: they alternate
-            strip = f"linear-gradient(90deg, {color} 50%, {look[1]} 50%)"
-            note = (note + " · " if note else "") + "alternates"
-        elif look:                     # the instrument's colour, blinking
-            strip = f"repeating-linear-gradient(90deg, {color} 0 1.2mm, #e8e8e8 1.2mm 2.2mm)"
+        ty = colors[i]
+        if ty == "VOLUME":   # blinks: half bright, then at the least
+            strip = f"repeating-linear-gradient(90deg, {color} 0 1.4mm, #f2f2f2 1.4mm 2.1mm)"
             note = (note + " · " if note else "") + "blinks"
+        elif ty == "TIME":   # breathes
+            strip = f"linear-gradient(90deg, #f2f2f2, {color}, #f2f2f2)"
+            note = (note + " · " if note else "") + "breathes"
+        elif ty == "PITCH":  # half bright
+            strip = f"color-mix(in srgb, {color} 50%, white)"
+            note = (note + " · " if note else "") + "half bright"
         else:
             strip = color
         cls = "note det" if note.startswith("detent") else "note"
@@ -202,7 +197,7 @@ def main():
     src = read("fw/twister.c")
     sp, mt, rk = synth_params(), names("mm_target_names"), names("rk_names")
     lays, insts = layouts(src), instruments(src)
-    tys, ty_hues = types(src)
+    tys = types(src)
     pages = []
     for name, hue, voice, lay in insts:
         color = hue_rgb(hue)
@@ -211,11 +206,7 @@ def main():
         colors = []
         for c, cell in zip(lays[lay], cells):
             ty = tys.get(("V" if c[0] == "VS" else c[0], c[1])) if (c and cell) else None
-            if ty:
-                kind, h = type_look(ty, hue, ty_hues)
-                colors.append((kind, hue_rgb(h) if h else None))
-            else:
-                colors.append(None)
+            colors.append(ty)
         figs = []
         for b in range(4):
             bank = cells[16 * b:16 * b + 16]
@@ -226,11 +217,9 @@ def main():
                      '<div class="legend">Encoders relative; turning = 1/512 of the range a tick, pressed and turned '
                      '= coarse (1/64). <span style="color:#b00;font-weight:bold">detent</span>: holds at the centre '
                      'for 4 ticks, lit brighter. steps: one value at a time. After a bank or instrument change the '
-                     'encoder with the bank\'s number blinks. Colours: the instrument\'s, but '
-                     + ", ".join(f'<span style="color:{hue_rgb(ty_hues[t])};font-weight:bold">'
-                                 f'{t.lower()}</span>' for t in ("VOLUME", "PITCH", "TIME"))
-                     + ' parameters alternate between the instrument\'s colour and their own (125 ms each); where'
-                     ' theirs is too near the instrument\'s they blink instead.</div>'
+                     'encoder with the bank\'s number blinks. Every encoder in the instrument\'s colour; '
+                     '<b>volume</b> blinks (250 ms half bright, 125 ms at the least), <b>time</b> breathes slowly, '
+                     '<b>pitch</b> is half bright, a parameter on its centre (detent) lights fully.</div>'
                      f'<div class="banks">{"".join(figs)}</div></div>')
     page = f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body>{"".join(pages)}</body></html>'
     os.makedirs(os.path.dirname(out), exist_ok=True)

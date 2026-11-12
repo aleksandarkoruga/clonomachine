@@ -14,10 +14,11 @@
  * steps where the parameter allows it (the synth's knobs, the sampler voices' curves interpolated;
  * the reverb's knobs and the cutter's CCs keep 128). Turning a pressed encoder takes coarse steps.
  * A centred parameter (rate / pitch / amp / volume at 1, the synth's bipolar ones at 0) stops at
- * its centre for a few steps (a detent) and lights brighter there. Controls without a parameter
- * are dark. Volume, pitch and time parameters have colours of their own (TYPE_* below), shown
- * alternating with the instrument's (125 ms each), so the page's colour stays readable. The rings
- * follow the parameters whatever moves them (Machinedrum, presets, OSC).
+ * its centre for a few steps (a detent) and lights fully there. Controls without a parameter are
+ * dark. Every encoder has the instrument's colour; its brightness tells the parameter's type
+ * (TYPE_* below): volume blinks (250 ms half, 125 ms at the least), time breathes (the Twister's
+ * own slow pulse), pitch is half bright, the others nearly full. The rings follow the parameters
+ * whatever moves them (Machinedrum, presets, OSC).
  *
  * Side buttons (CC Hold, system channel 4): left top CC 8 the next instrument, left bottom CC 10
  * the one before; the middle ones change its bank (it reports CC 0..3). After a bank or instrument
@@ -150,13 +151,10 @@ static const struct inst {
 static uint8_t g_hue[NINST]; /* the colours in use: g_inst's, or set from the console (twister colour) */
 static uint8_t hue_of(int i) { return g_hue[i] ? g_hue[i] : g_inst[i].hue; }
 
-/* Parameter types with a colour of their own, whatever the instrument: volume (levels, sends),
-   pitch (tuning), time (lengths, envelope times, rates, glides). They alternate with the
-   instrument's colour; on an instrument whose colour is near the type's (12 steps of the wheel or
-   less: volume on the red drums) they blink in the instrument's colour instead (off on the other
-   beat). host/twister_layout.py reads these. */
+/* Parameter types, shown by the encoder's brightness whatever the instrument: volume (levels,
+   sends) blinks, time (lengths, envelope times, rates, glides) breathes, pitch (tuning) is half
+   bright. host/twister_layout.py reads these. */
 enum { TY_NONE, TY_VOLUME, TY_PITCH, TY_TIME, TY_NUM };
-static uint8_t g_ty_hue[TY_NUM] = {0, 85, 3, 45};
 static const uint8_t TYPE_VOLUME_SYN[] = {SP_VOLUME, SP_A_LEVEL, SP_B_LEVEL, SP_SUB_LEVEL, SP_NOISE_LEVEL, SP_FXSEND,
                                           SP_HARMVEL};
 static const uint8_t TYPE_VOLUME_VOICE[] = {MT_VOLUME, MT_AMP, MT_FXSEND};
@@ -195,23 +193,23 @@ static int type_of(int kind, int id) {
     }
 }
 
-static int hue_dist(int a, int b) { /* steps around the wheel 1..126 */
-    const int d = a > b ? a - b : b - a;
-    return d > 63 ? 126 - d : d;
-}
+
 
 /* ---- state ---------------------------------------------------------------------------------- */
-enum { BR_OFF = 17, BR_ON = 37, BR_DETENT = 47, RING_OFF = 65, RING_ON = 95, BLINK = 6 /* strobe 1/4 beat */ };
+/* ch 3 values: 17..47 the colour's brightness, 1..8 strobe, 10..16 pulse; ch 6: the ring's 65..95 */
+enum { BR_OFF = 17, BR_MIN = 18, BR_HALF = 32, BR_ON = 42, BR_DETENT = 47, BREATHE = 11 /* pulse every 4 beats */,
+       RING_OFF = 65, RING_ON = 95, BLINK = 6 /* strobe 1/4 beat */ };
+#define VOL_ON_MS 250  /* volume: half bright this long, */
+#define VOL_OFF_MS 125 /* then at the least this long */
 
 static struct {
     int on, inst, bank, monitor;
     int dirty;               /* the visible bank's colours, brightness, rings to send again */
     int fine, coarse;        /* ticks for the whole range: turning, turning pressed */
     int blink;               /* the encoder blinking, -1 none */
-    int toggle_ms, phase;    /* typed encoders: instrument colour (phase 0) / type colour (1), toggle_ms each; 0 steady */
-    uint32_t blink_until, poll_at, toggle_at;
+    uint32_t blink_until, poll_at;
     uint32_t msgs, sent;
-} g_tw = {.fine = 512, .coarse = 64, .blink = -1, .toggle_ms = 125};
+} g_tw = {.fine = 512, .coarse = 64, .blink = -1};
 
 static struct {
     int8_t pressed, have;    /* have: pos / rd hold */
@@ -250,23 +248,6 @@ static const struct ctl* ctl_of(int n, struct ctl* tmp) {
     return tmp;
 }
 
-/* encoder n's type: 0 none, 1 its colour alternates with the instrument's, 2 it blinks (too near) */
-static int enc_type(int n, int* hue) {
-    struct ctl tmp;
-    const struct ctl* c = ctl_of(n, &tmp);
-    const int ih = hue_of(g_tw.inst), ty = c ? type_of(c->kind, c->id) : 0;
-    *hue = ty ? g_ty_hue[ty] : ih;
-    return !ty ? 0 : hue_dist(g_ty_hue[ty], ih) <= 12 ? 2 : 1;
-}
-
-/* encoder n's colour: its parameter type's, else (and when too near) the instrument's */
-static uint8_t enc_hue(int n) {
-    int h;
-    return (uint8_t)(enc_type(n, &h) == 1 ? h : hue_of(g_tw.inst));
-}
-
-/* encoder n's colour now: a typed one alternates with the instrument's (phase 0) */
-static uint8_t cur_hue(int n) { return g_tw.toggle_ms && !g_tw.phase ? hue_of(g_tw.inst) : enc_hue(n); }
 
 static int syn_lo(int p) { return (int)(sy_natural_of(p, 0) + (sy_natural_of(p, 0) < 0 ? -0.5 : 0.5)); }
 
@@ -413,7 +394,7 @@ static void bank_changed(void) {
     for (int i = 0; i < 16; ++i) {
         const int n = g_tw.bank * 16 + i;
         g_e[n].ring = g_e[n].bright = g_e[n].ringbr = -1;
-        cc_out(2, n, cur_hue(n));
+        cc_out(2, n, hue_of(g_tw.inst));
     }
     if (g_tw.blink >= 0)
         g_e[g_tw.blink].bright = -1; /* its brightness back */
@@ -433,10 +414,15 @@ static void refresh(void) {
             ring = ring_of(c);
             rb = RING_ON;
             const int32_t cen = detent(c);
-            br = cen >= 0 && at(get(c), cen) ? BR_DETENT : BR_ON;
-            int h;
-            if (g_tw.toggle_ms && g_tw.phase && enc_type(n, &h) == 2)
-                br = BR_OFF; /* a type too near the instrument's colour: blinks */
+            const int ty = type_of(c->kind, c->id);
+            if (cen >= 0 && at(get(c), cen))
+                br = BR_DETENT; /* on its centre: fully lit, still */
+            else if (ty == TY_VOLUME)
+                br = now() % ((VOL_ON_MS + VOL_OFF_MS) * 48) < VOL_ON_MS * 48 ? BR_HALF : BR_MIN;
+            else if (ty == TY_TIME)
+                br = BREATHE;
+            else
+                br = ty == TY_PITCH ? BR_HALF : BR_ON;
         }
         if (n == g_tw.blink)
             br = -2; /* blinking: left alone */
@@ -498,7 +484,7 @@ void twister_midi(uint8_t st, uint8_t d1, uint8_t d2) {
     else if (ch == 2) {          /* its switch: pressed = coarse */
         g_e[d1].pressed = (int8_t)on;
         if (!on) {               /* released: its colour (it showed the switch's) */
-            cc_out(2, d1, cur_hue(d1));
+            cc_out(2, d1, hue_of(g_tw.inst));
             g_e[d1].bright = -1;
         }
     }
@@ -514,16 +500,6 @@ void twister_poll(void) {
     if (g_tw.blink >= 0 && (int32_t)(now() - g_tw.blink_until) >= 0) {
         g_e[g_tw.blink].bright = -1; /* its brightness again (ends the strobe) */
         g_tw.blink = -1;
-    }
-    if (g_tw.toggle_ms && now() - g_tw.toggle_at >= (uint32_t)g_tw.toggle_ms * 48) { /* typed ones: the other colour */
-        g_tw.toggle_at = now();
-        g_tw.phase ^= 1;
-        const int ih = hue_of(g_tw.inst);
-        for (int i = 0; i < 16; ++i) {
-            const int n = g_tw.bank * 16 + i, h = enc_hue(n);
-            if (h != ih && !g_e[n].pressed)
-                cc_out(2, n, g_tw.phase ? h : ih);
-        }
     }
     if (now() - g_tw.poll_at < 960) /* 20 ms */
         return;
@@ -541,16 +517,6 @@ void twister_console(int argc, char** argv) {
         const int i = atoi(argv[2]);
         if (i >= 0 && i < NINST)
             g_hue[i] = (uint8_t)(atoi(argv[3]) & 127);
-        g_tw.dirty = 1;
-    } else if (!strcmp(c, "tcolour") && argc > 3) { /* twister tcolour <volume|pitch|time> <hue> */
-        const int ty = !strcmp(argv[2], "volume") ? TY_VOLUME : !strcmp(argv[2], "pitch") ? TY_PITCH
-                       : !strcmp(argv[2], "time") ? TY_TIME : 0;
-        if (ty)
-            g_ty_hue[ty] = (uint8_t)(atoi(argv[3]) & 127);
-        g_tw.dirty = 1;
-    } else if (!strcmp(c, "toggle") && argc > 2) { /* twister toggle <ms>: typed colours alternate; 0 steady */
-        g_tw.toggle_ms = atoi(argv[2]) < 0 ? 0 : atoi(argv[2]);
-        g_tw.phase = 1;
         g_tw.dirty = 1;
     } else if (!strcmp(c, "palette") && argc > 2) { /* the visible encoders: hues first .. first + 15 */
         const int first = atoi(argv[2]);
@@ -573,8 +539,7 @@ void twister_console(int argc, char** argv) {
         return;
     }
     else if (*c) {
-        printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | tcolour <volume|pitch|time> <hue> |"
-               " toggle <ms> | palette <first hue> | fine <ticks a whole range> |"
+        printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | palette <first hue> | fine <ticks a whole range> |"
                " coarse <ticks, pressed> |"
                " cc <channel 1..16> <cc> <value> | in <status> <d1> <d2> (hex, as from it)\n");
         return;
@@ -586,6 +551,6 @@ void twister_console(int argc, char** argv) {
            g_tw.coarse);
     for (int i = 0; i < NINST; ++i)
         printf("  %d %s colour %u%s\n", i, g_inst[i].name, hue_of(i), i == g_tw.inst ? "  <" : "");
-    printf("  types: volume %u, pitch %u, time %u (alternating every %d ms; near the instrument's colour: blinking)\n",
-           g_ty_hue[TY_VOLUME], g_ty_hue[TY_PITCH], g_ty_hue[TY_TIME], g_tw.toggle_ms);
+    printf("  types: volume blinks (%d ms half, %d ms least), time breathes, pitch half bright; on a centre fully lit\n",
+           VOL_ON_MS, VOL_OFF_MS);
 }
