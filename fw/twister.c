@@ -16,7 +16,8 @@
  * A centred parameter (rate / pitch / amp / volume at 1, the synth's bipolar ones at 0) stops at
  * its centre for a few steps (a detent) and lights brighter there. Controls without a parameter
  * are dark. Volume, pitch and time parameters have colours of their own (TYPE_* below), shown
- * alternating with the instrument's (0.7 s each), so the page's colour stays readable. The rings follow the parameters whatever moves them (Machinedrum, presets, OSC).
+ * alternating with the instrument's (125 ms each), so the page's colour stays readable. The rings
+ * follow the parameters whatever moves them (Machinedrum, presets, OSC).
  *
  * Side buttons (CC Hold, system channel 4): left top CC 8 the next instrument, left bottom CC 10
  * the one before; the middle ones change its bank (it reports CC 0..3). After a bank or instrument
@@ -210,7 +211,7 @@ static struct {
     int toggle_ms, phase;    /* typed encoders: instrument colour (phase 0) / type colour (1), toggle_ms each; 0 steady */
     uint32_t blink_until, poll_at, toggle_at;
     uint32_t msgs, sent;
-} g_tw = {.fine = 512, .coarse = 64, .blink = -1, .toggle_ms = 700};
+} g_tw = {.fine = 512, .coarse = 64, .blink = -1, .toggle_ms = 125};
 
 static struct {
     int8_t pressed, have;    /* have: pos / rd hold */

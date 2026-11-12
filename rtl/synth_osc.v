@@ -457,6 +457,7 @@ module synth_osc #(
     reg  [31:0]   ph    [0:NO*UMAX-1]; // unison phases
     reg  [31:0]   subph [0:NV-1];
     reg           phr   [0:NO-1];      // restart the unison phases at the oscillator's next jobs
+    reg           sc_bf;               // the voice's B-first flag as S_VOICE read it (both picks use it)
     reg  signed [17:0] modv [0:NO-1];  // each oscillator's latest output (the modulator)
     reg  signed [17:0] v_sub, v_noise; // this voice, this sub-sample
     reg  signed [23:0] sn_f, sn_d;     // sub + noise into the voice sums
@@ -581,6 +582,7 @@ module synth_osc #(
                 odone <= 0;
                 sc_second <= 0;
                 sc_o <= {sc_v, 1'b0} + r_vflags[sc_v][2];
+                sc_bf <= r_vflags[sc_v][2]; /* the order once a voice: a write between the two picks hung it */
                 sc_u <= 0;
                 st <= S_SUB1;
             end
@@ -623,7 +625,7 @@ module synth_osc #(
                         st <= S_VEND;
                     else begin
                         sc_second <= 1'b1;
-                        sc_o <= {sc_v, 1'b0} + !r_vflags[sc_v][2];
+                        sc_o <= {sc_v, 1'b0} + !sc_bf;
                     end
                 end else if (!(sc_second && dep && !odone[sc_o ^ 1'b1]))
                     // (the second oscillator waits for the first one's output when modulated)
@@ -735,7 +737,7 @@ module synth_osc #(
                         st <= S_VEND;
                     else begin
                         sc_second <= 1'b1;
-                        sc_o <= {sc_v, 1'b0} + !r_vflags[sc_v][2];
+                        sc_o <= {sc_v, 1'b0} + !sc_bf;
                         st <= S_JOB;
                     end
                 end else begin

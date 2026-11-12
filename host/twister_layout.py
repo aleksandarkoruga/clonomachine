@@ -229,7 +229,7 @@ def main():
                      'encoder with the bank\'s number blinks. Colours: the instrument\'s, but '
                      + ", ".join(f'<span style="color:{hue_rgb(ty_hues[t])};font-weight:bold">'
                                  f'{t.lower()}</span>' for t in ("VOLUME", "PITCH", "TIME"))
-                     + ' parameters alternate between the instrument\'s colour and their own (0.7 s each); where'
+                     + ' parameters alternate between the instrument\'s colour and their own (125 ms each); where'
                      ' theirs is too near the instrument\'s they blink instead.</div>'
                      f'<div class="banks">{"".join(figs)}</div></div>')
     page = f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body>{"".join(pages)}</body></html>'
