@@ -14,8 +14,7 @@
  * steps where the parameter allows it (the synth's knobs, the sampler voices' curves interpolated;
  * the reverb's knobs and the cutter's CCs keep 128). Turning a pressed encoder takes coarse steps.
  * A centred parameter (rate / pitch / amp / volume at 1, the synth's bipolar ones at 0) stops at
- * its centre for a few steps (a detent) and lights fully there. Controls without a parameter are
- * dark. Every encoder has the instrument's colour; its brightness tells the parameter's type
+ * its centre for a few steps (a detent). Controls without a parameter are dark. Every encoder has the instrument's colour; its brightness tells the parameter's type
  * (TYPE_* below): volume blinks (250 ms half, 125 ms at the least), time breathes (the Twister's
  * own slow pulse), pitch is half bright, the others nearly full. The rings follow the parameters
  * whatever moves them (Machinedrum, presets, OSC).
@@ -197,7 +196,7 @@ static int type_of(int kind, int id) {
 
 /* ---- state ---------------------------------------------------------------------------------- */
 /* ch 3 values: 17..47 the colour's brightness, 1..8 strobe, 10..16 pulse; ch 6: the ring's 65..95 */
-enum { BR_OFF = 17, BR_MIN = 18, BR_HALF = 32, BR_ON = 42, BR_DETENT = 47, BREATHE = 11 /* pulse every 4 beats */,
+enum { BR_OFF = 17, BR_MIN = 18, BR_HALF = 32, BR_ON = 42, BREATHE = 11 /* pulse every 4 beats */,
        RING_OFF = 65, RING_ON = 95, BLINK = 6 /* strobe 1/4 beat */ };
 #define VOL_ON_MS 250  /* volume: half bright this long, */
 #define VOL_OFF_MS 125 /* then at the least this long */
@@ -413,11 +412,8 @@ static void refresh(void) {
         if (c) {
             ring = ring_of(c);
             rb = RING_ON;
-            const int32_t cen = detent(c);
             const int ty = type_of(c->kind, c->id);
-            if (cen >= 0 && at(get(c), cen))
-                br = BR_DETENT; /* on its centre: fully lit, still */
-            else if (ty == TY_VOLUME)
+            if (ty == TY_VOLUME)
                 br = now() % ((VOL_ON_MS + VOL_OFF_MS) * 48) < VOL_ON_MS * 48 ? BR_HALF : BR_MIN;
             else if (ty == TY_TIME)
                 br = BREATHE;
@@ -551,6 +547,6 @@ void twister_console(int argc, char** argv) {
            g_tw.coarse);
     for (int i = 0; i < NINST; ++i)
         printf("  %d %s colour %u%s\n", i, g_inst[i].name, hue_of(i), i == g_tw.inst ? "  <" : "");
-    printf("  types: volume blinks (%d ms half, %d ms least), time breathes, pitch half bright; on a centre fully lit\n",
+    printf("  types: volume blinks (%d ms half, %d ms least), time breathes, pitch half bright\n",
            VOL_ON_MS, VOL_OFF_MS);
 }

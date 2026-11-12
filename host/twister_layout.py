@@ -216,10 +216,10 @@ def main():
                      f' <span style="font-size:10pt;color:#777;font-weight:normal">colour {hue}</span></h1>'
                      '<div class="legend">Encoders relative; turning = 1/512 of the range a tick, pressed and turned '
                      '= coarse (1/64). <span style="color:#b00;font-weight:bold">detent</span>: holds at the centre '
-                     'for 4 ticks, lit brighter. steps: one value at a time. After a bank or instrument change the '
+                     'for 4 ticks (2 pressed) before moving on. steps: one value at a time. After a bank or instrument change the '
                      'encoder with the bank\'s number blinks. Every encoder in the instrument\'s colour; '
                      '<b>volume</b> blinks (250 ms half bright, 125 ms at the least), <b>time</b> breathes slowly, '
-                     '<b>pitch</b> is half bright, a parameter on its centre (detent) lights fully.</div>'
+                     '<b>pitch</b> is half bright.</div>'
                      f'<div class="banks">{"".join(figs)}</div></div>')
     page = f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body>{"".join(pages)}</body></html>'
     os.makedirs(os.path.dirname(out), exist_ok=True)
