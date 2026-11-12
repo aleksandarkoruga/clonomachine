@@ -15,7 +15,7 @@
  * the reverb's knobs and the cutter's CCs keep 128). Turning a pressed encoder takes coarse steps.
  * A centred parameter (rate / pitch / amp / volume at 1, the synth's bipolar ones at 0) stops at
  * its centre for a few steps (a detent) and lights brighter there. Controls without a parameter
- * are dark. The rings follow the parameters whatever moves them (Machinedrum, presets, OSC).
+ * are dark. Volume, pitch and time parameters have colours of their own (TYPE_* below). The rings follow the parameters whatever moves them (Machinedrum, presets, OSC).
  *
  * Side buttons (CC Hold, system channel 4): left top CC 8 the next instrument, left bottom CC 10
  * the one before; the middle ones change its bank (it reports CC 0..3). After a bank or instrument
@@ -148,6 +148,55 @@ static const struct inst {
 static uint8_t g_hue[NINST]; /* the colours in use: g_inst's, or set from the console (twister colour) */
 static uint8_t hue_of(int i) { return g_hue[i] ? g_hue[i] : g_inst[i].hue; }
 
+/* Parameter types with a colour of their own, whatever the instrument: volume (levels, sends),
+   pitch (tuning), time (lengths, envelope times, rates, glides). On an instrument whose colour is
+   near the type's (12 steps of the wheel or less) the type takes its variant instead, so it stays
+   apart from the instrument (drums red: volume pink-magenta). host/twister_layout.py reads these. */
+enum { TY_NONE, TY_VOLUME, TY_PITCH, TY_TIME, TY_NUM };
+static uint8_t g_ty_hue[TY_NUM][2] = {{0, 0}, {85, 98}, {3, 120}, {45, 58}}; /* main, variant */
+static const uint8_t TYPE_VOLUME_SYN[] = {SP_VOLUME, SP_A_LEVEL, SP_B_LEVEL, SP_SUB_LEVEL, SP_NOISE_LEVEL, SP_FXSEND,
+                                          SP_HARMVEL};
+static const uint8_t TYPE_VOLUME_VOICE[] = {MT_VOLUME, MT_AMP, MT_FXSEND};
+static const uint8_t TYPE_VOLUME_REV[] = {RK_RETURN};
+static const uint8_t TYPE_PITCH_SYN[] = {SP_PITCH, SP_NOTEOFFSET, SP_BENDRANGE, SP_A_OCT, SP_A_SEMI, SP_A_FINE, SP_B_OCT,
+                                         SP_B_SEMI, SP_B_FINE, SP_SUB_OCT, SP_LIVETUNE, SP_SCALE, SP_TUNING, SP_ROOT,
+                                         SP_SCALEMAP, SP_HARMOCTAVE};
+static const uint8_t TYPE_PITCH_VOICE[] = {MT_PITCH, MT_RANDOMPITCH};
+static const uint8_t TYPE_TIME_SYN[] = {SP_PORTA, SP_ENV1A, SP_ENV1H, SP_ENV1D, SP_ENV1R, SP_ENV2A, SP_ENV2H, SP_ENV2D,
+                                        SP_ENV2R, SP_ENV3A, SP_ENV3H, SP_ENV3D, SP_ENV3R, SP_LIVEATTACK, SP_LIVELENGTH,
+                                        SP_LFO1RATE, SP_LFO1RISE, SP_LFO1DELAY, SP_LFO2RATE, SP_LFO2RISE, SP_LFO2DELAY,
+                                        SP_LFO3RATE, SP_LFO3RISE, SP_LFO3DELAY, SP_LFO4RATE, SP_LFO4RISE, SP_LFO4DELAY,
+                                        SP_HARMBEATS, SP_HARMPHRASE, SP_HARMGATE};
+static const uint8_t TYPE_TIME_VOICE[] = {MT_RATE, MT_GATE, MT_INTERVAL, MT_GRAINDUR};
+static const uint8_t TYPE_TIME_REV[] = {RK_DECAY, RK_GLIDE};
+static const uint8_t TYPE_TIME_CUT[] = {25, 26}; /* phrase bars, phrases per section */
+
+static int in_list(const uint8_t* l, int n, int id) {
+    for (int i = 0; i < n; ++i)
+        if (l[i] == id)
+            return 1;
+    return 0;
+}
+#define IN(l, id) in_list(l, (int)sizeof(l), id)
+
+static int type_of(int kind, int id) {
+    switch (kind) {
+    case TK_SYN:
+        return IN(TYPE_VOLUME_SYN, id) ? TY_VOLUME : IN(TYPE_PITCH_SYN, id) ? TY_PITCH : IN(TYPE_TIME_SYN, id) ? TY_TIME : 0;
+    case TK_VOICE:
+        return IN(TYPE_VOLUME_VOICE, id) ? TY_VOLUME : IN(TYPE_PITCH_VOICE, id) ? TY_PITCH
+               : IN(TYPE_TIME_VOICE, id) ? TY_TIME : 0;
+    case TK_REV: return IN(TYPE_VOLUME_REV, id) ? TY_VOLUME : IN(TYPE_TIME_REV, id) ? TY_TIME : 0;
+    case TK_CUT: return IN(TYPE_TIME_CUT, id) ? TY_TIME : 0;
+    default: return 0;
+    }
+}
+
+static int hue_dist(int a, int b) { /* steps around the wheel 1..126 */
+    const int d = a > b ? a - b : b - a;
+    return d > 63 ? 126 - d : d;
+}
+
 /* ---- state ---------------------------------------------------------------------------------- */
 enum { BR_OFF = 17, BR_ON = 37, BR_DETENT = 47, RING_OFF = 65, RING_ON = 95, BLINK = 6 /* strobe 1/4 beat */ };
 
@@ -195,6 +244,16 @@ static const struct ctl* ctl_of(int n, struct ctl* tmp) {
     if (tmp->kind == TK_CUT && !mapping_cutter_channel())
         return 0;
     return tmp;
+}
+
+/* encoder n's colour: its parameter type's, else the instrument's */
+static uint8_t enc_hue(int n) {
+    struct ctl tmp;
+    const struct ctl* c = ctl_of(n, &tmp);
+    const int ih = hue_of(g_tw.inst), ty = c ? type_of(c->kind, c->id) : 0;
+    if (!ty)
+        return (uint8_t)ih;
+    return hue_dist(g_ty_hue[ty][0], ih) <= 12 ? g_ty_hue[ty][1] : g_ty_hue[ty][0];
 }
 
 static int syn_lo(int p) { return (int)(sy_natural_of(p, 0) + (sy_natural_of(p, 0) < 0 ? -0.5 : 0.5)); }
@@ -342,7 +401,7 @@ static void bank_changed(void) {
     for (int i = 0; i < 16; ++i) {
         const int n = g_tw.bank * 16 + i;
         g_e[n].ring = g_e[n].bright = g_e[n].ringbr = -1;
-        cc_out(2, n, hue_of(g_tw.inst));
+        cc_out(2, n, enc_hue(n));
     }
     if (g_tw.blink >= 0)
         g_e[g_tw.blink].bright = -1; /* its brightness back */
@@ -424,7 +483,7 @@ void twister_midi(uint8_t st, uint8_t d1, uint8_t d2) {
     else if (ch == 2) {          /* its switch: pressed = coarse */
         g_e[d1].pressed = (int8_t)on;
         if (!on) {               /* released: its colour (it showed the switch's) */
-            cc_out(2, d1, hue_of(g_tw.inst));
+            cc_out(2, d1, enc_hue(d1));
             g_e[d1].bright = -1;
         }
     }
@@ -458,6 +517,15 @@ void twister_console(int argc, char** argv) {
         if (i >= 0 && i < NINST)
             g_hue[i] = (uint8_t)(atoi(argv[3]) & 127);
         g_tw.dirty = 1;
+    } else if (!strcmp(c, "tcolour") && argc > 3) { /* twister tcolour <volume|pitch|time> <hue> [variant] */
+        const int ty = !strcmp(argv[2], "volume") ? TY_VOLUME : !strcmp(argv[2], "pitch") ? TY_PITCH
+                       : !strcmp(argv[2], "time") ? TY_TIME : 0;
+        if (ty) {
+            g_ty_hue[ty][0] = (uint8_t)(atoi(argv[3]) & 127);
+            if (argc > 4)
+                g_ty_hue[ty][1] = (uint8_t)(atoi(argv[4]) & 127);
+        }
+        g_tw.dirty = 1;
     } else if (!strcmp(c, "palette") && argc > 2) { /* the visible encoders: hues first .. first + 15 */
         const int first = atoi(argv[2]);
         for (int i = 0; i < 16; ++i) {
@@ -479,7 +547,8 @@ void twister_console(int argc, char** argv) {
         return;
     }
     else if (*c) {
-        printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | palette <first hue> | fine <ticks a whole range> |"
+        printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | tcolour <volume|pitch|time> <hue> [variant] |"
+               " palette <first hue> | fine <ticks a whole range> |"
                " coarse <ticks, pressed> |"
                " cc <channel 1..16> <cc> <value> | in <status> <d1> <d2> (hex, as from it)\n");
         return;
@@ -490,5 +559,7 @@ void twister_console(int argc, char** argv) {
            hue_of(g_tw.inst), g_tw.bank + 1, (unsigned long)g_tw.msgs, (unsigned long)g_tw.sent, g_tw.fine,
            g_tw.coarse);
     for (int i = 0; i < NINST; ++i)
-        printf("  %d %s%s\n", i, g_inst[i].name, i == g_tw.inst ? "  <" : "");
+        printf("  %d %s colour %u%s\n", i, g_inst[i].name, hue_of(i), i == g_tw.inst ? "  <" : "");
+    printf("  types: volume %u (near it %u), pitch %u (%u), time %u (%u)\n", g_ty_hue[TY_VOLUME][0],
+           g_ty_hue[TY_VOLUME][1], g_ty_hue[TY_PITCH][0], g_ty_hue[TY_PITCH][1], g_ty_hue[TY_TIME][0], g_ty_hue[TY_TIME][1]);
 }

@@ -77,6 +77,25 @@ def instruments(src):
             re.findall(r'\{"([^"]+)",\s*(\d+),\s*(\d+),\s*(L_\w+)\}', m.group(1))]
 
 
+def types(src):
+    """the firmware's parameter types: ({(kind, id): type}, {type: (hue, variant)})"""
+    out = {}
+    for ty, kind, body in re.findall(r"TYPE_(VOLUME|PITCH|TIME)_(SYN|VOICE|REV|CUT)\[\]\s*=\s*\{(.*?)\};", src, re.S):
+        k = {"SYN": "S", "VOICE": "V", "REV": "R", "CUT": "C"}[kind]
+        for item in re.findall(r"(?:SP_|MT_|RK_)?(\w+)", body):
+            out[(k, int(item) if item.isdigit() else item)] = ty
+    m = re.search(r"g_ty_hue\[TY_NUM\]\[2\]\s*=\s*\{\{0, 0\}, \{(\d+), (\d+)\}, \{(\d+), (\d+)\}, \{(\d+), (\d+)\}\}", src)
+    h = [int(x) for x in m.groups()]
+    return out, {"VOLUME": (h[0], h[1]), "PITCH": (h[2], h[3]), "TIME": (h[4], h[5])}
+
+
+def type_hue(ty, inst_hue, hues):
+    """as fw/twister.c enc_hue: the type's colour, its variant near the instrument's"""
+    main, var = hues[ty]
+    d = abs(main - inst_hue)
+    return var if min(d, 126 - d) <= 12 else main
+
+
 def hue_rgb(v):
     """the Twister's colour wheel 1..126: blue, cyan, green, yellow, orange, red, magenta, blue"""
     deg = (240 - (v - 1) / 125 * 360) % 360
@@ -151,7 +170,7 @@ h1 .sw { width: 9mm; height: 5mm; border-radius: 2.5mm; display: inline-block; }
 """
 
 
-def figure(title, cells, color):
+def figure(title, cells, color, colors):
     rows = []
     for i, cell in enumerate(cells):
         if cell is None:
@@ -159,7 +178,7 @@ def figure(title, cells, color):
             continue
         name, note = cell
         cls = "note det" if note.startswith("detent") else "note"
-        rows.append(f'<div class="enc"><div class="knob" style="--c:{color}">{i + 1}</div>'
+        rows.append(f'<div class="enc"><div class="knob" style="--c:{colors[i] or color}">{i + 1}</div>'
                     f'<div class="name">{html.escape(name)}</div><div class="{cls}">{html.escape(note)}</div></div>')
     return (f'<div class="fig"><h2>{html.escape(title)}</h2><div class="dev">'
             '<div class="side left"><div><b>instrument +</b><br>left 1</div><div>bank -<br>left 2</div>'
@@ -174,22 +193,30 @@ def main():
     src = read("fw/twister.c")
     sp, mt, rk = synth_params(), names("mm_target_names"), names("rk_names")
     lays, insts = layouts(src), instruments(src)
+    tys, ty_hues = types(src)
     pages = []
     for name, hue, voice, lay in insts:
         color = hue_rgb(hue)
         v = voice if lay == "L_VOICE" else name
         cells = [label(c, v, sp, mt, rk) for c in lays[lay]]
+        colors = []
+        for c, cell in zip(lays[lay], cells):
+            ty = tys.get(("V" if c[0] == "VS" else c[0], c[1])) if (c and cell) else None
+            colors.append(hue_rgb(type_hue(ty, hue, ty_hues)) if ty else None)
         figs = []
         for b in range(4):
             bank = cells[16 * b:16 * b + 16]
             if any(bank):
-                figs.append(figure(f"{name}, bank {b + 1}", bank, color))
+                figs.append(figure(f"{name}, bank {b + 1}", bank, color, colors[16 * b:16 * b + 16]))
         pages.append(f'<div class="page"><h1><span class="sw" style="background:{color}"></span>{html.escape(name)}'
                      f' <span style="font-size:10pt;color:#777;font-weight:normal">colour {hue}</span></h1>'
                      '<div class="legend">Encoders relative; turning = 1/512 of the range a tick, pressed and turned '
                      '= coarse (1/64). <span style="color:#b00;font-weight:bold">detent</span>: holds at the centre '
                      'for 4 ticks, lit brighter. steps: one value at a time. After a bank or instrument change the '
-                     'encoder with the bank\'s number blinks.</div>'
+                     'encoder with the bank\'s number blinks. Colours: the instrument\'s, but '
+                     + ", ".join(f'<span style="color:{hue_rgb(type_hue(t, hue, ty_hues))};font-weight:bold">'
+                                 f'{t.lower()}</span>' for t in ("VOLUME", "PITCH", "TIME"))
+                     + ' parameters have their own (a nearby variant when the instrument\'s colour is close).</div>'
                      f'<div class="banks">{"".join(figs)}</div></div>')
     page = f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body>{"".join(pages)}</body></html>'
     os.makedirs(os.path.dirname(out), exist_ok=True)
