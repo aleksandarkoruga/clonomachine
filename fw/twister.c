@@ -150,11 +150,12 @@ static uint8_t g_hue[NINST]; /* the colours in use: g_inst's, or set from the co
 static uint8_t hue_of(int i) { return g_hue[i] ? g_hue[i] : g_inst[i].hue; }
 
 /* Parameter types with a colour of their own, whatever the instrument: volume (levels, sends),
-   pitch (tuning), time (lengths, envelope times, rates, glides). On an instrument whose colour is
-   near the type's (12 steps of the wheel or less) the type takes its variant instead, so it stays
-   apart from the instrument (drums red: volume pink-magenta). host/twister_layout.py reads these. */
+   pitch (tuning), time (lengths, envelope times, rates, glides). They alternate with the
+   instrument's colour; on an instrument whose colour is near the type's (12 steps of the wheel or
+   less: volume on the red drums) they blink in the instrument's colour instead (off on the other
+   beat). host/twister_layout.py reads these. */
 enum { TY_NONE, TY_VOLUME, TY_PITCH, TY_TIME, TY_NUM };
-static uint8_t g_ty_hue[TY_NUM][2] = {{0, 0}, {85, 98}, {3, 120}, {45, 58}}; /* main, variant */
+static uint8_t g_ty_hue[TY_NUM] = {0, 85, 3, 45};
 static const uint8_t TYPE_VOLUME_SYN[] = {SP_VOLUME, SP_A_LEVEL, SP_B_LEVEL, SP_SUB_LEVEL, SP_NOISE_LEVEL, SP_FXSEND,
                                           SP_HARMVEL};
 static const uint8_t TYPE_VOLUME_VOICE[] = {MT_VOLUME, MT_AMP, MT_FXSEND};
@@ -248,14 +249,19 @@ static const struct ctl* ctl_of(int n, struct ctl* tmp) {
     return tmp;
 }
 
-/* encoder n's colour: its parameter type's, else the instrument's */
-static uint8_t enc_hue(int n) {
+/* encoder n's type: 0 none, 1 its colour alternates with the instrument's, 2 it blinks (too near) */
+static int enc_type(int n, int* hue) {
     struct ctl tmp;
     const struct ctl* c = ctl_of(n, &tmp);
     const int ih = hue_of(g_tw.inst), ty = c ? type_of(c->kind, c->id) : 0;
-    if (!ty)
-        return (uint8_t)ih;
-    return hue_dist(g_ty_hue[ty][0], ih) <= 12 ? g_ty_hue[ty][1] : g_ty_hue[ty][0];
+    *hue = ty ? g_ty_hue[ty] : ih;
+    return !ty ? 0 : hue_dist(g_ty_hue[ty], ih) <= 12 ? 2 : 1;
+}
+
+/* encoder n's colour: its parameter type's, else (and when too near) the instrument's */
+static uint8_t enc_hue(int n) {
+    int h;
+    return (uint8_t)(enc_type(n, &h) == 1 ? h : hue_of(g_tw.inst));
 }
 
 /* encoder n's colour now: a typed one alternates with the instrument's (phase 0) */
@@ -427,6 +433,9 @@ static void refresh(void) {
             rb = RING_ON;
             const int32_t cen = detent(c);
             br = cen >= 0 && at(get(c), cen) ? BR_DETENT : BR_ON;
+            int h;
+            if (g_tw.toggle_ms && g_tw.phase && enc_type(n, &h) == 2)
+                br = BR_OFF; /* a type too near the instrument's colour: blinks */
         }
         if (n == g_tw.blink)
             br = -2; /* blinking: left alone */
@@ -532,14 +541,11 @@ void twister_console(int argc, char** argv) {
         if (i >= 0 && i < NINST)
             g_hue[i] = (uint8_t)(atoi(argv[3]) & 127);
         g_tw.dirty = 1;
-    } else if (!strcmp(c, "tcolour") && argc > 3) { /* twister tcolour <volume|pitch|time> <hue> [variant] */
+    } else if (!strcmp(c, "tcolour") && argc > 3) { /* twister tcolour <volume|pitch|time> <hue> */
         const int ty = !strcmp(argv[2], "volume") ? TY_VOLUME : !strcmp(argv[2], "pitch") ? TY_PITCH
                        : !strcmp(argv[2], "time") ? TY_TIME : 0;
-        if (ty) {
-            g_ty_hue[ty][0] = (uint8_t)(atoi(argv[3]) & 127);
-            if (argc > 4)
-                g_ty_hue[ty][1] = (uint8_t)(atoi(argv[4]) & 127);
-        }
+        if (ty)
+            g_ty_hue[ty] = (uint8_t)(atoi(argv[3]) & 127);
         g_tw.dirty = 1;
     } else if (!strcmp(c, "toggle") && argc > 2) { /* twister toggle <ms>: typed colours alternate; 0 steady */
         g_tw.toggle_ms = atoi(argv[2]) < 0 ? 0 : atoi(argv[2]);
@@ -566,7 +572,7 @@ void twister_console(int argc, char** argv) {
         return;
     }
     else if (*c) {
-        printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | tcolour <volume|pitch|time> <hue> [variant] |"
+        printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | tcolour <volume|pitch|time> <hue> |"
                " toggle <ms> | palette <first hue> | fine <ticks a whole range> |"
                " coarse <ticks, pressed> |"
                " cc <channel 1..16> <cc> <value> | in <status> <d1> <d2> (hex, as from it)\n");
@@ -579,6 +585,6 @@ void twister_console(int argc, char** argv) {
            g_tw.coarse);
     for (int i = 0; i < NINST; ++i)
         printf("  %d %s colour %u%s\n", i, g_inst[i].name, hue_of(i), i == g_tw.inst ? "  <" : "");
-    printf("  types: volume %u (near it %u), pitch %u (%u), time %u (%u)\n", g_ty_hue[TY_VOLUME][0],
-           g_ty_hue[TY_VOLUME][1], g_ty_hue[TY_PITCH][0], g_ty_hue[TY_PITCH][1], g_ty_hue[TY_TIME][0], g_ty_hue[TY_TIME][1]);
+    printf("  types: volume %u, pitch %u, time %u (alternating every %d ms; near the instrument's colour: blinking)\n",
+           g_ty_hue[TY_VOLUME], g_ty_hue[TY_PITCH], g_ty_hue[TY_TIME], g_tw.toggle_ms);
 }

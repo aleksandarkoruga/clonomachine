@@ -84,16 +84,15 @@ def types(src):
         k = {"SYN": "S", "VOICE": "V", "REV": "R", "CUT": "C"}[kind]
         for item in re.findall(r"(?:SP_|MT_|RK_)?(\w+)", body):
             out[(k, int(item) if item.isdigit() else item)] = ty
-    m = re.search(r"g_ty_hue\[TY_NUM\]\[2\]\s*=\s*\{\{0, 0\}, \{(\d+), (\d+)\}, \{(\d+), (\d+)\}, \{(\d+), (\d+)\}\}", src)
+    m = re.search(r"g_ty_hue\[TY_NUM\]\s*=\s*\{0, (\d+), (\d+), (\d+)\}", src)
     h = [int(x) for x in m.groups()]
-    return out, {"VOLUME": (h[0], h[1]), "PITCH": (h[2], h[3]), "TIME": (h[4], h[5])}
+    return out, {"VOLUME": h[0], "PITCH": h[1], "TIME": h[2]}
 
 
-def type_hue(ty, inst_hue, hues):
-    """as fw/twister.c enc_hue: the type's colour, its variant near the instrument's"""
-    main, var = hues[ty]
-    d = abs(main - inst_hue)
-    return var if min(d, 126 - d) <= 12 else main
+def type_look(ty, inst_hue, hues):
+    """as fw/twister.c enc_type: ('alt', hue) alternating with the instrument's, ('blink', None) too near it"""
+    d = abs(hues[ty] - inst_hue)
+    return ("blink", None) if min(d, 126 - d) <= 12 else ("alt", hues[ty])
 
 
 def hue_rgb(v):
@@ -178,7 +177,17 @@ def figure(title, cells, color, colors):
             continue
         name, note = cell
         cls = "note det" if note.startswith("detent") else "note"
-        rows.append(f'<div class="enc"><div class="knob" style="--c:{colors[i] or color}">{i + 1}</div>'
+        look = colors[i]
+        if look and look[0] == "alt":  # half the instrument's colour, half the type's: they alternate
+            strip = f"linear-gradient(90deg, {color} 50%, {look[1]} 50%)"
+            note = (note + " · " if note else "") + "alternates"
+        elif look:                     # the instrument's colour, blinking
+            strip = f"repeating-linear-gradient(90deg, {color} 0 1.2mm, #e8e8e8 1.2mm 2.2mm)"
+            note = (note + " · " if note else "") + "blinks"
+        else:
+            strip = color
+        cls = "note det" if note.startswith("detent") else "note"
+        rows.append(f'<div class="enc"><div class="knob" style="--c:{strip}">{i + 1}</div>'
                     f'<div class="name">{html.escape(name)}</div><div class="{cls}">{html.escape(note)}</div></div>')
     return (f'<div class="fig"><h2>{html.escape(title)}</h2><div class="dev">'
             '<div class="side left"><div><b>instrument +</b><br>left 1</div><div>bank -<br>left 2</div>'
@@ -202,7 +211,11 @@ def main():
         colors = []
         for c, cell in zip(lays[lay], cells):
             ty = tys.get(("V" if c[0] == "VS" else c[0], c[1])) if (c and cell) else None
-            colors.append(hue_rgb(type_hue(ty, hue, ty_hues)) if ty else None)
+            if ty:
+                kind, h = type_look(ty, hue, ty_hues)
+                colors.append((kind, hue_rgb(h) if h else None))
+            else:
+                colors.append(None)
         figs = []
         for b in range(4):
             bank = cells[16 * b:16 * b + 16]
@@ -214,9 +227,10 @@ def main():
                      '= coarse (1/64). <span style="color:#b00;font-weight:bold">detent</span>: holds at the centre '
                      'for 4 ticks, lit brighter. steps: one value at a time. After a bank or instrument change the '
                      'encoder with the bank\'s number blinks. Colours: the instrument\'s, but '
-                     + ", ".join(f'<span style="color:{hue_rgb(type_hue(t, hue, ty_hues))};font-weight:bold">'
+                     + ", ".join(f'<span style="color:{hue_rgb(ty_hues[t])};font-weight:bold">'
                                  f'{t.lower()}</span>' for t in ("VOLUME", "PITCH", "TIME"))
-                     + ' parameters have their own (a nearby variant when the instrument\'s colour is close).</div>'
+                     + ' parameters alternate between the instrument\'s colour and their own (0.7 s each); where'
+                     ' theirs is too near the instrument\'s they blink instead.</div>'
                      f'<div class="banks">{"".join(figs)}</div></div>')
     page = f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body>{"".join(pages)}</body></html>'
     os.makedirs(os.path.dirname(out), exist_ok=True)
