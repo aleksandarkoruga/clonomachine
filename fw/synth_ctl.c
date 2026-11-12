@@ -633,7 +633,7 @@ static struct warp warp_regs(int w, int32_t a, int sub_oct) {
     return r;
 }
 #ifndef SY_BFIRST
-#define SY_BFIRST 0
+#define SY_BFIRST 1
 #endif
 static int is_xmod(int w) { return w == 14 || w == 17 || w == 18 || w == 19; }
 
@@ -713,10 +713,10 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
     int xm[2];
     for (int o = 0; o < 2; ++o)
         xm[o] = is_xmod(ival(s, SP_A_WARP + o * OSTRIDE)) || is_xmod(ival(s, SP_A_WARP2 + o * OSTRIDE));
-    /* "B first" (when A is modulated by B) stays off: the oscillator unit reads that flag twice per
-       voice and a change between the reads (a preset, a warp knob) hung it, frozen (silence) until a
-       reset. A then takes B's value from the sub-sample before. SY_BFIRST 1 needs the RTL that
-       reads the flag once (rtl/synth_osc.v sc_bf). */
+    /* "B first" when A is modulated by B: A then takes B's value from the same sub-sample, not
+       the one before. It needs the RTL that reads the flag once per voice (rtl/synth_osc.v sc_bf):
+       the unit before read it twice and a change between the reads (a preset, a warp knob) hung it,
+       frozen (silence) until a reset. SY_BFIRST 0 keeps it off for such a gateware. */
     const int bfirst = SY_BFIRST && xm[0] && !xm[1];
     const int sub_oct = ival(s, SP_SUB_OCT);
 
