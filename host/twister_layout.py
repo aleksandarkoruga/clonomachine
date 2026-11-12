@@ -176,9 +176,9 @@ def figure(title, cells, color, colors):
         elif ty == "TIME":   # breathes
             strip = f"linear-gradient(90deg, #f2f2f2, {color}, #f2f2f2)"
             note = (note + " · " if note else "") + "breathes"
-        elif ty == "PITCH":  # half bright
-            strip = f"color-mix(in srgb, {color} 50%, white)"
-            note = (note + " · " if note else "") + "half bright"
+        elif ty == "PITCH":  # dim
+            strip = f"color-mix(in srgb, {color} 25%, white)"
+            note = (note + " · " if note else "") + "dim"
         else:
             strip = color
         cls = "note det" if note.startswith("detent") else "note"
@@ -220,7 +220,7 @@ def main():
                      'for 12 ticks (3 pressed) before moving on, catches it from 6 ticks away. steps: one value at a time. After a bank or instrument change the '
                      'encoder with the bank\'s number blinks. Every encoder in the instrument\'s colour; '
                      '<b>volume</b> blinks (250 ms half bright, 125 ms at the least), <b>time</b> breathes slowly, '
-                     '<b>pitch</b> is half bright.</div>'
+                     '<b>pitch</b> is dim. A selector\'s ring shows its steps (two: half or full).</div>'
                      f'<div class="banks">{"".join(figs)}</div></div>')
     page = f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body>{"".join(pages)}</body></html>'
     os.makedirs(os.path.dirname(out), exist_ok=True)

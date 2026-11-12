@@ -16,7 +16,9 @@
  * A centred parameter (rate / pitch / amp / volume at 1, the synth's bipolar ones at 0) stops at
  * its centre (a detent): caught from 6 ticks away, held for 12 (pressed: 3). Controls without a parameter are dark. Every encoder has the instrument's colour; its brightness tells the parameter's type
  * (TYPE_* below): volume blinks (250 ms half, 125 ms at the least), time breathes (the Twister's
- * own slow pulse), pitch is half bright, the others nearly full. The rings follow the parameters
+ * own slow pulse), pitch is dim, the others nearly full. A stepped control's ring shows its
+ * steps: with n of them (up to 16) state i fills (i + 1) / n of it (two: half or full). The rings
+ * follow the parameters
  * whatever moves them (Machinedrum, presets, OSC).
  *
  * Side buttons (CC Hold, system channel 4): left top CC 8 the next instrument, left bottom CC 10
@@ -153,8 +155,8 @@ static uint8_t g_hue[NINST]; /* the colours in use: g_inst's, or set from the co
 static uint8_t hue_of(int i) { return g_hue[i] ? g_hue[i] : g_inst[i].hue; }
 
 /* Parameter types, shown by the encoder's brightness whatever the instrument: volume (levels,
-   sends) blinks, time (lengths, envelope times, rates, glides) breathes, pitch (tuning) is half
-   bright. host/twister_layout.py reads these. */
+   sends) blinks, time (lengths, envelope times, rates, glides) breathes, pitch (tuning) is
+   dim (twister pitch <17..47>). host/twister_layout.py reads these. */
 enum { TY_NONE, TY_VOLUME, TY_PITCH, TY_TIME, TY_NUM };
 static const uint8_t TYPE_VOLUME_SYN[] = {SP_VOLUME, SP_A_LEVEL, SP_B_LEVEL, SP_SUB_LEVEL, SP_NOISE_LEVEL, SP_FXSEND,
                                           SP_HARMVEL};
@@ -200,6 +202,7 @@ static int type_of(int kind, int id) {
 /* ch 3 values: 17..47 the colour's brightness, 1..8 strobe, 10..16 pulse; ch 6: the ring's 65..95 */
 enum { BR_OFF = 17, BR_MIN = 18, BR_HALF = 32, BR_ON = 42, BREATHE = 11 /* pulse every 4 beats */,
        RING_OFF = 65, RING_ON = 95, BLINK = 6 /* strobe 1/4 beat */ };
+#define PITCH_BR 23    /* pitch: dim (17 off .. 47 full; 32 was too bright) */
 #define VOL_ON_MS 250  /* volume: half bright this long, */
 #define VOL_OFF_MS 125 /* then at the least this long */
 
@@ -209,9 +212,10 @@ static struct {
     int fine, coarse;        /* ticks for the whole range: turning, turning pressed */
     int hold, snap;          /* detent: ticks it holds a centre, ticks away it catches one */
     int blink;               /* the encoder blinking, -1 none */
+    int pitchbr;             /* pitch's brightness */
     uint32_t blink_until, poll_at;
     uint32_t msgs, sent;
-} g_tw = {.fine = 512, .coarse = 64, .hold = 12, .snap = 6, .blink = -1};
+} g_tw = {.fine = 512, .coarse = 64, .hold = 12, .snap = 6, .blink = -1, .pitchbr = PITCH_BR};
 
 static struct {
     int8_t pressed, have;    /* have: pos / rd hold */
@@ -319,16 +323,33 @@ static int32_t detent(const struct ctl* c) {
     return lo < 0 && hi > 0 ? sy_knob_of(c->id, 0.0) : -1;
 }
 
+/* the ring: a selector's state i of n (up to 16) fills (i + 1) / n of it, so its sections show;
+   longer stepped ranges and continuous controls run from empty to full */
 static int ring_of(const struct ctl* c) {
     const int n = states(c);
     const int32_t x = get(c);
+    if (n > 1 && n <= 16)
+        return (int)(((x + 1) * 254 + n) / (2 * n));
     if (n > 1)
         return (int)(x * 127 / (n - 1));
     return x >= 65536 ? 127 : (int)(x >> 9);
 }
 
 /* ---- turning ------------------------------------------------------------------------------- */
+static void turn_ctl(int n, int d);
+/* a turn, then its ring at once: the Twister moves its own ring on every tick, also when the
+   value doesn't change (a step takes 2 or 4 ticks, a detent holds) */
 static void turn(int n, int d) {
+    turn_ctl(n, d);
+    struct ctl tmp;
+    const struct ctl* c = ctl_of(n, &tmp);
+    if (!c)
+        return;
+    const int r = ring_of(c);
+    cc_out(1, n, r);
+    g_e[n].ring = (int16_t)r;
+}
+static void turn_ctl(int n, int d) {
     struct ctl tmp;
     const struct ctl* c = ctl_of(n, &tmp);
     if (!c || !d)
@@ -423,7 +444,7 @@ static void refresh(void) {
             else if (ty == TY_TIME)
                 br = BREATHE;
             else
-                br = ty == TY_PITCH ? BR_HALF : BR_ON;
+                br = ty == TY_PITCH ? g_tw.pitchbr : BR_ON;
         }
         if (n == g_tw.blink)
             br = -2; /* blinking: left alone */
@@ -539,6 +560,9 @@ void twister_console(int argc, char** argv) {
         g_tw.hold = atoi(argv[2]) > 0 ? atoi(argv[2]) : 1;
         if (argc > 3)
             g_tw.snap = atoi(argv[3]) < 0 ? 0 : atoi(argv[3]);
+    } else if (!strcmp(c, "pitch") && argc > 2) { /* twister pitch <17..47>: pitch's brightness */
+        const int b = atoi(argv[2]);
+        g_tw.pitchbr = b < BR_OFF ? BR_OFF : b > 47 ? 47 : b;
     } else if (!strcmp(c, "coarse") && argc > 2 && atoi(argv[2]) > 0)
         g_tw.coarse = atoi(argv[2]);
     else if (!strcmp(c, "cc") && argc > 4) /* raw: twister cc <ch 1..16> <cc> <value> */
@@ -549,7 +573,7 @@ void twister_console(int argc, char** argv) {
     }
     else if (*c) {
         printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | palette <first hue> | fine <ticks a whole range> |"
-               " detent <hold ticks> [catch ticks] |"
+               " detent <hold ticks> [catch ticks] | pitch <brightness 17..47> |"
                " coarse <ticks, pressed> |"
                " cc <channel 1..16> <cc> <value> | in <status> <d1> <d2> (hex, as from it)\n");
         return;
@@ -561,7 +585,7 @@ void twister_console(int argc, char** argv) {
            g_tw.coarse);
     for (int i = 0; i < NINST; ++i)
         printf("  %d %s colour %u%s\n", i, g_inst[i].name, hue_of(i), i == g_tw.inst ? "  <" : "");
-    printf("  types: volume blinks (%d ms half, %d ms least), time breathes, pitch half bright\n",
-           VOL_ON_MS, VOL_OFF_MS);
+    printf("  types: volume blinks (%d ms half, %d ms least), time breathes, pitch at brightness %d (17 off, 47 full)\n",
+           VOL_ON_MS, VOL_OFF_MS, g_tw.pitchbr);
     printf("  detents hold %d ticks (%d pressed), catch from %d ticks away\n", g_tw.hold, (g_tw.hold + 3) / 4, g_tw.snap);
 }

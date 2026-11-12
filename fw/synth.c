@@ -489,8 +489,8 @@ static int preset_save_now(int n, const char* name) {
         return 0;
     }
     char nm[33];
-    spr_clean_name(nm, sizeof(nm), (name && *name) ? name : "preset");
-    const int len = spr_write(g_pbuf, sizeof(g_pbuf), g_sy.knob, n, nm, table_now(0), table_now(1));
+    spr_clean_name(nm, sizeof(nm), (name && *name) ? name : "preset"); /* the file's; the name as given inside */
+    const int len = spr_write(g_pbuf, sizeof(g_pbuf), g_sy.knob, n, (name && *name) ? name : nm, table_now(0), table_now(1));
     if (!len) {
         puts("PRESET ERROR too long");
         return 0;
@@ -582,7 +582,10 @@ static int keep(void) {
             printf("KEEP ERROR reading %s: no undo, so not saved\n", path);
             return -1;
         }
-        preset_file_name(n, nm, sizeof(nm));
+        if (g_pr_num[o] == n && g_pr[o].valid && g_pr[o].name[0]) /* its name as written ("bass big reese") */
+            snprintf(nm, sizeof(nm), "%s", g_pr[o].name);
+        else
+            preset_file_name(n, nm, sizeof(nm));
     } else
         strcpy(nm, "preset");
     const int32_t before = g_sy.knob[SP_PRESETMORPH];
