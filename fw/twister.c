@@ -21,7 +21,9 @@
  *
  * Side buttons (CC Hold, system channel 4): left top CC 8 the next instrument, left bottom CC 10
  * the one before; the middle ones change its bank (it reports CC 0..3). After a bank or instrument
- * change the encoder with the bank's number (1..4 in the top row) blinks for two seconds. */
+ * change the encoder with the bank's number (1..4 in the top row) blinks for two seconds. Right
+ * top CC 11 keeps the synth's patch over preset A or B (the morph's side, synth_keep), right
+ * bottom CC 13 undoes that (synth_undo), whatever instrument is showing. */
 #include "twister.h"
 
 #include <stdio.h>
@@ -474,6 +476,10 @@ void twister_midi(uint8_t st, uint8_t d1, uint8_t d2) {
             set_inst(g_tw.inst + 1);  /* left top: the next instrument */
         else if (d1 == 10 && on)
             set_inst(g_tw.inst - 1);  /* left bottom: the one before */
+        else if (d1 == 11 && on)
+            synth_keep();             /* right top: the synth's patch over its preset A or B */
+        else if (d1 == 13 && on)
+            synth_undo();             /* right bottom: that undone */
         return;
     }
     if (d1 >= NENC)

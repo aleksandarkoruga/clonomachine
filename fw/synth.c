@@ -301,6 +301,7 @@ static char g_pfile[PR_MAX][48];   /* file names by number, "" none */
 static struct sy_preset g_pr[2];   /* A, B */
 static int g_pr_num[2] = {-1, -1}; /* the numbers g_pr was read for (also when there was no file) */
 static int g_pr_dirty;             /* the morph needs applying */
+static int g_saving;               /* a preset being written (pr_write below) */
 static char g_pbuf[8192];
 
 static void scan_presets(void) {
@@ -385,7 +386,7 @@ static void presets_apply(void) {
 static void presets_service(void) {
     for (int o = 0; o < 2; ++o) {
         const int n = iparam(o ? SP_PRESETB : SP_PRESETA);
-        if (n != g_pr_num[o]) {
+        if (n != g_pr_num[o] && !g_saving) { /* g_pbuf holds a save meanwhile */
             preset_load(o, n);
             g_pr_dirty = 1;
         }
@@ -405,46 +406,106 @@ static const char* table_now(int o) {
     return g_want[o] >= 0 ? g_cat[g_want[o]].name : "";
 }
 
-static void preset_save(int n, const char* name) {
+/* a preset file written safely: to a temporary file, read back and compared, then renamed over
+   the number's old file (old: its name, "" none), so a failed write leaves the old one in place.
+   A failed write initialises the card again (a transfer left open would block every read). */
+#define PR_TMP PR_DIR "/_saving.tmp" /* not NNN_*.json: never a preset */
+/* A save takes ~0.4 s of card work (each step searches /presets); between its steps the
+   loader's idle hook keeps MIDI, OSC events and the synth going, as during a bank load (shell
+   text waits). Meanwhile another save is refused and presets aren't read (g_pbuf is busy). */
+static void save_break(void) {
+    if (samples_idle_hook)
+        samples_idle_hook();
+}
+static int pr_write(const char* old, const char* file, const char* buf, int len) {
+    static char chk[512];
+    char path[64];
+    f_unlink(PR_TMP); /* one left from before */
+    save_break();
+    FIL f;
+    UINT w = 0;
+    FRESULT r = f_open(&f, PR_TMP, FA_CREATE_ALWAYS | FA_WRITE);
+    if (r == FR_OK) {
+        r = f_write(&f, buf, (UINT)len, &w);
+        const FRESULT rc = f_close(&f);
+        if (r == FR_OK)
+            r = rc;
+    }
+    if (r != FR_OK || w != (UINT)len) {
+        printf("PRESET ERROR writing %s (%d)\n", file, (int)r);
+        samples_sd_recover();
+        f_unlink(PR_TMP);
+        return 0;
+    }
+    save_break();
+    int same = f_open(&f, PR_TMP, FA_READ) == FR_OK;
+    if (same) {
+        for (int off = 0; same && off < len;) {
+            const int n = len - off > (int)sizeof(chk) ? (int)sizeof(chk) : len - off;
+            UINT got = 0;
+            same = f_read(&f, chk, (UINT)n, &got) == FR_OK && got == (UINT)n && !memcmp(chk, buf + off, (size_t)n);
+            off += n;
+        }
+        f_close(&f);
+    }
+    if (!same) {
+        printf("PRESET ERROR %s read back different: not saved\n", file);
+        f_unlink(PR_TMP);
+        return 0;
+    }
+    save_break();
+    if (old[0]) {
+        snprintf(path, sizeof(path), PR_DIR "/%s", old);
+        r = f_unlink(path);
+        if (r != FR_OK && r != FR_NO_FILE) {
+            printf("PRESET ERROR replacing %s (%d): the new one stays in " PR_TMP "\n", old, (int)r);
+            return 0;
+        }
+        save_break();
+    }
+    snprintf(path, sizeof(path), PR_DIR "/%s", file);
+    r = f_rename(PR_TMP, path);
+    if (r != FR_OK) {
+        printf("PRESET ERROR renaming to %s (%d): the new one stays in " PR_TMP "\n", file, (int)r);
+        return 0;
+    }
+    return 1;
+}
+
+static int preset_save_now(int n, const char* name);
+static int preset_save(int n, const char* name) {
+    if (g_saving) {
+        puts("PRESET ERROR busy saving");
+        return 0;
+    }
+    g_saving = 1;
+    const int ok = preset_save_now(n, name);
+    g_saving = 0;
+    return ok;
+}
+static int preset_save_now(int n, const char* name) {
     if (n < 0 || n >= PR_MAX || !samples_card_ok()) {
         puts("PRESET ERROR no card or number out of 0..127");
-        return;
+        return 0;
     }
     char nm[33];
     spr_clean_name(nm, sizeof(nm), (name && *name) ? name : "preset");
     const int len = spr_write(g_pbuf, sizeof(g_pbuf), g_sy.knob, n, nm, table_now(0), table_now(1));
     if (!len) {
         puts("PRESET ERROR too long");
-        return;
+        return 0;
     }
     f_mkdir(PR_DIR); /* fails harmlessly when it exists */
-    char path[64];
-    if (g_pfile[n][0]) { /* the number's old file (maybe another name) */
-        snprintf(path, sizeof(path), PR_DIR "/%s", g_pfile[n]);
-        f_unlink(path);
-        g_pfile[n][0] = 0;
-    }
     char file[48];
     snprintf(file, sizeof(file), "%03d_%s.json", n, nm);
-    snprintf(path, sizeof(path), PR_DIR "/%s", file);
-    FIL f;
-    UINT w = 0;
-    FRESULT r = f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE);
-    if (r == FR_OK) {
-        r = f_write(&f, g_pbuf, (UINT)len, &w);
-        const FRESULT rc = f_close(&f);
-        if (r == FR_OK)
-            r = rc;
-    }
-    if (r != FR_OK || w != (UINT)len) {
-        printf("PRESET ERROR writing %s (%d)\n", path, (int)r);
-        return;
-    }
+    if (!pr_write(g_pfile[n], file, g_pbuf, len)) /* the number's old file (maybe another name) goes */
+        return 0;
     strcpy(g_pfile[n], file);
     for (int o = 0; o < 2; ++o) /* a slot holding this number takes the saved patch (no re-apply) */
         if (g_pr_num[o] == n)
             spr_parse(&g_pr[o], g_pbuf, len, 0, 0);
     printf("SAVED %d %s\n", n, nm);
+    return 1;
 }
 
 static void preset_delete(int n) {
@@ -466,6 +527,130 @@ static void preset_delete(int n) {
             g_pr[o].valid = 0;
     printf("DELETED %d\n", n);
 }
+
+/* ---- keep and undo (the Twister's right side buttons, console "synth keep" / "undo") ----------
+ * keep: the patch as it sounds now over preset A when the morph is below the middle (0..62 of
+ * 127), over B above it (64..127), nothing at 63; the morph then goes to that end (0 or 1: the
+ * same sound, A or B is now this patch) and the Machinedrum's morph knob picks it up (below).
+ * undo: the last keep's preset back as it was (its file, the slot) and the morph back where it
+ * was; the sound stays until the morph moves. One step. */
+static struct {
+    int have, num;
+    int32_t morph;          /* the morph before the keep */
+    char file[48];          /* the number's file before ("" there was none) */
+    int len;
+} g_undo;
+static char g_ubuf[8192];   /* its contents */
+static int g_pick = 0;      /* the morph waits for the Machinedrum's knob to reach it */
+static int g_morph_in = -1; /* the last morph value (0..127) from MIDI, -1 none yet */
+
+static int morph7(void) { return (int)(((int64_t)g_sy.knob[SP_PRESETMORPH] * 127 + 32768) >> 16); }
+
+static int read_file(const char* path, char* buf, int n) {
+    FIL f;
+    UINT got = 0;
+    if (f_open(&f, path, FA_READ) != FR_OK)
+        return -1;
+    const FRESULT r = f_read(&f, buf, (UINT)n, &got);
+    f_close(&f);
+    return r == FR_OK && got < (UINT)n ? (int)got : -1;
+}
+
+/* 1 A, 2 B, 0 nothing (the middle), -1 failed */
+static int keep(void) {
+    if (g_saving) {
+        puts("KEEP busy saving");
+        return -1;
+    }
+    const int v = morph7();
+    if (v == 63) {
+        puts("KEEP nothing: the morph is in the middle (63)");
+        return 0;
+    }
+    const int o = v > 63, n = iparam(o ? SP_PRESETB : SP_PRESETA);
+    if (n < 0 || n >= PR_MAX || !samples_card_ok()) {
+        puts("KEEP ERROR no card or preset number");
+        return -1;
+    }
+    const uint32_t t0 = eng_status(SMP_SG_SAMPLES);
+    char path[64], nm[SPR_NAME];
+    int len = 0;
+    if (g_pfile[n][0]) { /* what it overwrites, for undo */
+        snprintf(path, sizeof(path), PR_DIR "/%s", g_pfile[n]);
+        len = read_file(path, g_ubuf, sizeof(g_ubuf));
+        if (len < 0) {
+            printf("KEEP ERROR reading %s: no undo, so not saved\n", path);
+            return -1;
+        }
+        preset_file_name(n, nm, sizeof(nm));
+    } else
+        strcpy(nm, "preset");
+    const int32_t before = g_sy.knob[SP_PRESETMORPH];
+    char old[48];
+    strcpy(old, g_pfile[n]);
+    if (!preset_save(n, nm))
+        return -1;
+    g_undo.have = 1;
+    g_undo.num = n;
+    g_undo.morph = before;
+    strcpy(g_undo.file, old);
+    g_undo.len = len;
+    sy_set_knob(&g_sy, SP_PRESETMORPH, o ? 65536 : 0); /* no re-apply: the patch is already this */
+    g_pick = 1;
+    printf("KEPT %c %d %s (%lu ms)\n", o ? 'B' : 'A', n, nm, (unsigned long)((eng_status(SMP_SG_SAMPLES) - t0) / 48));
+    return o + 1;
+}
+
+/* 1 done, 0 nothing to undo, -1 failed */
+static int undo_now(void);
+static int undo(void) {
+    if (g_saving) {
+        puts("UNDO busy saving");
+        return -1;
+    }
+    g_saving = 1;
+    const int r = undo_now();
+    g_saving = 0;
+    return r;
+}
+static int undo_now(void) {
+    if (!g_undo.have) {
+        puts("UNDO nothing");
+        return 0;
+    }
+    const int n = g_undo.num;
+    const uint32_t t0 = eng_status(SMP_SG_SAMPLES);
+    if (g_undo.file[0]) { /* the old file back over the kept one */
+        if (!pr_write(g_pfile[n], g_undo.file, g_ubuf, g_undo.len)) {
+            puts("UNDO ERROR: the kept preset stays");
+            return -1;
+        }
+        strcpy(g_pfile[n], g_undo.file);
+    } else if (g_pfile[n][0]) { /* it had no file: the kept one goes */
+        char path[64];
+        snprintf(path, sizeof(path), PR_DIR "/%s", g_pfile[n]);
+        const FRESULT r = f_unlink(path);
+        if (r != FR_OK && r != FR_NO_FILE) {
+            printf("UNDO ERROR removing %s (%d)\n", path, (int)r);
+            return -1;
+        }
+        g_pfile[n][0] = 0;
+    }
+    for (int o = 0; o < 2; ++o) /* a slot holding it: the old preset again (no re-apply) */
+        if (g_pr_num[o] == n) {
+            g_pr[o].valid = 0;
+            if (g_undo.file[0])
+                spr_parse(&g_pr[o], g_ubuf, g_undo.len, 0, 0);
+        }
+    sy_set_knob(&g_sy, SP_PRESETMORPH, g_undo.morph);
+    g_pick = 1;
+    g_undo.have = 0;
+    printf("UNDONE %d %s (%lu ms)\n", n, g_undo.file[0] ? g_undo.file : "(it had no file: removed)",
+           (unsigned long)((eng_status(SMP_SG_SAMPLES) - t0) / 48));
+    return 1;
+}
+int synth_keep(void) { return g_on ? keep() : -1; }
+int synth_undo(void) { return g_on ? undo() : -1; }
 
 /* ---- control ------------------------------------------------------------------------------ */
 static void apply_send(void) {
@@ -659,6 +844,22 @@ void synth_bpm(uint32_t bpm_milli) {
 
 static void harm_note_trig(void);
 
+/* a parameter from MIDI (0..127). The morph after a keep or undo: only once the knob reaches the
+   board's value, or passes it (the Machinedrum can't be told the new value) */
+static void midi_knob(int p, int v) {
+    if (p == SP_PRESETMORPH) {
+        const int last = g_morph_in;
+        g_morph_in = v;
+        if (g_pick) {
+            const int t = morph7();
+            if (v != t && (last < 0 || (last < t) == (v < t)))
+                return;
+            g_pick = 0;
+        }
+    }
+    set_knob(p, v * 65536 / 127);
+}
+
 void synth_midi(const struct mm_synth* pg, uint8_t st, uint8_t d1, uint8_t d2) {
     if (!g_on)
         return;
@@ -683,11 +884,11 @@ void synth_midi(const struct mm_synth* pg, uint8_t st, uint8_t d1, uint8_t d2) {
             break;
         }
         if (d1 == 1 && pg->mw < SP_NUM) {
-            set_knob(pg->mw, (d2 & 127) * 65536 / 127);
+            midi_knob(pg->mw, d2 & 127);
             break;
         }
         if (d1 >= pg->cc && d1 - pg->cc < pg->nknobs && pg->knobs[d1 - pg->cc] < SP_NUM)
-            set_knob(pg->knobs[d1 - pg->cc], (d2 & 127) * 65536 / 127);
+            midi_knob(pg->knobs[d1 - pg->cc], d2 & 127);
         break;
     case 0xC0: /* a program change: that preset as A, the morph back to A */
         set_knob(SP_PRESETA, sy_knob_of(SP_PRESETA, d1 & 127));
@@ -696,13 +897,13 @@ void synth_midi(const struct mm_synth* pg, uint8_t st, uint8_t d1, uint8_t d2) {
         break;
     case 0xD0:
         if (pg->at < SP_NUM)
-            set_knob(pg->at, (d1 & 127) * 65536 / 127);
+            midi_knob(pg->at, d1 & 127);
         break;
     case 0xE0:
         if (pg->pb == MM_SYN_BEND)
             sy_bend(&g_sy, d1 | d2 << 7);
         else if (pg->pb < SP_NUM)
-            set_knob(pg->pb, (d2 & 127) * 65536 / 127);
+            midi_knob(pg->pb, d2 & 127);
         break;
     default: break;
     }
@@ -788,8 +989,9 @@ static void status(void) {
     {
         char m[16];
         spr_fmt_num(m, sizeof(m), g_sy.knob[SP_PRESETMORPH] / 65536.0);
-        printf("  presets: A %d %s, B %d %s, morph %s\n", iparam(SP_PRESETA), g_pr[0].valid ? g_pr[0].name : "(none)",
-               iparam(SP_PRESETB), g_pr[1].valid ? g_pr[1].name : "(none)", m);
+        printf("  presets: A %d %s, B %d %s, morph %s%s%s\n", iparam(SP_PRESETA), g_pr[0].valid ? g_pr[0].name : "(none)",
+               iparam(SP_PRESETB), g_pr[1].valid ? g_pr[1].name : "(none)", m,
+               g_pick ? " (waiting for the MIDI knob)" : "", g_undo.have ? ", undo ready" : "");
     }
     static const char* const modes[] = {"off", "play", "offset"};
     const int m = harmony_mode();
@@ -807,6 +1009,7 @@ void synth_console(int argc, char** argv) {
         puts("synth tables | params | scales | note <n> [vel] | deg <d> [vel] | off | reese (the power-up patch) | "
              "<param> <value> | reg <hex> <hex>\n"
              "      presets | save <n> [name] | load <n> | delete <n> | dump (every parameter, full precision) | table <a|b> <name>\n"
+             "      keep (the patch over A or B by the morph) | undo (the last keep)\n"
              "      watch <1|0> (the parameters that change, as W name value)");
         return;
     }
@@ -868,6 +1071,10 @@ void synth_console(int argc, char** argv) {
         }
         nm[k] = 0;
         preset_save(atoi(argv[2]), nm);
+    } else if (!strcmp(c, "keep")) {
+        keep();
+    } else if (!strcmp(c, "undo")) {
+        undo();
     } else if (!strcmp(c, "watch") && argc > 2) { /* 1: every parameter once, then the changes */
         g_watch = atoi(argv[2]) != 0;
         memset(g_wknown, 0, sizeof(g_wknown));
@@ -934,5 +1141,7 @@ void synth_harm_tick(uint32_t step) { (void)step; }
 void synth_harm_transport(void) {}
 void synth_console(int argc, char** argv) { (void)argc, (void)argv; puts("synth: not in this gateware"); }
 void synth_esp_state(void) {}
+int synth_keep(void) { return -1; }
+int synth_undo(void) { return -1; }
 
 #endif

@@ -188,7 +188,8 @@ def figure(title, cells, color, colors):
             '<div class="side left"><div><b>instrument +</b><br>left 1</div><div>bank -<br>left 2</div>'
             '<div><b>instrument -</b><br>left 3</div></div>'
             f'<div class="box">{"".join(rows)}</div>'
-            '<div class="side right"><div>-<br>right 1</div><div>bank +<br>right 2</div><div>-<br>right 3</div></div>'
+            '<div class="side right"><div><b>keep synth</b><br>right 1</div><div>bank +<br>right 2</div>'
+            '<div><b>undo keep</b><br>right 3</div></div>'
             '</div></div>')
 
 

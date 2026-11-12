@@ -204,8 +204,9 @@ rings follow the parameters whatever moves them, controls without one are dark. 
 the parameter itself, finer than 128 steps (the synth's knobs, the voices' curves interpolated;
 the reverb's knobs and the cutter's CCs keep 128); turning a pressed encoder takes coarse steps;
 centred parameters (a voice's rate, pitch, amp and volume at 1, the synth's bipolar ones at 0)
-hold at the centre for a few steps and light brighter there. After a bank or instrument change
-the encoder with the bank's number blinks. Console `twister` (status, `fine` / `coarse` ticks
+hold at the centre for a few steps. After a bank or instrument change the encoder with the
+bank's number blinks. The right top button keeps the synth's patch (`synth keep`, below), the
+right bottom one undoes it. Console `twister` (status, `fine` / `coarse` ticks
 for a whole range, `in` to feed it a message). MIDI pages from **`/midimap.json`** on the card (written with the
 defaults when missing; edit on a PC, `midimap reload` on the console) map channels to voices:
 default Machinedrum MIDI machines on channel 5 (drums, voice 0), 3 (melody, voice 1), 6
@@ -317,6 +318,17 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
   and tables change at the middle); a program change on channel 9 picks A. Preset 0 is the
   power-up sound when the card has it. Console `synth save <n> [name]` (the board writes the
   current patch: only on request), `synth load <n>`, `synth delete <n>`, `synth presets`, `synth dump`.
+  `synth keep` (the Twister's right top button) writes the patch as it sounds over preset A when
+  the morph is below the middle (0..62 of 127), over B above it (64..127), nothing at 63; the morph
+  then goes to that end, so the sound stays, and a MIDI knob on the morph takes it again only once
+  it reaches that value (pickup: the Machinedrum can't be told). `synth undo` (right bottom) puts
+  the last keep's preset and the morph back (one step; the sound stays until the morph moves).
+  A save goes to a temporary file, is read back and compared, then replaces the old file, so a
+  failed write leaves the old preset; after a failed write the card is initialised again (a
+  transfer left open would block every read). It takes ~0.4 s of card work, with MIDI and the
+  synth served between its steps as during a bank load. Console `sdwt <KB> [1]` writes, reads
+  back and compares a scratch file `/sdwt.bin` (1: block by block), `sdwt stress <n>` n of them
+  at random sizes, `sdwt rm` removes it.
 - **Live controls** for a drum machine's few knobs, offsets on whatever the preset set (not
   saved in presets): `liveAttack` (every attack), `liveLength` (every decay and release: short
   to long notes in one knob), `liveTune` (semitones), `liveCutoff` (+-5 octaves), `liveMod`
