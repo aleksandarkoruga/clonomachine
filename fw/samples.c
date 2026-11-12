@@ -11,6 +11,7 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <generated/csr.h>
@@ -371,17 +372,31 @@ static DRESULT sd_read(BYTE d, BYTE* b, LBA_t sec, UINT n) {
     g_in_sd_read = 0;
     return res;
 }
+/* writes: the console's sdwt counts them; g_sdw_single 1 writes every block on its own (CMD24) */
+static int g_sdw_single, g_sdw_status;
+static uint32_t g_sdw_calls, g_sdw_blocks, g_sdw_fail;
 static DRESULT sd_write(BYTE d, const BYTE* b, LBA_t sec, UINT n) {
     (void)d;
     drain_hook();
-    if (((uintptr_t)b & 3) == 0)
-        return sdcard_write((uint32_t)sec, n, (uint8_t*)b) == SD_OK ? RES_OK : RES_ERROR;
-    for (UINT i = 0; i < n; ++i, b += 512) {
-        memcpy(g_bounce, b, 512);
-        if (sdcard_write((uint32_t)sec + i, 1, (uint8_t*)g_bounce) != SD_OK)
-            return RES_ERROR;
+    ++g_sdw_calls;
+    g_sdw_blocks += n;
+    int st = SD_OK;
+    if (((uintptr_t)b & 3) == 0 && !g_sdw_single)
+        st = sdcard_write((uint32_t)sec, n, (uint8_t*)b);
+    else
+        for (UINT i = 0; i < n && st == SD_OK; ++i, b += 512) {
+            const BYTE* p = b;
+            if ((uintptr_t)b & 3) {
+                memcpy(g_bounce, b, 512);
+                p = (const BYTE*)g_bounce;
+            }
+            st = sdcard_write((uint32_t)sec + i, 1, (uint8_t*)p);
+        }
+    if (st != SD_OK) {
+        ++g_sdw_fail;
+        g_sdw_status = st;
     }
-    return RES_OK;
+    return st == SD_OK ? RES_OK : RES_ERROR;
 }
 static DRESULT sd_ioctl(BYTE d, BYTE cmd, void* buf) {
     (void)d;
@@ -1200,6 +1215,116 @@ void samples_sdbench(void) {
         printf("f_read %5u B chunks: %lu KB in %lu ms = %lu KB/s\n", chunk, (unsigned long)(total / 1024),
                (unsigned long)ms, (unsigned long)(ms ? total / ms : 0));
     }
+}
+
+/* `sdwt <KB> [single]`: the card's write path on a scratch file /sdwt.bin (KB 1..32 in one
+   f_write, then closed, read back and compared). single 1: every block written on its own. A
+   failed write leaves the card mid-transfer (reads fail after it), so the card is initialised and
+   the volume mounted again (the loader's open file is dropped). `sdwt rm` deletes the file. */
+static uint8_t pat(uint32_t i, uint32_t seed) { return (uint8_t)((i * 2654435761u + seed) >> 13); }
+static void sd_recover(void) {
+    if (g_job.active) { /* its file belongs to the volume mounted before */
+        g_job.active = 0;
+        g_job_bank = 0;
+    }
+    g_sd_stat = STA_NOINIT;
+    const FRESULT r = f_mount(&g_fs, "", 1);
+    g_card_ok = r == FR_OK;
+    FILINFO fi;
+    printf("SD: card initialised and mounted again after a failed write: mount %d, /midimap.json %s\n", (int)r,
+           r == FR_OK && f_stat("/midimap.json", &fi) == FR_OK ? "readable" : "NOT readable");
+}
+int samples_sd_recover(void) {
+    sd_recover();
+    return g_card_ok;
+}
+/* one write + read-back of kb KB: 0 ok, 1 the write failed (card recovered), 2 read back different */
+static int sdwt_once(int kb, int single, int verbose) {
+    g_sdw_single = single;
+    const uint32_t seed = now_samples(), len = (uint32_t)kb * 1024;
+    for (uint32_t i = 0; i < len; ++i)
+        g_bench[i] = pat(i, seed);
+    const uint32_t c0 = g_sdw_calls, b0 = g_sdw_blocks, f0 = g_sdw_fail, t0 = now_samples();
+    g_sdw_status = 0;
+    FIL f;
+    UINT w = 0;
+    FRESULT r = f_open(&f, "/sdwt.bin", FA_CREATE_ALWAYS | FA_WRITE);
+    if (r == FR_OK) {
+        r = f_write(&f, g_bench, len, &w);
+        const FRESULT rc = f_close(&f);
+        if (r == FR_OK)
+            r = rc;
+    }
+    g_sdw_single = 0;
+    if (verbose || r != FR_OK)
+        printf("sdwt: write %d KB (%s): FatFs %d, %u bytes, %lu ms, %lu disk writes (%lu blocks), %lu failed"
+               " (driver status %d)\n", kb, single ? "block by block" : "multi-block", (int)r, (unsigned)w,
+               (unsigned long)((now_samples() - t0) / 48), (unsigned long)(g_sdw_calls - c0),
+               (unsigned long)(g_sdw_blocks - b0), (unsigned long)(g_sdw_fail - f0), g_sdw_status);
+    if (r != FR_OK) {
+        sd_recover();
+        return 1;
+    }
+    r = f_open(&f, "/sdwt.bin", FA_READ);
+    uint32_t got = 0, bad = 0, first = 0xFFFFFFFF;
+    UINT n = 0;
+    while (r == FR_OK && got < len && (r = f_read(&f, g_bench, 4096, &n)) == FR_OK && n) {
+        for (UINT i = 0; i < n; ++i)
+            if (g_bench[i] != pat(got + i, seed)) {
+                if (first == 0xFFFFFFFF)
+                    first = got + i;
+                ++bad;
+            }
+        got += n;
+    }
+    if (r == FR_OK)
+        f_close(&f);
+    const int diff = bad || got != len || r != FR_OK;
+    if (verbose || diff) {
+        printf("sdwt: read back %lu bytes (FatFs %d): %s", (unsigned long)got, (int)r, diff ? "DIFFERENT" : "identical");
+        if (bad)
+            printf(", %lu bytes differ from byte %lu", (unsigned long)bad, (unsigned long)first);
+        putchar('\n');
+    }
+    if (r != FR_OK)
+        sd_recover();
+    return diff ? 2 : 0;
+}
+
+void samples_sdwt(int argc, char** argv) {
+    if (!g_card_ok) {
+        puts("sdwt: no card");
+        return;
+    }
+    if (argc > 1 && !strcmp(argv[1], "rm")) {
+        printf("sdwt: rm %d\n", (int)f_unlink("/sdwt.bin"));
+        return;
+    }
+    if (argc > 2 && !strcmp(argv[1], "stress")) { /* sdwt stress <n> [single]: sizes 1..32 KB */
+        const int n = atoi(argv[2]), single = argc > 3 && atoi(argv[3]);
+        int fails = 0, diffs = 0;
+        uint32_t x = now_samples() | 1, slow = 0;
+        const uint32_t t0 = now_samples();
+        for (int i = 0; i < n && g_card_ok; ++i) {
+            x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+            const int kb = 1 + (int)(x % 32);
+            const uint32_t t1 = now_samples();
+            const int r = sdwt_once(kb, single, 0);
+            const uint32_t ms = (now_samples() - t1) / 48;
+            if (ms > slow)
+                slow = ms;
+            fails += r == 1;
+            diffs += r == 2;
+            drain_hook();
+        }
+        printf("sdwt stress: %d writes (%s) in %lu s: %d failed, %d read back different; slowest %lu ms\n", n,
+               single ? "block by block" : "multi-block", (unsigned long)((now_samples() - t0) / 48000), fails, diffs,
+               (unsigned long)slow);
+        return;
+    }
+    int kb = argc > 1 ? atoi(argv[1]) : 1;
+    kb = kb < 1 ? 1 : kb > 32 ? 32 : kb;
+    sdwt_once(kb, argc > 2 && atoi(argv[2]), 1);
 }
 
 /* `verify <lib> <bank>`: every loaded sample of the bank, as the engine sees it (SDRAM behind

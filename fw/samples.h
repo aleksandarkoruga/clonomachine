@@ -85,6 +85,10 @@ int samples_load_builtin(void);        /* no card: 2 synthetic loops, lib 0 bank
 void samples_list(int lib, int bank);
 void samples_stats(void);
 void samples_sdbench(void);
+void samples_sdwt(int argc, char** argv); /* console sdwt: the card's write path */
+/* after a failed write: the card initialised again (a multi-block write left open blocks every
+   read) and the volume mounted again (open files are lost, the loader's job is dropped); 1 ok */
+int samples_sd_recover(void);
 
 static inline struct bank* samples_bank(int lib, int bank) {
     if (lib < 0 || lib >= MAX_LIBS || bank < 0 || bank >= g_libs[lib].nbanks)

@@ -10,6 +10,7 @@
 #include <libbase/uart.h>
 #include <generated/csr.h>
 #include <generated/soc.h>
+#include <liblitesdcard/sdcard.h> /* sdclk */
 
 #include "engine.h"
 #include "mapping.h"
@@ -146,6 +147,8 @@ static void shell_line(char* line) {
     else if (!strcmp(c, "bank") && argc > 2) slot_select_bank(atoi(argv[1]), atoi(argv[2]));
     else if (!strcmp(c, "pool")) samples_stats();
     else if (!strcmp(c, "sdbench")) samples_sdbench();
+    else if (!strcmp(c, "sdwt")) samples_sdwt(argc, argv);
+    else if (!strcmp(c, "sdclk") && argc > 1) sdcard_set_clk_freq(strtoul(argv[1], NULL, 10), 1);
     else if (!strcmp(c, "verify") && argc > 2) { void samples_verify(int, int); samples_verify(atoi(argv[1]), atoi(argv[2])); }
     else if (!strcmp(c, "prof")) prof();
     else if (!strcmp(c, "gatetest") && argc > 1) {
