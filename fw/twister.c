@@ -14,7 +14,7 @@
  * steps where the parameter allows it (the synth's knobs, the sampler voices' curves interpolated;
  * the reverb's knobs and the cutter's CCs keep 128). Turning a pressed encoder takes coarse steps.
  * A centred parameter (rate / pitch / amp / volume at 1, the synth's bipolar ones at 0) stops at
- * its centre for a few steps (a detent). Controls without a parameter are dark. Every encoder has the instrument's colour; its brightness tells the parameter's type
+ * its centre (a detent): caught from 6 ticks away, held for 12 (pressed: 3). Controls without a parameter are dark. Every encoder has the instrument's colour; its brightness tells the parameter's type
  * (TYPE_* below): volume blinks (250 ms half, 125 ms at the least), time breathes (the Twister's
  * own slow pulse), pitch is half bright, the others nearly full. The rings follow the parameters
  * whatever moves them (Machinedrum, presets, OSC).
@@ -205,10 +205,11 @@ static struct {
     int on, inst, bank, monitor;
     int dirty;               /* the visible bank's colours, brightness, rings to send again */
     int fine, coarse;        /* ticks for the whole range: turning, turning pressed */
+    int hold, snap;          /* detent: ticks it holds a centre, ticks away it catches one */
     int blink;               /* the encoder blinking, -1 none */
     uint32_t blink_until, poll_at;
     uint32_t msgs, sent;
-} g_tw = {.fine = 512, .coarse = 64, .blink = -1};
+} g_tw = {.fine = 512, .coarse = 64, .hold = 12, .snap = 6, .blink = -1};
 
 static struct {
     int8_t pressed, have;    /* have: pos / rd hold */
@@ -361,7 +362,8 @@ static void turn(int n, int d) {
         pos = cen;
     int32_t np = pos + d * (step > 0 ? step : 1);
     if (cen >= 0) {
-        const int hold = coarse ? 2 : 4; /* ticks the detent holds */
+        const int hold = coarse ? (g_tw.hold + 3) / 4 : g_tw.hold; /* ticks the detent holds (pressed: a quarter) */
+        const int32_t snap = (int32_t)g_tw.snap * (step > 0 ? step : 1); /* how near it catches */
         if (pos == cen) {
             if ((g_e[n].acc > 0) != (d > 0))
                 g_e[n].acc = 0;
@@ -376,7 +378,8 @@ static void turn(int n, int d) {
                 return;
             }
             g_e[n].acc = 0;
-        } else if ((pos < cen && np >= cen) || (pos > cen && np <= cen)) {
+        } else if ((pos < cen && np >= cen) || (pos > cen && np <= cen) || /* across it, or near it on the way */
+                   (d > 0 && pos < cen && cen - np <= snap) || (d < 0 && pos > cen && np - cen <= snap)) {
             np = cen; /* into the detent */
             g_e[n].acc = 0;
         }
@@ -526,7 +529,11 @@ void twister_console(int argc, char** argv) {
         return;
     } else if (!strcmp(c, "fine") && argc > 2 && atoi(argv[2]) > 0)
         g_tw.fine = atoi(argv[2]);
-    else if (!strcmp(c, "coarse") && argc > 2 && atoi(argv[2]) > 0)
+    else if (!strcmp(c, "detent") && argc > 2) { /* twister detent <hold ticks> [catch ticks] */
+        g_tw.hold = atoi(argv[2]) > 0 ? atoi(argv[2]) : 1;
+        if (argc > 3)
+            g_tw.snap = atoi(argv[3]) < 0 ? 0 : atoi(argv[3]);
+    } else if (!strcmp(c, "coarse") && argc > 2 && atoi(argv[2]) > 0)
         g_tw.coarse = atoi(argv[2]);
     else if (!strcmp(c, "cc") && argc > 4) /* raw: twister cc <ch 1..16> <cc> <value> */
         cc_out(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
@@ -536,6 +543,7 @@ void twister_console(int argc, char** argv) {
     }
     else if (*c) {
         printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | palette <first hue> | fine <ticks a whole range> |"
+               " detent <hold ticks> [catch ticks] |"
                " coarse <ticks, pressed> |"
                " cc <channel 1..16> <cc> <value> | in <status> <d1> <d2> (hex, as from it)\n");
         return;
@@ -549,4 +557,5 @@ void twister_console(int argc, char** argv) {
         printf("  %d %s colour %u%s\n", i, g_inst[i].name, hue_of(i), i == g_tw.inst ? "  <" : "");
     printf("  types: volume blinks (%d ms half, %d ms least), time breathes, pitch half bright\n",
            VOL_ON_MS, VOL_OFF_MS);
+    printf("  detents hold %d ticks (%d pressed), catch from %d ticks away\n", g_tw.hold, (g_tw.hold + 3) / 4, g_tw.snap);
 }
