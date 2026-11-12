@@ -139,7 +139,7 @@ void reverb_status(void) {
         printf(" %s %d", rk_names[k], g_knob[k]);
     printf("  sends");
     for (int s = 0; s < NUM_SLOTS; ++s)
-        printf(" %ld", (long)(g_slots[s].fxsend_q16 * 127 / 65536));
+        printf(" %ld", (long)((g_slots[s].fxsend_q16 * 127 + 32768) / 65536)); /* rounded: reads back as set */
     printf("\n    ");
     print_q16("time", g_p.time, "");
     print_q16("decay", g_p.decay, " s");

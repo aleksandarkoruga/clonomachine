@@ -15,7 +15,8 @@
  * the reverb's knobs and the cutter's CCs keep 128). Turning a pressed encoder takes coarse steps.
  * A centred parameter (rate / pitch / amp / volume at 1, the synth's bipolar ones at 0) stops at
  * its centre for a few steps (a detent) and lights brighter there. Controls without a parameter
- * are dark. Volume, pitch and time parameters have colours of their own (TYPE_* below). The rings follow the parameters whatever moves them (Machinedrum, presets, OSC).
+ * are dark. Volume, pitch and time parameters have colours of their own (TYPE_* below), shown
+ * alternating with the instrument's (0.7 s each), so the page's colour stays readable. The rings follow the parameters whatever moves them (Machinedrum, presets, OSC).
  *
  * Side buttons (CC Hold, system channel 4): left top CC 8 the next instrument, left bottom CC 10
  * the one before; the middle ones change its bank (it reports CC 0..3). After a bank or instrument
@@ -205,9 +206,10 @@ static struct {
     int dirty;               /* the visible bank's colours, brightness, rings to send again */
     int fine, coarse;        /* ticks for the whole range: turning, turning pressed */
     int blink;               /* the encoder blinking, -1 none */
-    uint32_t blink_until, poll_at;
+    int toggle_ms, phase;    /* typed encoders: instrument colour (phase 0) / type colour (1), toggle_ms each; 0 steady */
+    uint32_t blink_until, poll_at, toggle_at;
     uint32_t msgs, sent;
-} g_tw = {.fine = 512, .coarse = 64, .blink = -1};
+} g_tw = {.fine = 512, .coarse = 64, .blink = -1, .toggle_ms = 700};
 
 static struct {
     int8_t pressed, have;    /* have: pos / rd hold */
@@ -255,6 +257,9 @@ static uint8_t enc_hue(int n) {
         return (uint8_t)ih;
     return hue_dist(g_ty_hue[ty][0], ih) <= 12 ? g_ty_hue[ty][1] : g_ty_hue[ty][0];
 }
+
+/* encoder n's colour now: a typed one alternates with the instrument's (phase 0) */
+static uint8_t cur_hue(int n) { return g_tw.toggle_ms && !g_tw.phase ? hue_of(g_tw.inst) : enc_hue(n); }
 
 static int syn_lo(int p) { return (int)(sy_natural_of(p, 0) + (sy_natural_of(p, 0) < 0 ? -0.5 : 0.5)); }
 
@@ -401,7 +406,7 @@ static void bank_changed(void) {
     for (int i = 0; i < 16; ++i) {
         const int n = g_tw.bank * 16 + i;
         g_e[n].ring = g_e[n].bright = g_e[n].ringbr = -1;
-        cc_out(2, n, enc_hue(n));
+        cc_out(2, n, cur_hue(n));
     }
     if (g_tw.blink >= 0)
         g_e[g_tw.blink].bright = -1; /* its brightness back */
@@ -483,7 +488,7 @@ void twister_midi(uint8_t st, uint8_t d1, uint8_t d2) {
     else if (ch == 2) {          /* its switch: pressed = coarse */
         g_e[d1].pressed = (int8_t)on;
         if (!on) {               /* released: its colour (it showed the switch's) */
-            cc_out(2, d1, enc_hue(d1));
+            cc_out(2, d1, cur_hue(d1));
             g_e[d1].bright = -1;
         }
     }
@@ -499,6 +504,16 @@ void twister_poll(void) {
     if (g_tw.blink >= 0 && (int32_t)(now() - g_tw.blink_until) >= 0) {
         g_e[g_tw.blink].bright = -1; /* its brightness again (ends the strobe) */
         g_tw.blink = -1;
+    }
+    if (g_tw.toggle_ms && now() - g_tw.toggle_at >= (uint32_t)g_tw.toggle_ms * 48) { /* typed ones: the other colour */
+        g_tw.toggle_at = now();
+        g_tw.phase ^= 1;
+        const int ih = hue_of(g_tw.inst);
+        for (int i = 0; i < 16; ++i) {
+            const int n = g_tw.bank * 16 + i, h = enc_hue(n);
+            if (h != ih && !g_e[n].pressed)
+                cc_out(2, n, g_tw.phase ? h : ih);
+        }
     }
     if (now() - g_tw.poll_at < 960) /* 20 ms */
         return;
@@ -526,6 +541,10 @@ void twister_console(int argc, char** argv) {
                 g_ty_hue[ty][1] = (uint8_t)(atoi(argv[4]) & 127);
         }
         g_tw.dirty = 1;
+    } else if (!strcmp(c, "toggle") && argc > 2) { /* twister toggle <ms>: typed colours alternate; 0 steady */
+        g_tw.toggle_ms = atoi(argv[2]) < 0 ? 0 : atoi(argv[2]);
+        g_tw.phase = 1;
+        g_tw.dirty = 1;
     } else if (!strcmp(c, "palette") && argc > 2) { /* the visible encoders: hues first .. first + 15 */
         const int first = atoi(argv[2]);
         for (int i = 0; i < 16; ++i) {
@@ -548,7 +567,7 @@ void twister_console(int argc, char** argv) {
     }
     else if (*c) {
         printf("twister | mon <0|1> | inst <n> | colour <inst> <hue> | tcolour <volume|pitch|time> <hue> [variant] |"
-               " palette <first hue> | fine <ticks a whole range> |"
+               " toggle <ms> | palette <first hue> | fine <ticks a whole range> |"
                " coarse <ticks, pressed> |"
                " cc <channel 1..16> <cc> <value> | in <status> <d1> <d2> (hex, as from it)\n");
         return;
