@@ -342,14 +342,22 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
   is an arpeggiator, in degrees with `scaleMap`.
 - **Harmony generator** (ESP32, beside the cutter; `harmony` 1 or 2, 2 from power-up): functional harmony after the
   SuperCollider HarmonyGenerator: a chain of degrees 1 3 6 (resolution) -> 2 4 (preparation) ->
-  5 7 (tension) that only moves forward (jumps allowed, often staying), a melody grown from a
-  seed by inversion / retrograde / transposition / shuffle / rotation that moves the chords,
-  triads voiced with the least movement and no parallel fifths or octaves, and a cadence at the
-  end of each phrase (authentic, deceptive or half). It sends scale degrees, so the synth's
-  scale and tuning apply; `harmBeats`, `harmPhrase`, `harmOctave`, `harmVoices`, `harmGate`,
-  `harmSeed`. `harmony` 1 plays the chords (MIDI notes on channel 9 wait meanwhile); 2 adds the
-  chord's root to the MIDI notes instead, like `noteOffset` (in degrees with `scaleMap`, else
-  the interval of that degree; held notes follow). `harmTrig` 0 steps the chords every
+  5 7 (tension) that only moves forward (jumps allowed, often staying) and a cadence at the end
+  of each phrase (authentic, deceptive or half, on the roots). A melody grown from a seed by
+  inversion / retrograde / transposition / shuffle / rotation is the bass line (a bassetto,
+  `harmMelody`): each step takes the chain's move whose chord has the bass note as root or
+  third (a second inversion only as the same chord with the bass moving through it), or else
+  bends the bass to the nearest chord tone (~6 % of the steps). The upper voices take the
+  chord's other tones, each in the octave that moves least, in order above the bass, without
+  parallel or contrary fifths and octaves between any two voices (judged in semitones) and with
+  the leading tone resolving. Any scale works the same way (thirds = every other degree), so a
+  five-note or a chromatic scale gives its own chords. It sends scale degrees, so the synth's
+  scale and tuning apply; `harmBeats`, `harmPhrase`, `harmOctave`, `harmVoices` (1: the bass
+  alone), `harmGate`, `harmSeed`. `harmony` 1 plays the chords (MIDI notes on channel 9 wait
+  meanwhile); 2 adds the chord's root to the MIDI notes instead, like `noteOffset`, in the octave
+  nearest the last one (IV -> V a step up, not six down): in degrees with `scaleMap`, else the
+  MIDI note moves by that many degrees of the scale, so a line in the key stays in it (held
+  notes follow). `host/test_harmony.c` checks the rules, the voicing and the offsets on the PC. `harmTrig` 0 steps the chords every
   `harmBeats` beats, 1 on every `harmBeats`-th note-on on channel 9 (in play mode too, where
   the notes don't sound themselves). The ESP sends the next chord's offset ahead and the FPGA
   applies it on the step's 32nd, or before the note that steps it, so the notes of that step

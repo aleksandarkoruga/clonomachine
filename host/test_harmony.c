@@ -2,12 +2,13 @@
  * phrases end in cadences, the voicing avoids parallels where it can, and the note events from
  * the ticks are balanced. Prints a few phrases.
  *
- *   gcc -O2 -Wall -Iinclude host/test_harmony.c esp/harmony/harmony.c fw/scales.c -o test_harmony && ./test_harmony
+ *   gcc -O2 -Wall -Iinclude host/test_harmony.c esp/harmony/harmony.c fw/scales.c -lm -o test_harmony && ./test_harmony
  */
 #include <stdio.h>
 #include <string.h>
 
 #include "../esp/harmony/harmony.h"
+#include "../fw/scales.h"
 #include "../include/synth_params.h"
 
 static int fails;
@@ -29,6 +30,7 @@ int main(void) {
     /* the chain: 4000 steps */
     static const char* const allowed[8] = {"", "1234567", "2457", "234567", "457", "1567", "24567", "136"};
     int bad = 0, cad_ok = 0, cad_n = 0, par = 0, steps = 4000, forbidden = 0;
+    int notone = 0, bent = 0, order = 0, uleap = 0, bleap = 0;
     int prev = 1;
     h.fresh = 1;
     harm_step(&h);
@@ -49,12 +51,25 @@ int main(void) {
             ++cad_n;
             cad_ok += f == 1 || f == 6 || f == 5;
         }
-        for (int a = 0; a < 2; ++a)
-            for (int b = a + 1; b < 3; ++b) {
-                const int x = (pc[a] - pc[b] + 70) % 7, y = (h.chord[a] - h.chord[b] + 70) % 7;
-                if ((x == 4 && y == 4) || (x == 0 && y == 0))
-                    ++par;
+        /* real parallel fifths / octaves (C major semitones, both voices moving the same way) */
+        for (int a = 0, hit = 0; a < 2 && !hit; ++a)
+            for (int b = a + 1; b < 3 && !hit; ++b) {
+                const int ma = h.chord[a] - pc[a], mb = h.chord[b] - pc[b];
+                int x = scale_semis12(0, pc[a]) - scale_semis12(0, pc[b]), y = scale_semis12(0, h.chord[a]) - scale_semis12(0, h.chord[b]);
+                x = (x < 0 ? -x : x) % 12, y = (y < 0 ? -y : y) % 12;
+                if (ma && mb && (ma > 0) == (mb > 0) && x == y && (x == 7 || x == 0))
+                    ++par, hit = 1;
             }
+        /* the bass a tone of the chord, the voices in order, no leaps beyond an octave above or
+           a fifth in the bass */
+        const int bpc = ((h.chord[0] % 7) + 7) % 7, r = f - 1;
+        if (bpc != r && bpc != (r + 2) % 7 && bpc != (r + 4) % 7)
+            ++notone;
+        bent += h.bent;
+        order += !(h.chord[0] < h.chord[1] && h.chord[1] < h.chord[2]);
+        for (int v = 1; v < 3; ++v)
+            uleap += (h.chord[v] - pc[v] > 7 || pc[v] - h.chord[v] > 7);
+        bleap += (h.chord[0] - pc[0] > 4 || pc[0] - h.chord[0] > 4);
         memcpy(pc, h.chord, sizeof(pc));
         if (i < 24) {
             printf("%d[%d %d %d] ", f, h.chord[0], h.chord[1], h.chord[2]);
@@ -63,12 +78,18 @@ int main(void) {
         }
         prev = f;
     }
-    printf("\n%d steps: %d off the chain, %d forbidden, cadences %d of %d phrase ends, %d parallel pairs, "
-           "melody %d notes\n", steps, bad, forbidden, cad_ok, cad_n, par, h.mlen);
+    printf("\n%d steps: %d off the chain, %d forbidden, cadences %d of %d phrase ends, %d with parallel "
+           "fifths / octaves, melody %d notes\n", steps, bad, forbidden, cad_ok, cad_n, par, h.mlen);
+    printf("bass: %d off the chord, %d bent from the melody; %d out of order, %d upper leaps > octave, "
+           "%d bass leaps > fifth\n", notone, bent, order, uleap, bleap);
     check(bad == 0, "every step follows the chain (or is a cadence)");
     check(forbidden == 0, "never 3-1, 4-2, 6-1, 6-3, 2-1, 4-1");
     check(cad_ok == cad_n, "every phrase ends in a cadence (1, 6 or 5)");
-    check(par < steps / 20, "parallel fifths / octaves rare (only where unavoidable)");
+    check(par < steps / 100, "parallel fifths / octaves under 1 % (only where unavoidable)");
+    check(notone == 0, "the bass is always the chord's root, third or fifth");
+    check(bent < steps / 2, "the bass follows the melody most of the time");
+    check(order < steps / 100 && uleap < steps / 100, "voices in order, the upper ones never leap an octave");
+    check(bleap < steps / 10, "the bass moves by a fifth at most, nearly always");
 
     /* ticks: a bar per chord, notes balanced, at most three sounding */
     harm_init(&h, 777);
@@ -140,7 +161,7 @@ int main(void) {
                     if (e->type != EV_SYN_HOFS)
                         continue;
                     const int o = (int)e->a - 64;
-                    if (o < -3 || o > 3)
+                    if (o <= -7 || o >= 7)
                         ++out_of_range;
                     if (!e->b)
                         applied = o, ++now_n;
@@ -158,7 +179,7 @@ int main(void) {
                "%d distinct offsets, %d notes\n", (unsigned long)h.chords, now_n, late, bad_grid, out_of_range,
                distinct, notes);
         check(now_n == 1 && late == 0 && bad_grid == 0, "the first chord now, then each one ahead on its bar");
-        check(out_of_range == 0 && distinct >= 3, "offsets within half an octave, the chords move");
+        check(out_of_range == 0 && distinct >= 3, "offsets within an octave of the root, the chords move");
         check(notes == 0, "offset mode plays no notes itself");
     }
 
@@ -241,6 +262,36 @@ int main(void) {
                on_at_trig, on_elsewhere, off_mid);
         check(on_at_trig >= 3 * (trigs - 1) && on_elsewhere == 0, "the chords strike on the trigs");
         check(off_mid >= 3 * (trigs - 2), "harmGate 0.5: off half way to the next trig");
+    }
+    /* the FPGA's offset on MIDI notes without scaleMap (fw/synth_ctl.c note_pitch): moved by
+       scale degrees, so a C major line stays in C major on every chord */
+    {
+        scales_init();
+        static const int maj[7] = {0, 2, 4, 5, 7, 9, 11};
+        int out_of_key = 0, wrong = 0;
+        for (int o = -6; o <= 6; ++o)
+            for (int k = 0; k < 7; ++k)
+                for (int oct = -1; oct <= 1; ++oct) {
+                    const int note = 60 + 12 * oct + maj[k];
+                    const int32_t p = scale_shift_q16(0, 0, 0, note << 16, o);
+                    const int semi = (p + 32768) >> 16;
+                    if (p & 0xFFFF)
+                        ++wrong;
+                    const int pcl = ((semi - 60) % 12 + 12) % 12;
+                    int in = 0;
+                    for (int j = 0; j < 7; ++j)
+                        in |= pcl == maj[j];
+                    out_of_key += !in;
+                    /* exactly degree k + o */
+                    if (p != scale_pitch_q16(0, 0, 0, 7 * oct + k + o))
+                        ++wrong;
+                }
+        /* a chromatic note keeps its place between the degrees: C# up two degrees = F (E#) */
+        const int32_t cs = scale_shift_q16(0, 0, 0, 61 << 16, 2);
+        printf("scaleMap 0 offsets: %d of %d C-major notes out of key, %d not on the moved degree, C# + 2 -> %d\n",
+               out_of_key, 13 * 7 * 3, wrong, (cs + 32768) >> 16);
+        check(out_of_key == 0 && wrong == 0, "MIDI notes in the key move by degrees and stay in the key");
+        check(cs == (65 << 16), "a note between degrees stays between them (C# + 2 degrees = F)");
     }
     printf(fails ? "%d FAILED\n" : "ALL PASS\n", fails);
     return fails ? 1 : 0;

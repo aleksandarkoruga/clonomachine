@@ -112,11 +112,22 @@ static int pick(struct harmony* h, int from) {
     return from;
 }
 
-/* the next function: the chain, steered into a cadence at the end of the phrase */
-static int next_function(struct harmony* h) {
-    const int prev = h->func, P = h->phrase, at = h->pos;
-    if (h->fresh)
-        return 1;
+static int mod(int a, int n) { return n > 0 ? ((a % n) + n) % n : 0; }
+static int iabs(int a) { return a < 0 ? -a : a; }
+static int sn_of(const struct harmony* h) { return h->scale_n > 0 ? h->scale_n : 7; }
+/* function t's chord tone k (0 root, 1 third, 2 fifth) as a degree within the octave */
+static int tone(const struct harmony* h, int t, int k) { return mod(t - 1 + 2 * k, sn_of(h)); }
+/* which tone of function t's chord the degree pc is (0 root, 1 third, 2 fifth), -1 none */
+static int tone_of(const struct harmony* h, int t, int pc) {
+    for (int k = 0; k < 3; ++k)
+        if (tone(h, t, k) == pc)
+            return k;
+    return -1;
+}
+
+/* the cadence the phrase's last steps force: 0 none */
+static int cadence(struct harmony* h, int prev) {
+    const int P = h->phrase, at = h->pos;
     if (P >= 3 && at == P - 2 && W[prev][5]) /* the penultimate: the dominant */
         return 5;
     if (P >= 2 && at == P - 1) {             /* the last step */
@@ -134,53 +145,201 @@ static int next_function(struct harmony* h) {
             return 5;                        /* half cadence */
         }
     }
-    return pick(h, prev);
+    return 0;
 }
 
-static void voice_chord(struct harmony* h, int func) {
-    const int n = h->voices, maxd = 4 * h->scale_n, sn = h->scale_n;
-    const int base = (func - 1) + (h->melody_on && h->mlen ? h->melody[h->midx] : 0);
-    h->root = base;
-    int nc[HARM_VOICES];
-    for (int i = 0; i < n; ++i)
-        nc[i] = (2 * i + base) % maxd;
+/* the next function and the bass note (a degree within the octave) under it */
+static int next_function(struct harmony* h, int* bass) {
+    const int prev = h->func;
+    const int m = h->melody_on && h->mlen ? mod(h->melody[h->midx], sn_of(h)) : -1;
+    h->bent = 0;
     if (h->fresh) {
-        memcpy(h->chord, nc, sizeof(nc));
+        *bass = tone(h, 1, 0);
+        return 1;
+    }
+    const int c = cadence(h, prev);
+    if (c) { /* the cadence on its roots */
+        *bass = tone(h, c, 0);
+        return c;
+    }
+    if (m < 0) {
+        const int f = pick(h, prev);
+        *bass = tone(h, f, 0);
+        return f;
+    }
+    /* the chain's moves whose chord has the bass note: root position preferred, then the first
+       inversion; the second (6/4) only as the same chord with the bass moving through it */
+    static const int inv_w[3] = {6, 4, 2};
+    int w[8] = {0}, sum = 0;
+    for (int t = 1; t <= 7; ++t) {
+        const int k = W[prev][t] ? tone_of(h, t, m) : -1;
+        if (k >= 0 && (k < 2 || t == prev))
+            sum += w[t] = W[prev][t] * inv_w[k];
+    }
+    if (sum) {
+        int r = rndn(h, sum);
+        for (int t = 1; t <= 7; ++t) {
+            if (r < w[t]) {
+                *bass = m;
+                return t;
+            }
+            r -= w[t];
+        }
+    }
+    /* no move fits: the chain decides, the bass bends to its nearest root or third (the fifth
+       too when the chord stays: the bass moving through it) */
+    const int f = pick(h, prev), sn = sn_of(h);
+    int best = tone(h, f, 0), bd = 1 << 30;
+    for (int k = 0; k < (f == prev ? 3 : 2); ++k) {
+        const int pc = tone(h, f, k);
+        int d = iabs(pc - m) % sn;
+        d = d > sn - d ? sn - d : d;
+        if (d < bd)
+            bd = d, best = pc;
+    }
+    *bass = best;
+    h->bent = 1;
+    return f;
+}
+
+/* an interval between two degrees, in the scale's semitones whatever its size: 1 a perfect
+   fifth (or compound), 2 a unison or octave, 0 neither */
+static int perfect(const struct harmony* h, int a, int b) {
+    const int d = iabs(scale_semis12(h->scale, a) - scale_semis12(h->scale, b)) % 12;
+    return d == 7 ? 1 : d == 0 ? 2 : 0;
+}
+
+/* the cost of moving the voices from o[] to v[] (n voices, v[0] the bass): motion plus the rules */
+static int cost(const struct harmony* h, const int* o, const int* v, int n, int lead_from) {
+    int c = 0;
+    for (int i = 1; i < n; ++i) {
+        c += 2 * iabs(v[i] - o[i]);
+        if (v[i] <= v[0])
+            c += 60; /* below the bass */
+        if (i > 1 && v[i] <= v[i - 1])
+            c += 30; /* upper voices crossed or doubled in unison */
+        if (i > 1 && v[i] - v[i - 1] > sn_of(h))
+            c += 8;  /* more than an octave between upper voices */
+    }
+    if (n > 1 && v[1] - v[0] > 2 * sn_of(h))
+        c += 8;      /* far above the bass */
+    for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j) {
+            const int mi = v[i] - o[i], mj = v[j] - o[j];
+            if (!mi || !mj)
+                continue; /* a held voice: oblique motion is fine */
+            const int p = perfect(h, o[i], o[j]);
+            if (p && p == perfect(h, v[i], v[j]))
+                c += (mi > 0) == (mj > 0) ? 400 : 120; /* parallel, contrary fifths / octaves */
+        }
+    /* the leading tone (degree 7 of a seven-note scale) up to the tonic after the dominant */
+    if (lead_from >= 0)
+        for (int i = 1; i < n; ++i)
+            if (mod(o[i], 7) == 6 && v[i] != o[i] + 1)
+                c += 40;
+    return c;
+}
+
+/* the voices for function f over the bass note bass_pc */
+static void voice_chord(struct harmony* h, int f, int bass_pc) {
+    const int n = h->voices, sn = sn_of(h);
+    int v[HARM_VOICES], best[HARM_VOICES];
+    h->root = tone(h, f, 0);
+    h->bass_pc = bass_pc;
+    /* the bass: the octave nearest the last bass note, within its range (from a fourth and an
+       octave below the key's root to a fourth above it), drawn to the octave below the root */
+    const int lo = -sn - sn / 2, hi = sn / 2;
+    int b = bass_pc - sn;
+    if (!h->fresh) {
+        int bd = 1 << 30;
+        for (int k = -3; k <= 1; ++k) {
+            const int c = bass_pc + k * sn;
+            if (c < lo || c > hi)
+                continue;
+            const int d = 3 * iabs(c - h->chord[0]) + iabs(c + sn);
+            if (d < bd)
+                bd = d, b = c;
+        }
+    }
+    v[0] = b;
+    /* the upper voices' notes: the chord's other tones (the bass's tone once less) */
+    int pcs[3], np = 0, skipped = 0;
+    for (int k = 0; k < 3; ++k) {
+        const int pc = tone(h, f, k);
+        if (pc == bass_pc && !skipped) {
+            skipped = 1;
+            continue;
+        }
+        pcs[np++] = pc;
+    }
+    if (h->fresh || n < 2) { /* the upper voices from a sixth above the bass, close */
+        int at = v[0] + sn - 2;
+        for (int i = 1; i < n; ++i) {
+            const int pc = pcs[(i - 1) % np];
+            int c = pc + ((at - pc) / sn) * sn;
+            while (c <= at)
+                c += sn;
+            v[i] = at = c;
+        }
+        memcpy(h->chord, v, sizeof(v));
         return;
     }
-    /* every order of the new notes over the voices: the least movement without parallels */
-    static const uint8_t P3[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
-    static const uint8_t P2[2][3] = {{0, 1, 0}, {1, 0, 0}};
-    const int np = n == 3 ? 6 : n == 2 ? 2 : 1;
-    int best = -1, bestd = 1 << 30, any = 0, anyd = 1 << 30;
-    for (int p = 0; p < np; ++p) {
-        int perm[HARM_VOICES], d = 0;
-        for (int i = 0; i < n; ++i) {
-            perm[i] = nc[n == 3 ? P3[p][i] : n == 2 ? P2[p][i] : 0];
-            const int m = h->chord[i] - perm[i];
-            d += m < 0 ? -m : m;
-        }
-        int par = 0;
-        for (int i = 0; i < n - 1; ++i)
-            for (int j = i + 1; j < n; ++j) {
-                const int a = (h->chord[i] - h->chord[j] + 10 * sn) % sn, b = (perm[i] - perm[j] + 10 * sn) % sn;
-                if ((a == 4 && b == 4) || (a == 0 && b == 0))
-                    par = 1;
+    const int lead = (h->func == 5 || h->func == 7) && (f == 1 || f == 6) && sn == 7 ? 1 : -1;
+    /* every order of the notes over the upper voices, each note in the octave just below or
+       above the voice's last note: the cheapest */
+    int bc = 1 << 30;
+    const int nu = n - 1;
+    const int orders = nu == 2 ? 2 : np; /* two voices: both orders; one: either note */
+    for (int o = 0; o < orders; ++o) {
+        int note[2];
+        if (nu == 2)
+            note[0] = pcs[o], note[1] = pcs[1 - o];
+        else
+            note[0] = pcs[o];
+        for (int oc = 0; oc < (1 << nu) * (1 << nu); ++oc) {
+            int ok = 1;
+            for (int i = 0; i < nu; ++i) {
+                const int last = h->chord[i + 1], pc = note[i];
+                int below = pc + ((last - pc) / sn) * sn;
+                while (below > last)
+                    below -= sn;
+                while (below + sn <= last)
+                    below += sn;
+                const int sel = (oc >> (2 * i)) & 3; /* 0 below, 1 above, 2 two below, 3 two above */
+                v[i + 1] = sel == 0 ? below : sel == 1 ? below + sn : sel == 2 ? below - sn : below + 2 * sn;
+                if (v[i + 1] < lo || v[i + 1] > 2 * sn + sn / 2)
+                    ok = 0;
             }
-        if (d < anyd)
-            anyd = d, any = p;
-        if (!par && d < bestd)
-            bestd = d, best = p;
+            if (!ok)
+                continue;
+            const int c = cost(h, h->chord, v, n, lead);
+            if (c < bc)
+                bc = c, memcpy(best, v, sizeof(v));
+        }
     }
-    if (best < 0)
-        best = any;
-    for (int i = 0; i < n; ++i)
-        h->chord[i] = nc[n == 3 ? P3[best][i] : n == 2 ? P2[best][i] : 0];
+    memcpy(h->chord, best, sizeof(best));
 }
 
 void harm_step(struct harmony* h) {
-    const int f = next_function(h);
-    voice_chord(h, f);
+    int bass;
+    const int f = next_function(h, &bass);
+    voice_chord(h, f, bass);
+    /* the offset: the root in the octave nearest the last offset, within one of the key's root */
+    const int sn = sn_of(h);
+    if (h->fresh)
+        h->ofs = h->root > sn / 2 ? h->root - sn : h->root;
+    else {
+        int bo = h->root, bd = 1 << 30;
+        for (int k = -2; k <= 1; ++k) {
+            const int c = h->root + k * sn;
+            if (c <= -sn || c >= sn)
+                continue;
+            const int d = 2 * iabs(c - h->ofs) + iabs(c);
+            if (d < bd)
+                bd = d, bo = c;
+        }
+        h->ofs = bo;
+    }
     h->func = f;
     h->fresh = 0;
     h->pos = (h->pos + 1) % (h->phrase > 0 ? h->phrase : 1);
@@ -217,9 +376,8 @@ static void all_off(struct harmony* h) {
             h->sounding[i] = -1;
         }
 }
-/* the chord's degrees as the synth's degree notes (64 = the root): an octave below the root
-   upwards, moved by harmOctave */
-static int note_of(const struct harmony* h, int c) { return 64 + c - h->scale_n + h->octave * h->scale_n; }
+/* a voice's degree as the synth's degree note (64 = the key's root), moved by harmOctave */
+static int note_of(const struct harmony* h, int c) { return 64 + c + h->octave * h->scale_n; }
 
 static void play_chord(struct harmony* h) {
     struct harm_frame* f = frame(h);
@@ -239,16 +397,8 @@ static void play_chord(struct harmony* h) {
     }
 }
 
-/* offset mode: the root within half an octave around the key's root, + harmOctave */
-int harm_offset(const struct harmony* h) {
-    const int sn = h->scale_n > 0 ? h->scale_n : 7;
-    int r = h->root % sn;
-    if (r < 0)
-        r += sn;
-    if (r > sn / 2)
-        r -= sn;
-    return r + h->octave * sn;
-}
+/* offset mode: the chord's root in the octave nearest the last offset (harm_step), + harmOctave */
+int harm_offset(const struct harmony* h) { return h->ofs + h->octave * sn_of(h); }
 /* when: 0 now, 1 on the next step (at = its 32nd with harmTrig 0) */
 static void put_offset(struct harmony* h, int when, uint32_t at) {
     struct harm_frame* f = frame(h);
@@ -276,7 +426,8 @@ static void restart(struct harmony* h) {
     h->have_trig = 0;
     h->off_at = NEVER;
     for (int i = 0; i < HARM_VOICES; ++i)
-        h->chord[i] = 2 * i;
+        h->chord[i] = i ? 2 * i : -sn_of(h);
+    h->ofs = 0;
 }
 
 /* offset mode on trigs: the first chord waits for the first trig */
@@ -461,6 +612,7 @@ void harm_rx(struct harmony* h, const struct smp_event* e) {
             break;
         case SP_SCALE: {
             const int n = scale_size(v);
+            h->scale = v;
             if (n != h->scale_n && n > 0) {
                 h->scale_n = n;
                 harm_new_melody(h, 0x9E3779B9u * (uint32_t)(h->seed + 1));

@@ -226,6 +226,18 @@ int scale_size(int s) {
 }
 int tuning_size(int t) { return g_tunings[t < 0 ? 0 : t >= NTUNINGS ? NTUNINGS - 1 : t].n; }
 
+int scale_semis12(int scale, int degree) {
+    const struct scale* s = &g_scales[scale < 0 ? 0 : scale >= NSCALES ? NSCALES - 1 : scale];
+    const int size = s->n ? s->n : s->div;
+    int oct = degree / size, idx = degree % size;
+    if (idx < 0) {
+        idx += size;
+        --oct;
+    }
+    const int step = s->n ? s->step[idx] : idx;
+    return oct * 12 + (step * 12 + s->div / 2) / s->div;
+}
+
 static int32_t q16(double semis) { return (int32_t)(semis * 65536.0 + (semis >= 0 ? 0.5 : -0.5)); }
 static double semis_of_ratio(double r) { return 12.0 * d_log(r) / 0.69314718055994530942; }
 
@@ -267,4 +279,18 @@ int32_t scale_pitch_q16(int scale, int tuning, int root, int degree) {
         rep = 12 << 16;
     }
     return ((60 + root) << 16) + semis + oct * rep;
+}
+
+int32_t scale_shift_q16(int scale, int tuning, int root, int32_t pitch, int degrees) {
+    if (!degrees)
+        return pitch;
+    const int size = scale_size(scale);
+    const int32_t rep = scale_pitch_q16(scale, tuning, root, size) - scale_pitch_q16(scale, tuning, root, 0);
+    /* the degree at or below the pitch: a guess from the octave, then a step either way */
+    int d = rep > 0 ? (int)(((int64_t)(pitch - scale_pitch_q16(scale, tuning, root, 0)) * size) / rep) : 0;
+    for (int k = 0; k < 4 * size && scale_pitch_q16(scale, tuning, root, d) > pitch; ++k)
+        --d;
+    for (int k = 0; k < 4 * size && scale_pitch_q16(scale, tuning, root, d + 1) <= pitch; ++k)
+        ++d;
+    return scale_pitch_q16(scale, tuning, root, d + degrees) + (pitch - scale_pitch_q16(scale, tuning, root, d));
 }

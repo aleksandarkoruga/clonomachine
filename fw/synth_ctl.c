@@ -184,7 +184,9 @@ static void porta_derive(struct sy_state* s) {
 }
 
 /* the pitch a voice's note stands for (semitones Q16): MIDI as is, or through the scale; the
-   harmony offset on MIDI notes in degrees (without scaleMap: that degree's interval) */
+   harmony offset on MIDI notes in degrees: with scaleMap added to the degree, without it the
+   MIDI note moved by that many degrees of the scale (diatonic: a line in the key stays in it,
+   a note between degrees stays between the moved ones) */
 static int32_t note_pitch(const struct sy_state* s, const struct sy_voice* v) {
     const int off = ival(s, SP_NOTEOFFSET);
     const int sc = ival(s, SP_SCALE), tu = ival(s, SP_TUNING), root = ival(s, SP_ROOT);
@@ -194,7 +196,7 @@ static int32_t note_pitch(const struct sy_state* s, const struct sy_voice* v) {
     if (ival(s, SP_SCALEMAP))
         return scale_pitch_q16(sc, tu, root, n - 60 + s->harm_ofs);
     if (s->harm_ofs)
-        return (n << 16) + scale_pitch_q16(sc, tu, root, s->harm_ofs) - scale_pitch_q16(sc, tu, root, 0);
+        return scale_shift_q16(sc, tu, root, n << 16, s->harm_ofs);
     return n << 16;
 }
 

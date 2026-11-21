@@ -336,6 +336,31 @@ int main(int argc, char** argv) {
         check(std::fabs(f3 - 261.626 * 1.5) < 0.5, "just tuning: the fifth is 3/2");
     });
 
+    run("harm_offset_diatonic", [&] {  // the harmony offset on MIDI notes without scaleMap: by scale degrees
+        set(s, "aTable", 4);
+        set(s, "scaleMap", 0);
+        set(s, "scale", 0);
+        set(s, "tuning", 0);
+        const size_t a = out.size();
+        auto freq = [&](int note, int ofs) {
+            sy_set_harm_offset(&s, ofs);
+            sy_note_on(&s, note, 100, 0);
+            samples(s, 12000);
+            const double f = f0_zc(out, out.size() - 8192, 8192);
+            sy_note_off(&s, note, 0);
+            samples(s, 2400);
+            return f;
+        };
+        const double e2 = freq(64, 2), em1 = freq(64, -1), cs2 = freq(61, 2), b3 = freq(71, 3);
+        sy_set_harm_offset(&s, 0);
+        save("harm_offset", a);
+        std::printf("  E4+2 -> %.2f Hz (G4 392.00), E4-1 -> %.2f (D4 293.66), C#4+2 -> %.2f (F4 349.23), "
+                    "B4+3 -> %.2f (E5 659.26)\n", e2, em1, cs2, b3);
+        check(std::fabs(e2 - 392.00) < 0.6 && std::fabs(em1 - 293.66) < 0.5, "E4 moves by degrees: +2 = G4, -1 = D4");
+        check(std::fabs(cs2 - 349.23) < 0.5, "C#4 (between degrees) + 2 degrees = F4");
+        check(std::fabs(b3 - 659.26) < 0.8, "B4 + 3 degrees = E5 (across the octave, in the key)");
+    });
+
     run("arp_offset", [&] {  // the note-offset CC moves a held note (scale degrees with scaleMap)
         set(s, "aTable", 4);
         set(s, "scaleMap", 1);
@@ -360,32 +385,32 @@ int main(int argc, char** argv) {
         sy_note_off(&s, 60, 0);
         samples(s, 2400);
         set(s, "scaleMap", 0);
-        set(s, "scale", 1);  // minor: degree 2 = 3 semitones above the root
+        set(s, "scale", 1);  // C minor
         sy_set_harm_offset(&s, 2);
-        sy_note_on(&s, 57, 100, 0);  // A3 chromatic, + a minor third = C4
+        sy_note_on(&s, 55, 100, 0);  // G3 + 2 degrees of C minor = Bb3
         samples(s, 6000);
         const double f2 = f0_zc(out, out.size() - 4096, 4096);
-        sy_note_off(&s, 57, 0);
+        sy_note_off(&s, 55, 0);
         samples(s, 2400);
         sy_set_harm_offset(&s, 0);
         set(s, "porta", 0.5);  // a long glide: a note that came with the trig jumps anyway
         set(s, "portaAlways", 1);
-        sy_note_on(&s, 57, 100, 0);
+        sy_note_on(&s, 55, 100, 0);
         samples(s, 64);           // one tick into the note: the trig's offset arrives
         sy_set_harm_offset(&s, 2);
         samples(s, 2400);
         const double f3 = f0_zc(out, out.size() - 2048, 2048);
-        sy_set_harm_offset(&s, -2); // held a while: glides (an old note), A3 - 4 semitones = F3
+        sy_set_harm_offset(&s, -2); // held a while: glides (an old note), G3 - 2 degrees = Eb3
         samples(s, 960);
         const double f4 = f0_zc(out, out.size() - 960, 960);
-        std::printf("  C4 + 4 degrees %.2f Hz (392.00), A3 + minor degree 2 %.2f Hz (261.63), "
-                    "young note jumps %.2f Hz (261.63), old note glides %.2f Hz (between 174.6 and 261.6)\n",
+        std::printf("  C4 + 4 degrees %.2f Hz (392.00), G3 + 2 degrees of C minor %.2f Hz (233.08), "
+                    "young note jumps %.2f Hz (233.08), old note glides %.2f Hz (between 155.6 and 233.1)\n",
                     f1, f2, f3, f4);
         check(std::fabs(f1 - 392.0) < 0.5, "offset 4 degrees moves the held note (scaleMap)");
-        check(std::fabs(f2 - 261.63) < 0.5, "without scaleMap: the degree's interval");
-        check(std::fabs(f3 - 261.63) < 0.8, "a note started with the trig takes the offset at once");
-        check(f4 > 180 && f4 < 255, "a held note glides to the new chord");
-        sy_note_off(&s, 57, 0);
+        check(std::fabs(f2 - 233.08) < 0.5, "without scaleMap: moved by degrees of the scale");
+        check(std::fabs(f3 - 233.08) < 0.8, "a note started with the trig takes the offset at once");
+        check(f4 > 160 && f4 < 228, "a held note glides to the new chord");
+        sy_note_off(&s, 55, 0);
         set(s, "porta", 0);
         set(s, "portaAlways", 0);
         sy_set_harm_offset(&s, 0);

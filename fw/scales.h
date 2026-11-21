@@ -23,6 +23,12 @@ int tuning_size(int t); /* steps per repetition */
 void scales_init(void); /* the tunings' step tables (soft-float log2, once) */
 /* pitch of degree d (relative to the root at MIDI 60 + root), semitones Q16 */
 int32_t scale_pitch_q16(int scale, int tuning, int root, int degree);
+/* a pitch moved by whole scale degrees, its distance above the degree at or below it kept (a note
+   between two degrees stays between the moved ones): diatonic transposition of MIDI notes */
+int32_t scale_shift_q16(int scale, int tuning, int root, int32_t pitch_q16, int degrees);
+/* degree d in 12-TET semitones from the root (the scale's steps as twelfths of its division;
+   no tuning, no init needed): for interval tests (the harmony generator's parallels) */
+int scale_semis12(int scale, int degree);
 
 #ifdef __cplusplus
 }

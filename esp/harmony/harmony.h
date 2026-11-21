@@ -7,17 +7,25 @@
  *               (1 3 6 -> 2 4 -> 5 7 -> back to the tonic only from 5 / 7, jumps forward allowed,
  *               3 never back to 1, 4 never back to 2, 6 never back to 1 or 3), and often stays
  *   melody      a seed of degrees grown by inversion, retrograde, transposition, shuffle and
- *               rotation of pieces of itself; each step it transposes the chord
- *   chords      thirds stacked on the function's degree (+ the melody), in four octaves of the
- *               scale; voiced as the arrangement of the new notes with the least movement from the
- *               last chord that has no parallel fifths or octaves
+ *               rotation of pieces of itself: the bass line (a bassetto), one note a step
+ *   chords      thirds stacked on the function's degree. With the melody on, the function is
+ *               picked among the chain's moves so that the bass note is its root, third or fifth
+ *               (root position, first, second inversion, in that preference); when no move fits,
+ *               the chain's choice stands and the bass bends to the nearest chord tone. Without
+ *               the melody the bass is the root. Voice 0 is the bass (in its octave nearest the
+ *               last bass note), the upper voices take the other chord tones, each in the octave
+ *               that moves least, above the bass and in order, avoiding parallel (and contrary)
+ *               fifths and octaves between any two voices and resolving the leading tone
  *   cadences    the last steps of a phrase lead to a cadence: authentic (5 or 7 -> 1), deceptive
- *               (5 -> 6) or half (ending on 5); never preparation straight to the tonic
+ *               (5 -> 6) or half (ending on 5), the bass on the roots; never preparation straight
+ *               to the tonic
+ *   any scale   degrees count in the selected scale: thirds are every other degree, functions 6
+ *               and 7 wrap in a five-note scale; intervals are judged in the scale's semitones
  *
  * Modes (harmony): 1 play, EV_SYN_NOTE (scale degrees: the synth maps them through its scale
- * and tuning) for the voices whose note changes; 2 offset, the chord's root (in degrees, within
- * half an octave of the key's root, + harmOctave) goes to the synth as EV_SYN_HOFS and is added
- * to its MIDI notes like noteOffset. The next chord's offset is sent a step ahead and the FPGA
+ * and tuning) for the voices whose note changes; 2 offset, the chord's root (in degrees, in the
+ * octave nearest the last offset and within one of the key's root, + harmOctave) goes to the
+ * synth as EV_SYN_HOFS and is added to its MIDI notes like noteOffset. The next chord's offset is sent a step ahead and the FPGA
  * applies it on the step itself, so the notes of that step already get it.
  *
  * Time: harmTrig 0, the FPGA's 32nd ticks (EV_TICK, while the transport plays), a chord step
@@ -47,6 +55,7 @@ struct harmony {
     int trig;                       /* 0 the beat, 1 the FPGA's trigs (synth note-ons) step it */
     float gate;
     int scale_n;                    /* degrees per octave of the synth's scale */
+    int scale;                      /* its index (fw/scales.c), for intervals in semitones */
     /* state */
     uint32_t rng;
     int playing, have_step;
@@ -54,8 +63,11 @@ struct harmony {
     uint32_t next_at, off_at;       /* the next chord step / gate end, in 32nds */
     int func;                       /* the current function degree 1..7 */
     int pos;                        /* chord step within the phrase */
-    int chord[HARM_VOICES];         /* degrees (0 .. 4 octaves) per voice */
-    int root;                       /* the chord's root degree (function + melody) */
+    int chord[HARM_VOICES];         /* degrees from the key's root per voice; voice 0 the bass */
+    int root;                       /* the chord's root, a degree within the octave */
+    int bass_pc;                    /* the bass note, a degree within the octave */
+    int bent;                       /* the bass left the melody for a chord tone (tests) */
+    int ofs;                        /* offset mode: the last chord's offset (before harmOctave) */
     int ahead;                      /* offset mode: the next chord's offset is out */
     uint32_t last_trig, trig_len;   /* trig mode: the last trig's step, the interval (32nds) */
     int have_trig;
