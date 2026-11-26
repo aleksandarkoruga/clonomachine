@@ -1,6 +1,7 @@
 #!/bin/bash
 # midimap-ui [start|stop]   start (default): run the MIDI map editor (host/midimap_web.py) if it
-#                           isn't running and open it in Brave. stop: end it, the board's console
+#                           isn't running and open it in Brave (without the board on USB: the
+#                           firmware's default map and the descriptions, sending off). stop: end it, the board's console
 #                           is free again for the other tools. The menu shortcuts "Sampler MIDI
 #                           Map" / "Sampler MIDI Map Stop" call this.
 D="$(cd "$(dirname "$0")/.." && pwd)"

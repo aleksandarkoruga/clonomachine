@@ -3,6 +3,9 @@
 
   .venv/bin/python3 host/midimap_web.py        then open http://localhost:8765
 
+Without the board (not on USB, or its console busy) it shows the firmware's default map and the
+parameters' descriptions, with "Send to board" off (--board: stop instead).
+
 Loads the board's active MIDI map (/midimap.json on its card), shows every page as a table of
 CC numbers and what they drive, lets you edit it and sends it back: the board checks it, keeps
 the old file as /midimap.json.bak, saves and uses the new one at once. With "live MIDI" on, the
@@ -155,9 +158,10 @@ class MockBoard:
     """--mock: the firmware's defaults (build/host/test_midimap prints them) and the control names
     from fw/midimap.c, random MIDI when live is on. For working on the page without the board."""
 
-    def __init__(self):
+    def __init__(self, fake_midi=True, reason=None):
         import random
         import subprocess
+        self.reason = reason  # set when it stands in for a board that isn't there
         root = os.path.dirname(HERE)
         exe = os.path.join(root, "build", "host", "test_midimap")
         subprocess.check_call(["gcc", "-std=c11", "-O2", "-I" + os.path.join(root, "fw"),
@@ -172,7 +176,7 @@ class MockBoard:
         self.random = random
 
         def fake():
-            while True:
+            while fake_midi:
                 time.sleep(0.15)
                 if not self.monitor:
                     continue
@@ -224,7 +228,8 @@ def make_handler(board):
                     with open(PAGE, "rb") as f:
                         return self.reply(200, f.read(), "text/html; charset=utf-8")
                 if self.path == "/api/map":
-                    return self.reply(200, {"map": board.get_map(), "names": board.get_names()})
+                    return self.reply(200, {"map": board.get_map(), "names": board.get_names(),
+                                            "noboard": getattr(board, "reason", None)})
                 if self.path == "/api/events":
                     return self.events()
                 self.reply(404, {"error": "not found"})
@@ -277,12 +282,27 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--mock", action="store_true", help="no board: its defaults, fake MIDI (for the page)")
+    ap.add_argument("--board", action="store_true", help="the board or nothing: no defaults without it")
     a = ap.parse_args()
-    board = MockBoard() if a.mock else Board()
-    try:
-        board.get_names()
-    except Exception as e:
-        sys.exit(f"the board doesn't answer on the console ({e}); is another tool holding it?")
+    if a.mock:
+        board = MockBoard()
+    else:
+        board = None
+        try:
+            board = Board()
+            board.get_names()
+        except Exception as e:
+            if board is not None:
+                try:
+                    board.f.close()
+                except Exception:
+                    pass
+            reason = ("the board isn't on USB" if "No USB device" in str(e)
+                      else f"the board's console doesn't answer ({e}); is another tool holding it?")
+            if a.board:
+                sys.exit(reason)
+            print(f"{reason}: showing the firmware's default map, nothing goes to a board", flush=True)
+            board = MockBoard(fake_midi=False, reason=reason)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(board))
 
     def stop(*_):  # host/midimap-ui stop: end like Ctrl-C (the board's MIDI monitor off)

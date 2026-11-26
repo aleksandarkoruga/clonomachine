@@ -548,17 +548,22 @@ function checks() {
   $("size").textContent = `${size} bytes`;
   $("warnings").innerHTML = "";
   for (const s of w) { const li = document.createElement("li"); li.textContent = s; $("warnings").append(li); }
-  $("send").disabled = !dirty();
+  $("send").disabled = !dirty() || !!noboard;
   if (dirty()) status("changed, not sent", "dirty");
 }
 
+let noboard = null; /* the server stands in for a missing board: defaults only, nothing sent */
 async function load() {
   status("loading from the board...");
   try {
     const r = await fetch("/api/map"); const j = await r.json();
     if (!r.ok) throw new Error(j.error);
-    model = j.map; names = j.names; loaded = fmt(model);
-    render(); status("as on the board", "ok");
+    model = j.map; names = j.names; loaded = fmt(model); noboard = j.noboard || null;
+    $("live").disabled = !!noboard;
+    render();
+    if (noboard) status("no board: " + noboard + ". The firmware's default map, not your card's; " +
+                        "Send is off (plug the board in and start the editor again)", "err");
+    else status("as on the board", "ok");
   } catch (e) { status("could not load: " + e.message, "err"); }
 }
 
