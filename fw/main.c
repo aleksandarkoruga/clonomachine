@@ -22,6 +22,7 @@
 #include "reverb.h"
 #include "usbh.h"
 #include "twister.h"
+#include "state.h"
 #include "synth.h"
 
 static struct slip g_slip_console;
@@ -116,7 +117,8 @@ static void help(void) {
          "rev [<control> <0..127>] (plate reverb: size decay damp diffusion wander return glide spread glideMode send0..2)\n"
          "esp [sim <0|1>] (link to the ESP32 cutter; sim: the PC stands in on this console) | cutter <0|1> (voice 0 played by the cutter / MIDI)\n"
          "midimap [reload|defaults] (MIDI pages from /midimap.json) | midiin <status> <d1> <d2> (hex, as from USB)"
-         "\nsynth [tables|params|scales|note <n>|deg <d>|off|<param> <value>] (the wavetable synth, MIDI channel 9)");
+         "\nsynth [tables|params|scales|note <n>|deg <d>|off|<param> <value>] (the wavetable synth, MIDI channel 9)"
+         "\nstate [save|defaults|on|off|dump|erase|unprotect] (the playing state kept in flash; UP held 2 s: defaults)");
     fputs("params:", stdout);
     for (int p = 0; p < P_NUM_PARAMS; ++p)
         printf(" %s", g_param_names[p]);
@@ -178,6 +180,7 @@ static void shell_line(char* line) {
     else if (!strcmp(c, "usb")) { usbh_status(); mapping_midi_status(); }
     else if (!strcmp(c, "usbdesc")) usbh_descriptors();
     else if (!strcmp(c, "twister")) twister_console(argc, argv);
+    else if (!strcmp(c, "state")) state_console(argc, argv);
     else if (!strcmp(c, "mmput") && argc > 1) mapping_midimap_put(argv[1], argc > 2 ? argv[2] : NULL);
     else if (!strcmp(c, "rev") && argc > 2) { reverb_knob(rk_of(argv[1]), atoi(argv[2])); reverb_status(); }
     else if (!strcmp(c, "rev")) reverb_status();
@@ -388,6 +391,7 @@ int main(void) {
     mapping_midimap_load();
     synth_init();
     reverb_init();
+    state_boot(); /* the state saved before the power went (UP held: the defaults) */
     usbh_init();
     samples_idle_hook = console_pump;  /* loader slices: dispatch events */
     samples_drain_hook = io_drain;      /* inside SD reads: buffer only */
@@ -408,6 +412,7 @@ int main(void) {
         PF(PF_LOADER, samples_poll());
         PF(PF_SLOTS, slots_service());
         PF(PF_SYNTH, synth_service());
+        state_poll();
     }
     return 0;
 }

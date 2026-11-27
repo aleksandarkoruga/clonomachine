@@ -36,6 +36,19 @@
 #include "slip.h"
 #include "slot.h"
 
+/* the cutter channel's CCs as last forwarded (value + 1, 0 none): the cutter keeps them on the
+   ESP, which forgets them when it restarts; they go again when the link comes up (fw/state.c
+   restores them after a power cycle, fw/twister.c shows them) */
+static uint8_t g_cutcc[128];
+static uint8_t g_cutch;
+static void cut_note(uint8_t st, uint8_t d1, uint8_t d2) {
+    if ((st & 0xF0) == 0xB0) {
+        g_cutcc[d1 & 127] = (uint8_t)((d2 & 127) + 1);
+        g_cutch = st & 0xF;
+    }
+}
+int esplink_cutter_cc(int cc) { return cc >= 0 && cc < 128 && g_cutcc[cc] ? g_cutcc[cc] - 1 : -1; }
+
 #ifdef CSR_ESP_UART_BASE
 
 #define LINK_TIMEOUT (2 * 48000)  /* samples without a hello: the link is down */
@@ -130,6 +143,9 @@ static int allowed(const struct smp_event* e, int path) {
             g.up = 1;
             g.version = (uint32_t)e->value;
             send_state();
+            for (int cc = 0; cc < 128; ++cc) /* the cutter's knobs as they were */
+                if (g_cutcc[cc])
+                    send1(EV_CC, g_cutch, (uint8_t)cc, (uint8_t)(g_cutcc[cc] - 1), 0);
         }
         return 0;
     case EV_BPM: case EV_START: case EV_STOP: case EV_CLOCK: case EV_TICK: case EV_OWNER:
@@ -236,6 +252,7 @@ void esplink_syn_trig(void) { send1(EV_SYN_TRIG, 0, 0, 0, 0); }
 
 void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2) {
     const uint8_t chan = st & 0xF;
+    cut_note(st, d1, d2);
     switch (st & 0xF0) {
     case 0x90: send1(d2 ? EV_NOTE_ON : EV_NOTE_OFF, chan, d1, d2, 0); break;
     case 0x80: send1(EV_NOTE_OFF, chan, d1, d2, 0); break;
@@ -267,7 +284,7 @@ void esplink_midi_tick(uint32_t x) { (void)x; }
 void esplink_transport(int start) { (void)start; }
 void esplink_owner(int slot, int cutter) { (void)slot; (void)cutter; }
 void esplink_base_buf(int buf) { (void)buf; }
-void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2) { (void)st; (void)d1; (void)d2; }
+void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2) { cut_note(st, d1, d2); }
 void esplink_syn_param(int p, int32_t v) { (void)p; (void)v; }
 void esplink_syn_trig(void) {}
 void esplink_status(void) { printf("esp: no ESP UART in this gateware\n"); }

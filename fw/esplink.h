@@ -14,6 +14,7 @@ void esplink_transport(int start);          /* start / stop, from any source    
 void esplink_owner(int slot, int cutter);   /* who plays the slot: the cutter or MIDI         */
 void esplink_base_buf(int buf);             /* voice 0's sample knob: the cutter's base sample */
 void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2); /* the cutter's MIDI channel */
+int esplink_cutter_cc(int cc);              /* its CC as last forwarded, -1 none (sent again at link-up) */
 void esplink_syn_param(int p, int32_t v);   /* a synth parameter the ESP needs (the harmony generator) */
 void esplink_syn_trig(void);                /* a harmony chord step trig (harmTrig)            */
 void esplink_status(void);                  /* console "esp"                                  */

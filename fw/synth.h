@@ -26,6 +26,8 @@ void synth_harm_transport(void);
 /* a parameter's knob (Q16 0..65536, include/synth_params.h), as MIDI and OSC set it (fw/twister.c) */
 int32_t synth_knob_get(int p);
 void synth_knob_set(int p, int32_t knob);
+/* fw/state.c after a power cycle: the presets and the morph first, then the other knobs */
+void synth_state_restore(int n, const int* p, const int32_t* knob);
 /* keep: the patch as it sounds over preset A or B (the morph's side; nothing in the middle), the
    morph then at that end; undo: the last keep's preset and morph back. 1 A / done, 2 B, 0 nothing,
    -1 failed (fw/twister.c's right side buttons, console "synth keep" / "synth undo") */

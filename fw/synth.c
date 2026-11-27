@@ -717,6 +717,21 @@ static void set_knob(int p, int32_t k) {
     after_param(p);
 }
 int32_t synth_knob_get(int p) { return g_on && p >= 0 && p < SP_NUM ? g_sy.knob[p] : 0; }
+/* fw/state.c: saved knobs (parameter p[i] = k[i]): the presets and the morph first, their files
+   read and the morph applied now, then every other knob over them (the tweaks never kept) */
+void synth_state_restore(int n, const int* p, const int32_t* k) {
+    if (!g_on)
+        return;
+    for (int i = 0; i < n; ++i)
+        if (p[i] == SP_PRESETA || p[i] == SP_PRESETB || p[i] == SP_PRESETMORPH)
+            sy_set_knob(&g_sy, p[i], k[i]);
+    g_pr_num[0] = g_pr_num[1] = -1;
+    g_pr_dirty = 1;
+    presets_service();
+    for (int i = 0; i < n; ++i)
+        if (p[i] >= 0 && p[i] < SP_NUM && p[i] != SP_PRESETA && p[i] != SP_PRESETB && p[i] != SP_PRESETMORPH)
+            set_knob(p[i], k[i]);
+}
 void synth_knob_set(int p, int32_t knob) {
     if (g_on && p >= 0 && p < SP_NUM)
         set_knob(p, knob);
@@ -1137,6 +1152,7 @@ void synth_init(void) {}
 void synth_service(void) {}
 void synth_bpm(uint32_t bpm_milli) { (void)bpm_milli; }
 int32_t synth_knob_get(int p) { (void)p; return 0; }
+void synth_state_restore(int n, const int* p, const int32_t* k) { (void)n, (void)p, (void)k; }
 void synth_knob_set(int p, int32_t knob) { (void)p, (void)knob; }
 void synth_midi(const struct mm_synth* pg, uint8_t st, uint8_t d1, uint8_t d2) { (void)pg, (void)st, (void)d1, (void)d2; }
 void synth_event(const struct smp_event* e) { (void)e; }

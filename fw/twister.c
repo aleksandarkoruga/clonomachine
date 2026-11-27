@@ -226,7 +226,6 @@ static struct {
                                 voice's curve); a new reading (the Machinedrum, a preset) replaces it */
 } g_e[NENC];
 
-static int8_t g_cut[16];     /* the cutter's CCs 16..31 as last sent (the ESP doesn't tell) */
 
 static inline uint32_t now(void) { return eng_status(SMP_SG_SAMPLES); }
 /* on a centre: a position read back through a voice's curve can be a few units off */
@@ -285,7 +284,7 @@ static int32_t get(const struct ctl* c) {
         return synth_knob_get(c->id);
     case TK_VOICE: return mapping_slot_get(c->voice, c->id);
     case TK_REV: return reverb_knob_value(c->id);
-    case TK_CUT: return g_cut[c->id & 15] < 0 ? 64 : g_cut[c->id & 15];
+    case TK_CUT: return esplink_cutter_cc(c->id) < 0 ? 64 : esplink_cutter_cc(c->id);
     default: return 0;
     }
 }
@@ -302,7 +301,6 @@ static void set(const struct ctl* c, int32_t x) {
     case TK_REV: reverb_knob(c->id, (int)x); break;
     case TK_CUT: {
         const int ch = mapping_cutter_channel();
-        g_cut[c->id & 15] = (int8_t)x;
         if (ch)
             esplink_forward_midi((uint8_t)(0xB0 | (ch - 1)), c->id, (uint8_t)x);
         break;
@@ -474,9 +472,7 @@ static void set_inst(int i) {
 void twister_attach(int on) {
     g_tw.on = on;
     if (on) {
-        memset(g_cut, -1, sizeof(g_cut));
-        g_tw.bank = 0;
-        cc_out(4, 0, 127); /* bank 1 */
+        cc_out(4, g_tw.bank, 127); /* its bank (1 after a power-up, or as saved: fw/state.c) */
         set_inst(g_tw.inst);
     }
 }
@@ -531,6 +527,15 @@ void twister_poll(void) {
         return;
     g_tw.poll_at = now();
     refresh();
+}
+
+void twister_state(int* inst, int* bank) {
+    *inst = g_tw.inst;
+    *bank = g_tw.bank;
+}
+void twister_state_set(int inst, int bank) {
+    g_tw.bank = bank & 3;
+    set_inst(inst);
 }
 
 void twister_console(int argc, char** argv) {

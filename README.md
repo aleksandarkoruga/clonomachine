@@ -249,6 +249,26 @@ tables, ..., tuning and the harmony generator; the editor and `midimap json` sho
 - Console: `usb`, `usbdesc`, `midimon 1` (decoded) / `2` (raw, timestamped) / `3` (raw incl.
   clock), `midimap [reload]`, `midiin <st> <d1> <d2>` (hex).
 
+## Playing state through power cycles
+
+The board has no shutdown, it gets unplugged, so it keeps its playing state on its own: every
+synth knob (presets A / B and the morph too, so tweaks never kept come back), each sampler
+voice's controls (bank and sample included), the reverb, the cutter channel's CCs (sent to the
+ESP when its link comes up), the Twister's instrument and bank, MIDI clock follow. About 5 s
+after the last change (at most every 30 s while things keep changing) it writes them to the
+board's SPI flash: a ring of 256 sectors in its last MB (`fw/state.c`, records in
+`fw/state_rec.c`: items keyed by name hashes, a sequence number and a CRC; the header page goes
+last and the record is read back). At boot the newest valid record comes back, so a write cut
+short by the power only loses that one save. Nothing goes to the SD card. A Machinedrum kit load
+still sends its own values over them.
+
+**Defaults:** hold **UP** while plugging in (or during the boot), or hold it for 2 s while it runs
+(it then reboots): an empty "defaults" record makes the next boots start from the defaults.
+Console `state` (status), `state save`, `state defaults`, `state on|off` (autosave), `state dump`,
+`state erase` (the whole area), `state unprotect` (if the flash's protection bits are set).
+`host/test_state.c` checks the records on the PC (writes cut at any byte, corrupt records, the
+ring wrapping).
+
 ## Behaviour notes (design decisions)
 
 - Grain engine = BufGrainPlay: "OLA stretch" and "granular" are only parameter values.
