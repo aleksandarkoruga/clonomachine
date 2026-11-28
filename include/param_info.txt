@@ -1,0 +1,148 @@
+# What a controller shows for a parameter: how its value reads and a line about it.
+# The E16 shows the value large and the line scrolling under the title (e16/README.md);
+# host/e16_sim.py reads this file, the board's E16 layer will be generated from it.
+#
+#   kind  name  format  [lo .. mid .. hi curve]  description
+#
+# kind: S synth (include/synth_params.h), V a sampler voice, R the reverb, C the cutter (its CC).
+# name: ? stands for a / b (the oscillators), # for 1..8 (envelopes, slots, LFOs, routes, macros).
+# format, the same rule everywhere: amounts in % (0..100), bipolar amounts in +-%, real units
+# where there are some (Hz, s, st semitones, ct cents, oct, dB, x a ratio, bars), counts as
+# numbers, choices by name ({a,b,c}; @warp @src @dst @scale @tuning @note @shape: firmware lists).
+# [..]: the natural range of a voice / reverb / cutter control for the simulator (the synth's are
+# in include/synth_params.h; the board has the real curves).
+
+V bufNum       n          [0 .. 127 lin]       Sample in the voice's bank; switches at once, the bank is in SDRAM. On the drums also the cutter's sample.
+V bank         n          [0 .. 127 lin]       Bank of the voice's folder; loads in the background while the old one plays.
+V rate         x          [-1 .. 1 .. 3 lin]   Playhead speed at the global tempo: 1 in time, 0.5 half speed, below 0 backwards.
+V pitch        st         [-24 .. 0 .. 24 lin] Pitch apart from the playhead speed.
+V gate         bars       [0.03125 .. 16 exp]  How long a note plays, in bars of the global tempo; a note-off can end it earlier.
+V volume       dB         [-40 .. 0 .. 12 lin] Volume on top of amp, the velocity's target; 0 dB at the centre.
+V amp          x          [0 .. 1 .. 2 lin]    Voice gain; the cutter plays its accents with it.
+V algo         {grains,phase voc} []           Time stretcher: grains, or the Bungee phase vocoder; a 5 ms crossfade between them.
+V repeats      n          [0 .. 126 lin]       Stutter: retriggers after each note, one every interval.
+V interval     s          [0 .. 0.25 cube]     Stutter: the time between its retriggers.
+V prob         %          [0 .. 1 lin]         Grains: the chance that a grain onset plays.
+V separation   %          [0 .. 1 lin]         Grains: jitter of the time to the next grain, up to 90 % either way.
+V overlap      x          [0.25 .. 16 exp]     Grains: how many overlap, new grains per grain length.
+V grainDur     s          [0.005 .. 0.5 exp]   Grains: the grain length.
+V randPos      %          [0 .. 1 cube]        Grains: random offset of each grain's read position, up to the whole sample.
+V randomPitch  +-%        [-1 .. 0 .. 1 lin]   Grains: random pitch per grain, up to two octaves either way at the ends.
+V pvTransient  on/off     []                   Phase vocoder: keep transients sharp.
+V tempoLock    on/off     []                   On: the loop is stretched to the global tempo. Off: its own speed, for melodies and one-shots.
+V bgAdvance    on/off     []                   On: a note starts from its position plus the file's own playhead, running in real time since Start.
+V envHold      on/off     []                   On: the gate stays open until the note-off.
+V noteMode     {grid,transients,snapped} []    Grid: notes spread over the sample. Transients: note k starts at transient k. Snapped: the grid moved to the nearest transient.
+V maxGrains    n          [1 .. 32 lin]        Grains: the most grains at once for this voice.
+V out          {left,right,both} []            The voice's output.
+V cutter       {cutter,MIDI} []                Drums: the ESP32 break cutter plays the voice, or MIDI does.
+V fxSend       %          [0 .. 1 lin]         Send into the plate reverb, which comes back on the right output.
+
+R size         s          [0.0001 .. 0.04 lin] Plate size: the length of its 16 waveguide rails.
+R decay        s          [0.1 .. 30 exp]      Decay time of the lows (T60).
+R damp         %          [0 .. 1 lin]         High damping: at 100 the treble dies 1024 times faster than the lows.
+R diffusion    %          [0 .. 1 lin]         Spread of the rail lengths around the size: denser, less metallic.
+R wander       %          [0 .. 1 lin]         Slow random movement of the rail lengths.
+R return       %          [0 .. 1.5 lin]       Reverb level on the right output.
+R glide        s          [0.001 .. 10 exp]    How long the rails take to reach new lengths after size or diffusion change.
+R spread       x          [0 .. 2 lin]         Each rail glides at its own speed: the spread of the glide times.
+R glideMode    {lag,constant} []               Glide shape: an exponential lag, or a constant speed.
+
+C 16           %          [0 .. 1 lin]         How far the cuts move away from the loop.
+C 17           %          [0 .. 1 lin]         How many 16ths of a bar get a hit, up to all 16, varied per phrase.
+C 18           %          [0 .. 1 lin]         Low: hits on the strong positions of the bar. High: on the weak ones.
+C 19           %          [0 .. 1 lin]         How much a strong position protects the loop from the cuts.
+C 20           %          [0 .. 1 lin]         Tension over the phrase: low rises early, high surges late.
+C 21           %          [0 .. 1 lin]         The family of moves the cuts favour: 0 edits, 33 rolls, 66 tape, 100 texture.
+C 22           %          [0 .. 1 lin]         The phrase's ending, where the loop runs, fills or drops out.
+C 23           %          [0 .. 1 lin]         0: new dice every phrase. 100: the same phrase again.
+C 24           %          [0 .. 1 lin]         A wider choice of moves and more abrupt changes of the conductor.
+C 25           bars       [1 .. 127 lin]       Phrase length, from the next phrase.
+C 26           n          [1 .. 8 lin]         Phrases in a section of the conductor's form.
+C 27           n          [0 .. 127 lin]       The most drops and staccato gaps in a phrase; 127 no limit.
+C 28           {drum page,may switch} []       Only the sample the drum page picks, or the cutter may swap to its neighbours.
+C 29           %          [0 .. 1 lin]         How many hits come from the re-arranged loop instead of where the loop would be.
+C 30           {straight,edits,jungle,drill,tape,v13,texture} [] Sets every knob of the cutter, on a change of preset only.
+
+S ?On          on/off                          Oscillator on.
+S ?Table       n                               Wavetable in the bank; loads in the background while the old one plays.
+S ?Bank        n                               Bank of 128 wavetables on the card.
+S ?Level       %                               The oscillator's level.
+S ?Oct         oct                             Octave of the oscillator.
+S ?Semi        st                              Semitones of the oscillator.
+S ?Fine        ct                              Fine tuning of the oscillator.
+S ?Pos         %                               Position in the wavetable: which frame plays.
+S ?Warp        @warp                           First warp: sync, bend, PWM, asym, flip, mirror, quantize, odd/even, FM, AM, RM ...
+S ?WarpAmt     %                               How much of the first warp.
+S ?Warp2       @warp                           Second warp, after the first.
+S ?Warp2Amt    %                               How much of the second warp.
+S ?Unison      n                               Unison voices of the oscillator, 1 to 4.
+S ?Detune      %                               Unison detune: the outer pair up to 2 semitones either way.
+S ?Blend       %                               Unison: the centre voice against the side voices.
+S ?Smooth      on/off                          Crossfade between the table's frames as the position moves.
+S ?Phase       %                               The oscillator's start phase at a note.
+S ?Rand        %                               Random start phase; at 100 it runs free.
+S ?Filt        on/off                          Through the filter, or around it.
+S subOn        on/off                          Sub oscillator on.
+S subLevel     %                               The sub oscillator's level.
+S subOct       oct                             The sub oscillator's octave below the note.
+S subShape     {sine,triangle}                 The sub oscillator's shape.
+S noiseOn      on/off                          Noise on.
+S noiseLevel   %                               The noise level.
+S subFilt      on/off                          The sub through the filter, or around it.
+S noiseFilt    on/off                          The noise through the filter, or around it.
+S volume       dB                              The synth's volume; 0 dB is the old full level, up to +6 dB.
+S pitch        st                              Pitch of the whole synth.
+S noteOffset   n                               Added to every incoming note, held ones too; an LFO on it is an arpeggiator. Degrees with scale map.
+S mono         on/off                          One voice instead of three.
+S legato       on/off                          Mono: a note played over a held one glides and keeps the envelopes running.
+S porta        s                               Glide time between notes.
+S portaAlways  on/off                          Glide on every note, not only on legato ones.
+S bendRange    st                              Pitch bend range.
+S arpRetrig    on/off                          A change of the note offset restarts the envelopes.
+S cutoff       Hz                              The filter's cutoff.
+S res          q                               The filter's resonance.
+S drive        %                               The filter's input gain, 1 to 8 times.
+S filtKey      %                               Key tracking: at 100 the cutoff follows the note, an octave per octave.
+S morphX       %                               Morph between the four filter slots, left to right.
+S morphY       %                               Morph between the four filter slots, bottom to top.
+S filtOn       on/off                          The filter on.
+S slot#        {SVF,Moog,TB-303}               Model of filter slot #: a clean SVF, the Moog ladder or the TB-303's.
+S slot#Type    {LP,BP,HP,notch}                Response of filter slot # when it's the SVF.
+S slot#Oct     oct                             Slot #'s cutoff offset from the cutoff.
+S env1A        s                               Amplitude envelope: attack.
+S env1H        s                               Amplitude envelope: hold at the top before the decay.
+S env1D        s                               Amplitude envelope: decay.
+S env1S        %                               Amplitude envelope: sustain level.
+S env1R        s                               Amplitude envelope: release.
+S env#A        s                               Envelope #: attack (a mod source).
+S env#H        s                               Envelope #: hold at the top before the decay.
+S env#D        s                               Envelope #: decay.
+S env#S        %                               Envelope #: sustain level.
+S env#R        s                               Envelope #: release.
+S macro#       %                               Macro #: a mod source to route anywhere.
+S lfo#Shape    @shape                          LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold; between them a crossfade.
+S lfo#Rate     Hz                              LFO #'s speed; synced: cycles per beat.
+S lfo#Sync     on/off                          LFO # follows the clock: its rate in cycles per beat, powers of two.
+S lfo#Mode     {per note,one cycle,free}       LFO # restarts with each note, runs one cycle, or runs free.
+S lfo#Rise     s                               LFO #'s fade-in after its delay.
+S lfo#Delay    s                               Time before LFO # starts after a note.
+S lfo#Phase    %                               LFO #'s start phase.
+S mod#Src      @src                            Route #'s source.
+S mod#Dst      @dst                            Route #'s destination.
+S mod#Amt      +-%                             Route #'s amount, either way.
+S harmony      {off,play,offset}               Harmony generator: off, play the chords, or add the chord's root to the MIDI notes.
+S harmTrig     {beat,notes}                    Chords step on the beat, or on every n-th note-on on the synth channel.
+S harmBeats    n                               Beats, or note-ons, per chord step.
+S harmPhrase   n                               Chord steps per phrase; a cadence ends each phrase.
+S harmOctave   oct                             Octave of the chords.
+S harmVoices   n                               Voices of the chords; 1: the bass alone.
+S harmGate     %                               Chord note length, of the step; 100 is legato.
+S harmVel      n                               Velocity of the chord notes.
+S harmMelody   on/off                          The melody, the bass line, moves the chords.
+S harmSeed     n                               A new melody from this seed.
+S scale        @scale                          The scale; with scale map consecutive keys are its degrees.
+S tuning       @tuning                         The tuning the scale plays in.
+S root         @note                           The note key 60 plays.
+S scaleMap     on/off                          Consecutive MIDI keys are consecutive degrees of the scale.
+S fxSend       %                               The synth's send into the plate reverb.

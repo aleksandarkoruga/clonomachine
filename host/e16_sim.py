@@ -27,7 +27,7 @@ import twister_layout as tl  # noqa: E402
 
 BUILD = os.path.join(ROOT, "build", "e16_sim")
 SX = [0xF0, 0x7D, 0x43, 0x4C]
-HELLO, PAGE, CTRL, VALUE, NOTE, CONFIG, BEAT = 1, 2, 3, 4, 6, 7, 8
+HELLO, PAGE, CTRL, VALUE, DESC, NOTE, CONFIG, BEAT = 1, 2, 3, 4, 5, 6, 7, 8
 F_ON, F_BIPOLAR = 1, 2
 STYLE = {"PITCH": 1, "VOLUME": 2, "TIME": 3}  # dim, blink, breathe (as on the Twister)
 
@@ -119,49 +119,157 @@ def fmt(x):
     return f"{x:.2f}"
 
 
-class Control:
-    """one control as the stand-in keeps it"""
+NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+SHAPES = ["sine", "tri", "saw dn", "saw up", "square", "S&H"]
 
-    def __init__(self, c, voice, sp, sd, mt, rk, tys):
-        self.c = c
+
+def lists():
+    """the firmware's names for @warp @src @dst @scale @tuning"""
+    w = re.search(r'static const char\* n\[\] = \{(.*?)\};', tl.read("model/synth_warp.h"), re.S).group(1)
+    sh = tl.read("include/synth_params.h")
+    src = re.findall(r"S\(\w+, (\w+)\)", re.search(r"#define SYNTH_SOURCES\(S\)(.*?)\n#define", sh, re.S).group(1))
+    dst = ["none"] + re.findall(r"\d+ (\w+)", re.search(r"mod destinations.*?order:(.*?)\*/", sh, re.S).group(1))
+    sc = tl.read("fw/scales.c")
+    tab = lambda var: re.findall(r'^\s*\{"([^"]+)"', re.search(var + r"\[\]\s*=\s*\{(.*?)\n\};", sc, re.S).group(1), re.M)
+    return {"warp": re.findall(r'"([^"]*)"', w), "src": src, "dst": dst, "scale": tab("g_scales"),
+            "tuning": tab("g_tunings"), "note": NOTES}
+
+
+def param_info():
+    """include/param_info.txt: [(kind, name regex, format, sim range, description)]"""
+    out = []
+    for line in tl.read("include/param_info.txt").splitlines():
+        m = re.match(r"^([SVRC])\s+(\S+)\s+(\{[^}]*\}|\S+)\s*(\[[^\]]*\])?\s*(.*)$", line)
+        if not m:
+            continue
+        k, name, f, rng, desc = m.groups()
+        rx = "^" + re.escape(name).replace("\\?", "[ab]").replace("\\#", r"\d") + "$"
+        sim = None
+        if rng and rng.strip("[] "):
+            parts = rng.strip("[]").split()
+            nums = [float(x) for x in parts if x not in ("..", "lin", "exp", "cube")]
+            sim = (nums, parts[-1] if parts[-1] in ("lin", "exp", "cube") else "lin")
+        out.append((k, re.compile(rx), f, sim, desc))
+    return out
+
+
+def unit_text(f, x, L):
+    """a natural value as the format says: the same rule for every parameter"""
+    if f.startswith("{"):
+        ch = f.strip("{}").split(",")
+        return ch[max(0, min(len(ch) - 1, int(round(x))))]
+    if f.startswith("@"):
+        if f == "@shape":
+            k = max(0.0, min(5.0, x))
+            lo = int(k)
+            return SHAPES[lo] if k - lo < 0.05 or lo == 5 else f"{SHAPES[lo]}>{SHAPES[lo + 1]}" if k - lo < 0.95 else SHAPES[lo + 1]
+        names = L[f[1:]]
+        return names[max(0, min(len(names) - 1, int(round(x))))]
+    sg = lambda v, d=0: (f"{v:+.{d}f}" if abs(v) > 1e-9 else f"{0:.{d}f}")
+    if f == "on/off":
+        return "on" if x >= 0.5 else "off"
+    if f == "%":
+        return f"{x * 100:.0f}"
+    if f == "+-%":
+        return sg(x * 100)
+    if f == "n":
+        return str(int(round(x)))
+    if f == "Hz":
+        return f"{x / 1000:.2f}k Hz" if x >= 1000 else f"{x:.0f} Hz" if x >= 100 else f"{x:.1f} Hz" if x >= 10 else f"{x:.2f} Hz"
+    if f == "s":
+        return f"{x:.2f} s" if x >= 1 else f"{x * 1000:.0f} ms" if x >= 0.01 else f"{x * 1000:.1f} ms"
+    if f == "st":
+        return sg(x, 0 if abs(x - round(x)) < 0.05 else 1) + " st"
+    if f == "ct":
+        return sg(x) + " ct"
+    if f == "oct":
+        return sg(x, 0 if abs(x - round(x)) < 0.05 else 1) + " oct"
+    if f == "x":
+        return f"{x:.2f}x"
+    if f == "dB":
+        if x <= -40:
+            return "-inf dB"
+        return sg(x, 1) + " dB"
+    if f == "q":
+        return f"Q {x:.2f}"
+    if f == "bars":
+        return f"{x:.0f} bars" if x >= 2 else f"{x:.2f} bar" if x != 1 else "1 bar"
+    return fmt(x)
+
+
+class Control:
+    """one control as the stand-in keeps it: the natural value, its text by include/param_info.txt"""
+
+    def __init__(self, c, voice, sp, sd, mt, rk, tys, info, L):
+        self.c, self.L = c, L
         lab = tl.label(c, voice, sp, mt, rk)
         self.on = lab is not None
         self.name, note = lab if lab else ("", "")
-        self.steps, self.bipolar, self.kind = 0, False, None
+        self.steps, self.bipolar, self.kind, self.sim = 0, False, None, None
         k = c[0] if c else None
         self.key = (k, c[1], c[2] if k == "VS" else voice if k == "V" else None) if c else None
         ty = tys.get(("V" if k == "VS" else k, c[1])) if c else None
         self.style = STYLE.get(ty, 0)
-        self.pos = 0.0
+        self.pos, self.fmt, self.desc = 0.0, "%", ""
         if not self.on:
             return
+        kind = {"S": "S", "V": "V", "VS": "V", "R": "R", "C": "C"}[k]
+        look = sp[c[1]][0] if k == "S" else mt.get(c[1], c[1].lower()) if kind == "V" else \
+            rk.get(c[1], c[1].lower()) if k == "R" else str(c[1])
+        for ik, rx, f, sim, desc in info:
+            if ik == kind and rx.match(look):
+                self.fmt, self.sim, self.desc = f, sim, desc
+                break
         if k == "S":
-            name, kind, lo, hi = sp[c[1]]
-            self.kind, self.lo, self.hi = kind, lo, hi
-            d = sd.get(c[1], lo)
-            if kind == "SK_INT":
+            name, skind, lo, hi = sp[c[1]]
+            self.kind, self.lo, self.hi = skind, lo, hi
+            if skind == "SK_INT":
                 self.steps = int(hi - lo) + 1
-            self.bipolar = kind != "SK_INT" and lo < 0 < hi
-            self.pos = self.unnatural(d)
+            self.bipolar = skind != "SK_INT" and lo < 0 < hi
+            if self.fmt == "dB":  # the synth's volume is a gain: 0 dB at 1
+                self.bipolar = False
+            self.pos = self.unnatural(sd.get(c[1], lo))
         else:
-            if "steps" in note and k != "R":
-                self.steps = 8
-            if note.startswith("detent"):
+            nchoice = len(self.fmt.strip("{}").split(",")) if self.fmt.startswith("{") else 2 if self.fmt == "on/off" else 0
+            if nchoice:
+                self.steps = nchoice
+            elif self.sim and self.fmt in ("n", "bars") and self.sim[1] == "lin":
+                self.steps = int(self.sim[0][-1] - self.sim[0][0]) + 1
+            if self.sim and len(self.sim[0]) == 3:
                 self.bipolar, self.pos = True, 0.5
-            if note == "switch":
-                self.steps = 2
+        if k == "S" and self.fmt.startswith("@") and self.fmt[1:] in L:  # the list's own length
+            self.steps = min(self.steps, len(L[self.fmt[1:]])) if self.steps else 0
+        self.count = self.steps  # whole values: a detent each (the ring shows sections up to 16)
         if self.steps > 127:
             self.steps = 0
 
     def natural(self, k):
-        lo, hi = self.lo, self.hi
-        if self.kind == "SK_EXP" and lo > 0:
+        if self.count and not self.kind and not self.sim:
+            return round(k * (self.count - 1))
+        if self.kind:
+            lo, hi = self.lo, self.hi
+            if self.kind == "SK_EXP" and lo > 0:
+                return lo * (hi / lo) ** k
+            if self.kind == "SK_CUBE":
+                return lo + (hi - lo) * k ** 3
+            if self.kind == "SK_INT":
+                n = self.count if getattr(self, "count", 0) else int(hi - lo) + 1
+                return lo + round(k * (n - 1))
+            return lo + k * (hi - lo)
+        if self.steps and not self.sim:
+            return round(k * (self.steps - 1))
+        if not self.sim:
+            return k
+        nums, curve = self.sim
+        if len(nums) == 3:
+            lo, mid, hi = nums
+            return lo + (mid - lo) * k * 2 if k < 0.5 else mid + (hi - mid) * (k - 0.5) * 2
+        lo, hi = nums
+        if curve == "exp" and lo > 0:
             return lo * (hi / lo) ** k
-        if self.kind == "SK_CUBE":
+        if curve == "cube":
             return lo + (hi - lo) * k ** 3
-        if self.kind == "SK_INT":
-            return round(lo + k * (hi - lo))
-        return lo + k * (hi - lo)
+        return round(lo + k * (hi - lo)) if self.steps else lo + k * (hi - lo)
 
     def unnatural(self, x):
         lo, hi = self.lo, self.hi
@@ -175,8 +283,8 @@ class Control:
         return min(max(k, 0.0), 1.0)
 
     def turn(self, d, coarse):
-        if self.steps:
-            n = self.steps
+        if self.count:
+            n = self.count
             st = round(self.pos * (n - 1)) + (d * 4 if coarse else d)
             self.pos = min(max(st, 0), n - 1) / (n - 1)
         else:
@@ -186,11 +294,10 @@ class Control:
         return int(round(self.pos * 16383))
 
     def text(self):
-        if self.kind:
-            return fmt(self.natural(self.pos))
-        if self.steps:
-            return str(round(self.pos * (self.steps - 1)))
-        return str(round(self.pos * 127))
+        x = self.natural(self.pos)
+        if self.fmt == "dB" and self.kind:  # a gain
+            x = 20 * math.log10(x) if x > 0.01 else -99
+        return unit_text(self.fmt, x, self.L)[:12]
 
 
 class Board:
@@ -202,13 +309,14 @@ class Board:
         sp, sd = tl.synth_params(), synth_defaults()
         mt, rk = tl.names("mm_target_names"), tl.names("rk_names")
         tys = tl.types(tl.read("fw/twister.c"))
+        info, L = param_info(), lists()
         self.ctl = {}  # key -> Control, shared where a parameter is shared
         self.pages = []  # per instrument: list of pages, each 16 Controls
         for name, r, g, b, voice, lay in self.insts:
             v = voice if lay == "L_VOICE" else name
             cs = []
             for c in self.lays[lay]:
-                ctl = Control(c, v, sp, sd, mt, rk, tys)
+                ctl = Control(c, v, sp, sd, mt, rk, tys, info, L)
                 if ctl.on:
                     ctl = self.ctl.setdefault(ctl.key, ctl)
                 cs.append(ctl)
@@ -234,6 +342,8 @@ class Board:
         self.sx(CTRL, [pg, i, flags, c.steps, c.style] + list(rgb) + self.s(label or grid_label(c.name), 6) +
                 self.s(name or display_name(c.name), 20))
         self.sx(VALUE, [pg, i, c.v14() >> 7, c.v14() & 127] + self.s(c.text(), 12))
+        if c.desc:
+            self.sx(DESC, [pg, i] + self.s(c.desc, 120))
 
     def send_page(self):
         name, r, g, b = self.insts[self.inst][:4]
@@ -404,6 +514,7 @@ def demo(path):
         sim.input({"t": "turn", "i": 12, "d": 1}); run(60)  # scale
     for _ in range(9):
         sim.input({"t": "turn", "i": 5, "d": 1}); run(60)  # voices
+    run(900)  # its line has started to scroll
     png(sim, path)
     print(path)
 

@@ -21,7 +21,8 @@ do. It never writes its own flash, so the official firmware's scenes stay on it.
 
 ## The screen and the rings
 - **Top line:** the page's title.
-- **Under it:** the control last touched, its name and its value large, or a status line from the board.
+- **Under it:** what the control last touched does, scrolling when it's longer than the line, and its value large; or a status line from the board.
+  The name isn't repeated: the touched label is already inverted.
 - **Lower half:** the 16 labels as the encoders sit, each with its value as a thin bar. The touched one is inverted.
 - **Rings:** the control's colour, a dim track and the value over it:
   - from the middle for a bipolar control;
@@ -36,6 +37,14 @@ do. It never writes its own flash, so the official firmware's scenes stay on it.
   - The cutter's switch is on the cutter page.
 - **What the Machinedrum plays is left out:** the synth's live controls, presets A / B and their morph.
 - **Names leave out the category the page already gives.** On the harmony page `harmTrig` is "trig". The grid labels get at most 6 characters.
+
+**Values read by one rule** (`include/param_info.txt`, which also holds every control's description):
+- amounts in % (0 to 100), bipolar ones from −100 to +100;
+- real units where there are some: Hz, ms / s, semitones, cents, octaves, dB, ×, bars;
+- counts as numbers;
+- choices by name: warps, mod sources, scales, filter models.
+
+No raw 0..127.
 
 ## Building and installing
 ```bash

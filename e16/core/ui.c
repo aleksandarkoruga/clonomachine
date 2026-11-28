@@ -1,8 +1,9 @@
 /* The E16's side of the link: see ui.h and e16/proto.h.
  *
- * The screen: the title on the top line; under it the control last touched, its full name and
- * its value large (or a status line from the board); the lower half is the 16 labels as the
- * encoders sit, 4 by 4, each with its value as a thin bar under it, the touched one inverted.
+ * The screen: the title on the top line; under it what the control last touched does (scrolling
+ * when it's longer than the line) and its value large, or a status line from the board; the lower
+ * half is the 16 labels as the encoders sit, 4 by 4, each with its value as a thin bar under it,
+ * the touched one inverted (its label is its name: the line under the title doesn't repeat it).
  * Holding Shift shows page 1 (the board fills it: instruments, banks) if the board sent one.
  *
  * The rings: the control's colour, a dim track all around and the value lit over it: from the
@@ -30,6 +31,7 @@ struct ctl {
     uint8_t flags, steps, style, r, g, b, mark_on;
     uint16_t v, mark;
     char label[E16_LABEL_MAX + 1], name[E16_NAME_MAX + 1], text[E16_TEXT_MAX + 1];
+    char desc[E16_DESC_MAX + 1];
 };
 struct page {
     uint8_t set, r, g, b;
@@ -41,7 +43,7 @@ static struct {
     ui_send_fn send;
     struct page p[E16_PAGES];
     int usb, hello, shift, focus, focus_page, reply;
-    uint32_t touch_ms, note_until, beat_ms, beat_len;
+    uint32_t touch_ms, note_until, beat_ms, beat_len, scroll_ms;
     char note[E16_NOTE_MAX + 1];
     uint8_t bright, accel, focus_tenths;
     uint32_t step_ms[E16_ENCODERS];
@@ -143,6 +145,13 @@ void ui_rx(const uint8_t* m, int len, uint32_t ms) {
             memcpy(c->text, text, sizeof(text));
         break;
     }
+    case E16_DESC: {
+        const int pg = byte(&p, end), i = byte(&p, end);
+        struct ctl* c = ctl_at(pg, i);
+        if (!c || str(&p, end, c->desc, E16_DESC_MAX, 0))
+            return;
+        break;
+    }
     case E16_NOTE: {
         const int t = byte(&p, end);
         if (t < 0 || str(&p, end, u.note, E16_NOTE_MAX, 0))
@@ -191,7 +200,11 @@ void ui_usb(int connected, uint32_t ms) {
     }
 }
 
-static void touch(int enc, uint32_t ms) { u.focus = enc, u.focus_page = shown(), u.touch_ms = ms; }
+static void touch(int enc, uint32_t ms) {
+    if (enc != u.focus || u.focus_page != shown())
+        u.scroll_ms = ms; /* another control: its line starts from the beginning */
+    u.focus = enc, u.focus_page = shown(), u.touch_ms = ms;
+}
 
 static void queue(uint8_t a, uint8_t b, uint8_t c) {
     if (u.qn >= QN)
@@ -311,6 +324,22 @@ static void centred(uint8_t fb[UI_PAGES][UI_WIDTH], int pg, const char* s, int s
     text(fb, pg, w >= UI_WIDTH ? 0 : (UI_WIDTH - w) / 2, s, scale, 0, UI_WIDTH);
 }
 
+/* a line on page pg: as it is when it fits, else scrolling round (a pause at the start) */
+#define SCROLL_PX_S 40
+#define SCROLL_WAIT 900
+#define SCROLL_GAP 30
+static void scroll(uint8_t fb[UI_PAGES][UI_WIDTH], int pg, const char* s, uint32_t ms) {
+    const int w = text_w(s, 1);
+    if (w <= UI_WIDTH) {
+        text(fb, pg, 0, s, 1, 0, UI_WIDTH);
+        return;
+    }
+    const uint32_t t = ms - u.scroll_ms;
+    const int off = t < SCROLL_WAIT ? 0 : (int)((t - SCROLL_WAIT) * SCROLL_PX_S / 1000 % (uint32_t)(w + SCROLL_GAP));
+    text(fb, pg, -off, s, 1, 0, UI_WIDTH);
+    text(fb, pg, -off + w + SCROLL_GAP, s, 1, 0, UI_WIDTH);
+}
+
 static void value_text(const struct ctl* c, char* out) {
     if (c->text[0]) {
         strcpy(out, c->text);
@@ -347,7 +376,7 @@ void ui_screen(uint8_t fb[UI_PAGES][UI_WIDTH], uint32_t ms) {
         const struct ctl* c = &P->c[u.focus];
         char v[E16_TEXT_MAX + 6];
         value_text(c, v);
-        text(fb, 1, 0, c->name, 1, 0, UI_WIDTH);
+        scroll(fb, 1, c->desc, ms);
         centred(fb, 2, v, 2);
     }
 
