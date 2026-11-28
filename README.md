@@ -256,7 +256,7 @@ synth knob (presets A / B and the morph too, so tweaks never kept come back), ea
 voice's controls (bank and sample included), the reverb, the cutter channel's CCs (sent to the
 ESP when its link comes up), the Twister's instrument and bank, MIDI clock follow. About 5 s
 after the last change (at most every 30 s while things keep changing) it writes them to the
-board's SPI flash: a ring of 256 sectors in its last MB (`fw/state.c`, records in
+board's SPI flash: a ring of 256 sectors at 13 MB, below the top 2 MB its protection bits cover (`fw/state.c`, records in
 `fw/state_rec.c`: items keyed by name hashes, a sequence number and a CRC; the header page goes
 last and the record is read back). At boot the newest valid record comes back, so a write cut
 short by the power only loses that one save. Nothing goes to the SD card. A Machinedrum kit load

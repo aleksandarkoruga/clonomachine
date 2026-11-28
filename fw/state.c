@@ -6,8 +6,9 @@
  * instrument and bank, MIDI clock follow. A Machinedrum kit load sends its own values over them,
  * as before.
  *
- * Where: a ring of 4 KB sectors at the top of the board's 16 MB SPI flash (above the bitstream
- * and the firmware; the code writes nowhere else), one record per sector (fw/state_rec.c: items
+ * Where: a ring of 4 KB sectors in the board's 16 MB SPI flash at 13 MB (above the bitstream and
+ * the firmware, below the top 2 MB that this unit's status register protects; the code writes
+ * nowhere else), one record per sector (fw/state_rec.c: items
  * keyed by name hashes, sequence number, CRC). At boot the newest valid record is restored; a
  * write cut short by the power fails its CRC and the one before stands.
  *
@@ -41,7 +42,7 @@
 #include "synth_ctl.h"
 #include "twister.h"
 
-#define ST_BASE 0xF00000u  /* the last MB of the 16 MB flash */
+#define ST_BASE 0xD00000u  /* 13..14 MB: below the top 2 MB the flash's protection bits cover here */
 #define ST_SLOTS 256
 #define QUIET (5 * 48000)  /* samples unchanged before a save */
 #define LONGEST (30 * 48000)
@@ -117,6 +118,17 @@ static int fl_page(uint32_t a, const uint8_t* d, int n) { /* within one 256-byte
         sf_x(d[i]);
     sf_end();
     return 0;
+}
+/* the status register's block protection (top-down, IS25LP128: BP n = the top 64 KB << (n - 1),
+   8 and up treated as all): 1 when it reaches the area */
+static int area_protected(uint8_t sr) {
+    const int bp = (sr >> 2) & 15;
+    if (!bp)
+        return 0;
+    if (bp >= 8)
+        return 1;
+    const uint32_t start = 0x1000000u - (0x10000u << (bp - 1));
+    return ST_BASE + ST_SLOTS * ST_SECTOR > start;
 }
 static int fl_wait(uint32_t max_ms) { /* blocking (boot, defaults) */
     const uint32_t t0 = now();
@@ -334,7 +346,7 @@ void state_boot(void) {
     hashes();
 #if HAVE_FLASH
     const uint8_t sr = sf_status();
-    g.protect = (sr & 0x3C) != 0;
+    g.protect = area_protected(sr);
     uint32_t seq = 0;
     const int s = st_scan(ST_SLOTS, fl_read, g_rec, &seq);
     g.ok = 1;
@@ -356,7 +368,7 @@ void state_boot(void) {
     } else
         printf("state: nothing saved yet\n");
     if (g.protect)
-        printf("state: the flash is write-protected (status %02x): no saving; console \"state unprotect\"\n", sr);
+        printf("state: the flash's protection (status %02x) covers the area: no saving; console \"state unprotect\"\n", sr);
 #else
     printf("state: no SPI flash master in this gateware: not kept\n");
 #endif
@@ -426,7 +438,7 @@ void state_console(int argc, char** argv) {
         sf_x((uint8_t)(sr & ~0x3C));
         sf_end();
         fl_wait(100);
-        g.protect = (sf_status() & 0x3C) != 0;
+        g.protect = area_protected(sf_status());
         printf("state: flash status %02x -> %02x\n", sr, sf_status());
         return;
     }
