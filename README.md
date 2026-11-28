@@ -12,7 +12,8 @@ cutter on the on-board ESP32, USB-MIDI, VexRiscv/LiteX SoC, SD sample library, O
 ```
 
 `tools/`, `.venv/`, `deps/` (LiteX git clones) and `build/` are not versioned; the LiteX
-revisions in use are pinned in `deps.lock`.
+revisions in use are pinned in `deps.lock`, and so is OXI's E16 SDK (the controller's firmware,
+[e16/](e16/README.md); its Arm compiler is in `tools/` too).
 
 ## Layout
 
@@ -207,7 +208,8 @@ centred parameters (a voice's rate, pitch, amp and volume at 1, the synth's bipo
 hold at the centre for a few steps. After a bank or instrument change the encoder with the
 bank's number blinks. The right top button keeps the synth's patch (`synth keep`, below), the
 right bottom one undoes it. Console `twister` (status, `fine` / `coarse` ticks
-for a whole range, `in` to feed it a message). MIDI pages from **`/midimap.json`** on the card (written with the
+for a whole range, `in` to feed it a message). The **OXI E16** takes over from it with our own
+firmware ([e16/](e16/README.md), in progress: the E16's side and a PC simulator so far). MIDI pages from **`/midimap.json`** on the card (written with the
 defaults when missing; edit on a PC, `midimap reload` on the console) map channels to voices:
 default Machinedrum MIDI machines on channel 5 (drums, voice 0), 3 (melody, voice 1), 6
 (third voice). Consecutive CCs from the page's first one (16, 16, 25) drive bufNum bank rate
