@@ -255,8 +255,8 @@ static void restore(const uint8_t* rec, int n) {
 static uint8_t g_rec[ST_SECTOR];   /* the record being written */
 static uint8_t g_chk[ST_SECTOR];   /* reads */
 static struct {
-    int ok, on, newest, next, len, phase, page, npages, bad, writes, verify_fail, protect;
-    uint32_t seq, saved_crc, seen_crc, changed_at, dirty_at, gather_at, saved_at, btn_at, poll_at;
+    int ok, on, newest, next, len, phase, page, npages, bad, writes, verify_fail, fail_row, protect;
+    uint32_t seq, saved_crc, seen_crc, changed_at, dirty_at, gather_at, saved_at, btn_at, poll_at, failed_at;
     int dirty, btn;
 } g = {.on = 1, .newest = -1};
 enum { W_IDLE, W_ERASE, W_PROG, W_VERIFY };
@@ -307,8 +307,16 @@ static int write_step(void) {
             g.saved_crc = st_crc32(g_rec + ST_HDR, g.len - ST_HDR);
             g.saved_at = now();
             ++g.writes;
-        } else
+            g.fail_row = 0;
+        } else {
+            /* not again right away (30 s), and not forever: a failing chip isn't erased in a loop */
             ++g.verify_fail, ++g.bad;
+            g.failed_at = now();
+            if (++g.fail_row >= 8 && g.on) {
+                g.on = 0;
+                printf("state: 8 saves in a row failed the read-back: autosave off until the next boot\n");
+            }
+        }
         g.next = (g.next + 1) % ST_SLOTS;
         return 1;
     }
@@ -414,7 +422,8 @@ void state_poll(void) {
             g.dirty_at = t;
     }
     g.dirty = c != g.saved_crc;
-    if (g.on && g.dirty && (t - g.changed_at >= QUIET || t - g.dirty_at >= LONGEST))
+    if (g.on && g.dirty && (t - g.changed_at >= QUIET || t - g.dirty_at >= LONGEST) &&
+        (!g.fail_row || t - g.failed_at >= LONGEST))
         start_write(0);
 #endif
 }
@@ -454,7 +463,7 @@ void state_console(int argc, char** argv) {
     }
 #endif
     if (!strcmp(c, "on") || !strcmp(c, "off")) {
-        g.on = !strcmp(c, "on");
+        g.on = !strcmp(c, "on"), g.fail_row = 0;
     } else if (!strcmp(c, "dump") && g.newest >= 0) {
         if (fl_read((uint32_t)g.newest * ST_SECTOR, g_chk, ST_SECTOR) == 0) {
             const int n = st_check(g_chk, 0, 0);
