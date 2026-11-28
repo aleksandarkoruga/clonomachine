@@ -17,7 +17,7 @@
  * byte pages are issued and their busy bit polled from the main loop, the header page last, then
  * the whole record read back. 256 sectors: decades of constant knob turning before the flash wears.
  *
- * Defaults: hold UP while plugging in (or during the boot) and the saved state is ignored; hold
+ * Defaults: hold UP while plugging in (until the firmware runs, ~8 s) and the saved state is ignored; hold
  * UP for 2 s while it runs and it writes an empty "defaults" record and reboots. Console "state".
  */
 #include "state.h"
@@ -257,7 +257,7 @@ static uint8_t g_chk[ST_SECTOR];   /* reads */
 static struct {
     int ok, on, newest, next, len, phase, page, npages, bad, writes, verify_fail, fail_row, protect;
     uint32_t seq, saved_crc, seen_crc, changed_at, dirty_at, gather_at, saved_at, btn_at, poll_at, failed_at;
-    int dirty, btn;
+    int dirty, btn, up_boot;
 } g = {.on = 1, .newest = -1};
 enum { W_IDLE, W_ERASE, W_PROG, W_VERIFY };
 
@@ -350,7 +350,14 @@ static int btn_up(void) {
 #endif
 }
 
+/* UP is looked at from the firmware's first moment: the card and presets take seconds before state_boot */
+void state_early(void) {
+    if (btn_up())
+        g.up_boot = 1;
+}
+
 void state_boot(void) {
+    state_early();
     hashes();
 #if HAVE_FLASH
     const uint8_t sr = sf_status();
@@ -362,7 +369,7 @@ void state_boot(void) {
         g.newest = s, g.seq = seq, g.next = (s + 1) % ST_SLOTS;
         uint16_t flags = 0;
         const int n = st_check(g_rec, 0, &flags);
-        if (btn_up()) { /* the reset sticks: a defaults record */
+        if (g.up_boot) { /* the reset sticks: a defaults record */
             printf("state: UP held: the defaults (record %lu not restored)\n", (unsigned long)seq);
             if (!g.protect)
                 write_now(ST_F_DEFAULTS);

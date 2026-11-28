@@ -262,8 +262,8 @@ last and the record is read back). At boot the newest valid record comes back, s
 short by the power only loses that one save. Nothing goes to the SD card. A Machinedrum kit load
 still sends its own values over them.
 
-**Defaults:** hold **UP** while plugging in (or during the boot), or hold it for 2 s while it runs
-(it then reboots): an empty "defaults" record makes the next boots start from the defaults.
+**Defaults:** hold **UP** for 2 s while it runs (it then reboots), or hold it while plugging in
+and for about 10 s after (the firmware starts about 8 s after power and looks at it from then on): an empty "defaults" record makes the next boots start from the defaults.
 Console `state` (status), `state save`, `state defaults`, `state on|off` (autosave), `state dump`,
 `state erase` (the whole area), `state unprotect` (if the flash's protection bits are set).
 `host/test_state.c` checks the records on the PC (writes cut at any byte, corrupt records, the

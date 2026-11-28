@@ -352,6 +352,7 @@ int main(void) {
     irq_setmask(0);
     irq_setie(1);
 #endif
+    state_early();
     uart_init();
     printf("\n\e[1mULX3S sampler\e[0m  slots %d  audio clk %lu Hz  fs %lu.%03lu Hz\n", NUM_SLOTS,
            (unsigned long)AUDIO_CLK_FREQ, (unsigned long)(eng_fs_q16() >> 16),
@@ -369,6 +370,7 @@ int main(void) {
     int skip_sd = 0;
     for (int i = 0; i < 1000 && !skip_sd; ++i) {
         busy_wait(1);
+        state_early();
         while (readchar_nonblock())
             if (getchar() == 's')
                 skip_sd = 1;
@@ -388,6 +390,7 @@ int main(void) {
     help();
     printf("smp> ");
 
+    state_early();
     mapping_midimap_load();
     synth_init();
     reverb_init();
