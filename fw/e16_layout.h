@@ -19,10 +19,10 @@
 /* a sampler voice (drums, melody 1, 2) */
 static const struct ctl E_VOICE[E16_NCTL] = {
     V(BUFNUM), V(BANK), V(RATE), V(PITCH),             /* page 1 */
-    V(GATE), V(VOLUME), V(AMP), __,
+    V(GATE), V(VOLUME), V(AMP), V(ALGO),               /* algo: granular or phase vocoder */
     V(REPEATS), V(INTERVAL), V(PROB), V(SEPARATION),   /* stutter */
     V(OVERLAP), V(GRAINDUR), V(RANDPOS), V(RANDOMPITCH),
-    V(ALGO), V(PVTRANSIENT), V(TEMPOLOCK), V(BGADVANCE), /* page 2 */
+    V(PVTRANSIENT), V(TEMPOLOCK), V(BGADVANCE), __,    /* page 2 */
     V(ENVHOLD), V(NOTEMODE), V(MAXGRAINS), V(OUT),
 };
 /* the synth: oscillators and the voice */
