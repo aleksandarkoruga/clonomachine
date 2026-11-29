@@ -18,7 +18,7 @@
   .oled { background: #050608; border: 6px solid #0a0b0d; border-radius: 6px; line-height: 0; }
   canvas { display: block; }
   #grid { display: grid; grid-template-columns: repeat(4, 96px); gap: 6px 10px; justify-content: center; }
-  .enc { position: relative; width: 96px; height: 96px; cursor: ns-resize; }
+  .enc { position: relative; width: 96px; height: 96px; cursor: ns-resize; touch-action: none; }
   .hint { color: var(--dim); max-width: 470px; margin-top: 14px; text-align: center; }
   #log { font: 11px ui-monospace, monospace; color: var(--dim); margin-top: 8px; min-height: 3em; text-align: center; }
   .device.buzz { animation: buzz 60ms linear; }
@@ -53,32 +53,60 @@
 <div id="log"></div>
 <script>
 const S = 3, oled = document.getElementById('oled').getContext('2d');
-const grid = document.getElementById('grid'), rings = [];
-function post(ev) { fetch('/input', {method: 'POST', body: JSON.stringify(ev)}); }
+const grid = document.getElementById('grid'), rings = [], logEl = document.getElementById('log');
 
+/* the hands go to the simulator in order: one request at a time, whatever piled up meanwhile in
+   one batch (separate requests can overtake each other: a release before its push) */
+const queue = [];
+let sending = false;
+function post(ev) { queue.push(ev); pump(); }
+async function pump() {
+  if (sending) return;
+  sending = true;
+  while (queue.length) {
+    const batch = queue.splice(0);
+    try { await fetch('/input', {method: 'POST', body: JSON.stringify(batch)}); } catch (e) {}
+  }
+  sending = false;
+}
+post({t: 'reset'}); /* a new page: nothing is held */
+
+const held = new Set();
 for (let i = 0; i < 16; i++) {
   const c = document.createElement('canvas');
   c.width = c.height = 96 * devicePixelRatio; c.style.width = c.style.height = '96px'; c.className = 'enc';
   grid.appendChild(c); rings.push(c.getContext('2d'));
-  let down = false, lastY = 0, acc = 0;
+  let lastY = 0, acc = 0;
   c.addEventListener('wheel', e => { e.preventDefault(); post({t: 'turn', i, d: e.deltaY < 0 ? 1 : -1}); }, {passive: false});
-  c.addEventListener('mousedown', e => { down = true; lastY = e.clientY; acc = 0; post({t: 'push', i, down: 1}); });
-  window.addEventListener('mousemove', e => {
-    if (!down) return;
+  /* the pointer is captured: the release counts even outside the window */
+  c.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    c.setPointerCapture(e.pointerId);
+    held.add(i); lastY = e.clientY; acc = 0; post({t: 'push', i, down: 1});
+  });
+  c.addEventListener('pointermove', e => {
+    if (!held.has(i)) return;
     acc += lastY - e.clientY; lastY = e.clientY;
     while (Math.abs(acc) >= 6) { const d = acc > 0 ? 1 : -1; acc -= d * 6; post({t: 'turn', i, d}); }
   });
-  window.addEventListener('mouseup', () => { if (down) { down = false; post({t: 'push', i, down: 0}); } });
+  const up = () => { if (held.delete(i)) post({t: 'push', i, down: 0}); };
+  c.addEventListener('pointerup', up);
+  c.addEventListener('pointercancel', up);
+  c.addEventListener('lostpointercapture', up);
 }
 
 const shiftBtn = document.getElementById('shift');
 let shift = false;
 function setShift(on) { if (on === shift) return; shift = on; shiftBtn.classList.toggle('on', on); post({t: 'shift', down: on ? 1 : 0}); }
-shiftBtn.addEventListener('mousedown', () => setShift(true));
-window.addEventListener('mouseup', () => setShift(false));
-window.addEventListener('keydown', e => { if (e.key === 'Shift') setShift(true); });
+shiftBtn.addEventListener('pointerdown', e => { shiftBtn.setPointerCapture(e.pointerId); setShift(true); });
+shiftBtn.addEventListener('pointerup', () => setShift(false));
+shiftBtn.addEventListener('lostpointercapture', () => setShift(false));
+window.addEventListener('keydown', e => { if (e.key === 'Shift' && !e.repeat) setShift(true); });
 window.addEventListener('keyup', e => { if (e.key === 'Shift') setShift(false); });
-window.addEventListener('blur', () => setShift(false));
+window.addEventListener('blur', () => { /* the window lost the hands: let go of everything */
+  setShift(false);
+  for (const i of [...held]) { held.delete(i); post({t: 'push', i, down: 0}); }
+});
 
 function hex(s) { const b = new Uint8Array(s.length / 2); for (let i = 0; i < b.length; i++) b[i] = parseInt(s.substr(2 * i, 2), 16); return b; }
 
@@ -112,14 +140,20 @@ function drawRing(g, leds, r) {
 
 async function poll() {
   try {
-    const s = await (await fetch('/state')).json();
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 1500);
+    const s = await (await fetch('/state', {signal: ctl.signal})).json();
+    clearTimeout(timer);
     drawOled(hex(s.fb));
     const leds = hex(s.leds);
     for (let r = 0; r < 16; r++) drawRing(rings[r], leds, r);
-    document.getElementById('log').textContent = s.log.slice(-3).join('   ');
+    logEl.textContent = s.log.slice(-3).join('   ');
+    logEl.style.color = '';
     document.getElementById('motor').classList.toggle('on', !!s.haptic);
     if (s.haptic) { const d = document.getElementById('device'); d.classList.remove('buzz'); void d.offsetWidth; d.classList.add('buzz'); }
-  } catch (e) {}
+  } catch (e) {
+    logEl.textContent = 'the simulator is not answering (is host/e16_sim.py running?)';
+    logEl.style.color = '#e8a35a';
+  }
   if (!location.search.includes('once')) setTimeout(poll, 33); /* ?once: one frame (headless screenshots) */
 }
 poll();

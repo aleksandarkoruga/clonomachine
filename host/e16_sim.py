@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
@@ -79,9 +80,11 @@ int tr_array(const int16_t* x, uint32_t n, uint32_t* pos) { g_x = x; return tr_a
 
 
 def build_core():
-    """the E16's core and the board's transient detector, built for the PC"""
+    """the E16's core and the board's transient detector, built for the PC; with E16_SIM_ASAN=1
+    under AddressSanitizer and UndefinedBehaviorSanitizer (host/e16_test.py --asan)"""
     os.makedirs(BUILD, exist_ok=True)
-    so = os.path.join(BUILD, "libui.so")
+    asan = os.environ.get("E16_SIM_ASAN") == "1"
+    so = os.path.join(BUILD, "libui_asan.so" if asan else "libui.so")
     wrap = os.path.join(BUILD, "tr_wrap.c")
     if not os.path.exists(wrap) or open(wrap).read() != TR_WRAP:
         with open(wrap, "w") as f:
@@ -89,8 +92,9 @@ def build_core():
     srcs = [os.path.join(ROOT, "e16", "core", "ui.c"), os.path.join(ROOT, "fw", "transients.c"), wrap]
     deps = srcs + [os.path.join(ROOT, p) for p in ("e16/core/ui.h", "e16/proto.h", "fw/transients.h")]
     if not os.path.exists(so) or any(os.path.getmtime(d) > os.path.getmtime(so) for d in deps):
-        subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-shared", "-fPIC",
-                        "-I", os.path.join(ROOT, "deps", "E16-SDK", "examples", "common"),
+        san = ["-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if asan else []
+        subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-shared", "-fPIC"] + san +
+                       ["-I", os.path.join(ROOT, "deps", "E16-SDK", "examples", "common"),
                         "-I", os.path.join(ROOT, "fw"), "-o", so] + srcs, check=True)
     lib = ctypes.CDLL(so)
     u32, i = ctypes.c_uint32, ctypes.c_int
@@ -368,11 +372,15 @@ def made_up_loop(seed, rate=44100):
 
 
 class Card:
-    """samples and tables from a copy of the card (read only), or made up"""
+    """samples and tables from a copy of the card (read only), or made up. In the background mode
+    (the live simulator) samples load in a thread of their own: a big file doesn't stall the page"""
 
-    def __init__(self, path, lib):
-        self.path, self.lib = path, lib
+    def __init__(self, path, lib, background=False):
+        self.path, self.lib, self.background = path, lib, background
         self.files, self.tables, self.cache, self.tcache = {}, [], {}, {}
+        self.lock, self.want, self.wake = threading.Lock(), [], threading.Event()
+        if background:
+            threading.Thread(target=self.worker, daemon=True).start()
         if path:
             for folder in ("drums", "melody"):
                 d = os.path.join(path, folder)
@@ -390,16 +398,46 @@ class Card:
         return fs[idx] if 0 <= idx < len(fs) else None
 
     def sample(self, folder, idx):
-        """(name, int16 mono, rate, peaks 0..63 x128, transients 0..16383)"""
-        import numpy as np
+        """(name, int16 mono, rate, peaks 0..63 x128, transients 0..16383); in the background mode
+        None until it's loaded (it's asked for meanwhile, the newest first)"""
         key = (folder, idx)
-        if key in self.cache:
-            return self.cache[key]
+        with self.lock:
+            if key in self.cache:
+                return self.cache[key]
+            if self.background:
+                if key in self.want:
+                    self.want.remove(key)
+                self.want = (self.want + [key])[-4:]
+                self.wake.set()
+                return None
+        got = self.load(folder, idx)
+        with self.lock:
+            self.cache[key] = got
+        return got
+
+    def worker(self):
+        while True:
+            self.wake.wait()
+            with self.lock:
+                if not self.want:
+                    self.wake.clear()
+                    continue
+                key = self.want.pop()
+            try:
+                got = self.load(*key)
+            except Exception:
+                traceback.print_exc()
+                got = self.load(key[0], -1 - key[1])  # a made-up one in its place
+            with self.lock:
+                self.cache[key] = got
+
+    def load(self, folder, idx):
+        import numpy as np
         name = self.sample_name(folder, idx)
         got = read_wav(os.path.join(self.path, folder, name)) if name else None
         if not got or len(got[0]) < 1024:
-            name = f"{folder} (made up {idx})"
-            got = made_up_loop(idx + (0 if folder == "drums" else 100))
+            name = f"{folder} (made up {abs(idx)})"
+            got = made_up_loop(abs(idx) + (0 if folder == "drums" else 100))
         x, rate = got
         n = len(x)
         cols = np.array_split(np.abs(x.astype(np.int32)), 128)
@@ -409,8 +447,7 @@ class Card:
         pos = (ctypes.c_uint32 * 64)()
         k = self.lib.tr_array(xs.ctypes.data, n, pos)
         tr = [min(16383, int(pos[j] * 16384 // n)) for j in range(k)]
-        self.cache[key] = (name, x, rate, pk, tr)
-        return self.cache[key]
+        return name, x, rate, pk, tr
 
     def table(self, idx):
         """(name, frames as 1024-sample arrays): the table's first mip level; made up without one"""
@@ -688,7 +725,7 @@ class Control:
             self.at_detent, self.push_back = None, 0
         self.res = FINE if fine else STEP
         dq = d * self.res
-        target = min(max(self.q + dq, 0), 65536)
+        target = int(round(min(max(self.q + dq, 0), 65536)))  # whole 16-bit steps, as the board's
         for p in (self.detents() if dq > 0 else reversed(self.detents())):
             if (dq > 0 and self.q < p <= target) or (dq < 0 and target <= p < self.q):
                 target, self.at_detent, self.push_back = p, p, 0
@@ -713,7 +750,7 @@ class Ctx:
 class Board:
     """the stand-in: pages, Shift's page, values, gestures, views, a clock and made-up notes"""
 
-    def __init__(self, send, card_path, lib):
+    def __init__(self, send, card_path, lib, background=False):
         self.send = send
         X = self.X = Ctx()
         X.board = None
@@ -721,7 +758,7 @@ class Board:
         X.sp4 = {k: v[:4] for k, v in X.syn.items()}
         X.mt, X.rk = tl.names("mm_target_names"), tl.names("rk_names")
         X.info, X.L = param_info(), lists()
-        X.card = Card(card_path, lib)
+        X.card = Card(card_path, lib, background)
         X.bpm = 120.0
         self.lays, self.insts = e16_layouts()
         self.tys = tl.types(tl.read("fw/twister.c"))
@@ -747,6 +784,7 @@ class Board:
         self.assign, self.pinned, self.touched, self.descs, self.shift_for = None, P.NO_VIEW, None, {}, None
         self.view_ctx = {V_SAMPLE: 0, V_ENV: (1, P.NO_VIEW), V_TABLE: "a", V_LFO: 1}
         self.ms, self.next_step, self.step, self.next_mark, self.bar = 0, 0, 0, 0, 0
+        self.sample_pending = None  # a sample view waiting for its file
         self.cells, self.chord = [0] * 16, ("", "")
         self.harm_step, self.synth_note = 0, -10 ** 9
         self.rng = random.Random(7)
@@ -1045,7 +1083,14 @@ class Board:
         X = self.X
         if v == V_SAMPLE:
             voice = self.view_ctx[V_SAMPLE]
-            name, x, rate, pk, tr = self.sample_of(voice)
+            got = self.sample_of(voice)
+            if got is None:  # still loading: an empty view saying so, the real one when it's there
+                self.sample_pending = voice
+                self.sx(P.VIEW, [v, P.K_WAVE] + self.s("loading ...", P.CAPTION_MAX) + self.b14(128) + [0] * 128)
+                self.sx(P.VMARK, [v, 0])
+                return
+            self.sample_pending = None
+            name, x, rate, pk, tr = got
             cap = f"{os.path.splitext(name)[0][:13]} {len(x) / rate:.1f}s"
             self.sx(P.VIEW, [v, P.K_WAVE] + self.s(cap, P.CAPTION_MAX) + self.b14(len(pk)) + pk)
             self.sx(P.VMARK, [v, len(tr)] + sum((self.b14(t) for t in tr), []))
@@ -1267,6 +1312,7 @@ class Board:
             s.q = round(si * 65536 / (s.count - 1))
             dd.q = round(di * 65536 / (dd.count - 1))
             a.set_default()
+            a.at_detent = None  # a new route: its amount moves from the first step
         self.tick_ev(i, a.turn(d, fine))
         self.send_value(i, c)
 
@@ -1283,6 +1329,9 @@ class Board:
     # ---- the clock and the made-up notes ----
     def tick(self, now):
         self.ms = now
+        if self.sample_pending is not None and self.sample_pending == self.view_ctx[V_SAMPLE] and \
+                self.sample_of(self.sample_pending) is not None:
+            self.send_view(V_SAMPLE)
         if now >= self.next_mark:
             self.next_mark = now + 40
             self.send_marks()
@@ -1308,7 +1357,11 @@ class Board:
         self.step += 1
 
     def note(self, voice, k):
-        name, x, rate, pk, tr = self.sample_of(voice)
+        got = self.sample_of(voice)
+        if got is None:  # loading
+            self.sx(P.FLASH, [1, voice, 50])
+            return
+        name, x, rate, pk, tr = got
         if voice == 0:
             pos = k * 16384 // 16
             if self.cells[k] == 3 and tr:  # a cut: somewhere else in the loop
@@ -1373,7 +1426,7 @@ class Sim:
         self.t0 = time.monotonic()
         self.cb = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int)(self._send)
         self.lib.ui_init(self.cb)
-        self.board = Board(self.to_e16, card, self.lib)
+        self.board = Board(self.to_e16, card, self.lib, background=not virtual)
         self.log, self.buzzed = [], False
         self.lib.ui_usb(1, self.ms())
         self.board.hello()
@@ -1417,10 +1470,20 @@ class Sim:
             buzzed, self.buzzed = self.buzzed, False
             return {"fb": bytes(fb).hex(), "leds": bytes(leds).hex(), "log": self.log, "haptic": int(buzzed)}
 
-    def input(self, ev):
+    def input(self, evs):
+        """the page's hands: one event or a list of them, in order"""
+        with self.lock:
+            for ev in evs if isinstance(evs, list) else [evs]:
+                self.input1(ev)
+
+    def input1(self, ev):
         with self.lock:
             t, ms = ev.get("t"), self.ms()
-            if t == "turn":
+            if t == "reset":  # a new page: nothing is held
+                for i in range(16):
+                    self.lib.ui_push(i, 0, ms)
+                self.lib.ui_shift(0, ms)
+            elif t == "turn":
                 self.lib.ui_turn(int(ev["i"]), int(ev["d"]), ms)
             elif t == "push":
                 self.lib.ui_push(int(ev["i"]), int(ev["down"]), ms)
@@ -1618,7 +1681,11 @@ def main():
 
     def loop():
         while True:
-            sim.tick()
+            try:
+                sim.tick()
+            except Exception:  # a stand-in bug: say so, keep the E16 running
+                traceback.print_exc()
+                time.sleep(0.5)
             time.sleep(0.002)
 
     threading.Thread(target=loop, daemon=True).start()

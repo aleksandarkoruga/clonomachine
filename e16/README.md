@@ -135,6 +135,26 @@ its samples (with the board's own transient detector, `fw/transients.c`) and tab
 
 `host/e16_sim.py --png DIR` runs scripted scenes and saves each as a picture, with a sheet of all.
 
+## Tests
+```bash
+host/e16_test.py
+```
+Behaviour tests in virtual time: scripted hands, and what the E16 shows read back from its screen
+(glyph by glyph, the SDK's font) and its rings (LED by LED). They cover the values and their
+digits, plain and fine steps, detents, ends, tap / double tap / long push, lists, views, pinning,
+assign (every source, across pages, the first step, removal, all routes full, leaving), the
+modulation's band and dot, the size and validity of every message both ways, a random monkey
+(invariants checked after each move, the big value against the board's text) and malformed
+messages into the core.
+- `--asan`: the core under AddressSanitizer and UBSan, so a memory error or undefined behaviour
+  in the firmware's code stops the run.
+- `--steps N --seed S`: a long random run.
+- `--card DIR`: with a copy of the SD card.
+- `-k name`: only some tests.
+
+A failure in `core/ui.c` is a firmware bug; in `host/e16_sim.py`'s board, a bug of the stand-in
+(the prototype of the board's E16 layer).
+
 ## Still to do
 - **On the board** (when the E16 is here):
   - SysEx out on the USB host (`fw/usbh.c`).
