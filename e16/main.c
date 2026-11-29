@@ -11,6 +11,24 @@
 #include "midi.h"
 #include "system.h"
 
+#ifdef E16_HAPTIC
+/* The haptic motor: the SDK's board.h names a pin for it (MOTOR_PORT / MOTOR_PIN), unused by
+   OXI's firmware and unverified, so it may not be fitted. Off unless built with -DE16_HAPTIC,
+   after the pin is checked on the unit. */
+#include "board.h"
+static void haptic_init(void) {
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    GPIO_InitTypeDef g = {0};
+    g.Pin = MOTOR_PIN, g.Mode = GPIO_MODE_OUTPUT_PP, g.Pull = GPIO_NOPULL, g.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_WritePin(MOTOR_PORT, MOTOR_PIN, GPIO_PIN_RESET);
+    HAL_GPIO_Init(MOTOR_PORT, &g);
+}
+static void haptic_set(int on) { HAL_GPIO_WritePin(MOTOR_PORT, MOTOR_PIN, on ? GPIO_PIN_SET : GPIO_PIN_RESET); }
+#else
+static void haptic_init(void) {}
+static void haptic_set(int on) { (void)on; }
+#endif
+
 #define SCREEN_MS 20 /* 50 frames a second, only the display pages that changed */
 #define LEDS_MS 16
 
@@ -22,13 +40,14 @@ int main(void) {
     leds_init();
     enc_init();
     midi_init();
+    haptic_init();
     ui_init(send_usb);
 
     static uint8_t fb[UI_PAGES][UI_WIDTH], shown_fb[UI_PAGES][UI_WIDTH];
     static uint8_t rgb[UI_RINGS][UI_LEDS][3];
     memset(shown_fb, 0x55, sizeof(shown_fb)); /* the first frame goes out whole */
     uint32_t pressed = 0, screen_at = 0, leds_at = 0;
-    int shift = 0;
+    int shift = 0, buzzing = 0;
 
     for (;;) {
         const uint32_t t = system_millis();
@@ -55,6 +74,10 @@ int main(void) {
                 ui_rx(m.data, (int)m.len, t);
 
         ui_tick(t);
+
+        const int bz = ui_haptic(t);
+        if (bz != buzzing)
+            buzzing = bz, haptic_set(bz);
 
         if (t - screen_at >= SCREEN_MS) {
             screen_at = t;

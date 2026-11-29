@@ -19,12 +19,14 @@ void ui_rx(const uint8_t* msg, int len, uint32_t ms); /* one complete message fr
 void ui_turn(int enc, int steps, uint32_t ms);   /* raw steps since the last call, + clockwise */
 void ui_push(int enc, int down, uint32_t ms);
 void ui_shift(int down, uint32_t ms);
-void ui_tick(uint32_t ms);                       /* send what waits; call often */
+void ui_tick(uint32_t ms);                       /* send what waits, time the pushes; call often */
 
 /* The screen: fb[page][column], bit 0 the top pixel (the SSD1306's layout). */
 void ui_screen(uint8_t fb[UI_PAGES][UI_WIDTH], uint32_t ms);
 /* The rings: rgb[ring][led] as the LEDs sit (see ARC_* in ui.c), 0..UI_LED_MAX per channel. */
 #define UI_LED_MAX 85 /* the stock firmware's ceiling: 256 LEDs on the E16's supply */
 void ui_leds(uint8_t rgb[UI_RINGS][UI_LEDS][3], uint32_t ms);
+/* The haptic motor: 1 while it should run (a detent, an end, a long push). */
+int ui_haptic(uint32_t ms);
 
 #endif

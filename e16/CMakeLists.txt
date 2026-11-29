@@ -16,3 +16,10 @@ add_subdirectory(${E16_SDK} e16_sdk)
 e16_add_firmware(clono_e16 main.c core/ui.c USB_NAME "Clonomachine E16")
 target_include_directories(clono_e16 PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${E16_SDK}/examples/common)
 target_compile_options(clono_e16 PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+# The haptic motor's pin (MOTOR_PIN in the SDK's board.h) is unverified: off until it's checked on
+# the unit, then host/e16_build.sh with E16_HAPTIC=ON in the environment.
+option(E16_HAPTIC "drive the haptic motor" OFF)
+if(E16_HAPTIC)
+    target_compile_definitions(clono_e16 PRIVATE E16_HAPTIC)
+endif()

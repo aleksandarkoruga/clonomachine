@@ -21,19 +21,35 @@
   .enc { position: relative; width: 96px; height: 96px; cursor: ns-resize; }
   .hint { color: var(--dim); max-width: 470px; margin-top: 14px; text-align: center; }
   #log { font: 11px ui-monospace, monospace; color: var(--dim); margin-top: 8px; min-height: 3em; text-align: center; }
+  .device.buzz { animation: buzz 60ms linear; }
+  @keyframes buzz { 0% { transform: translate(0, 0); } 25% { transform: translate(1.5px, -1px); }
+                    50% { transform: translate(-1.5px, 1px); } 75% { transform: translate(1px, 1px); } 100% { transform: translate(0, 0); } }
+  #motor { width: 10px; height: 10px; border-radius: 50%; background: #2a2d33; margin-left: auto; }
+  #motor.on { background: #e8c35a; box-shadow: 0 0 8px #e8c35a; }
+  table.g { border-collapse: collapse; margin: 10px auto 0; color: var(--dim); font-size: 12px; }
+  table.g td { padding: 2px 10px; border-top: 1px solid #1e2025; }
+  table.g td:first-child { color: var(--ink); white-space: nowrap; }
 </style>
 </head>
 <body>
-<div class="device">
+<div class="device" id="device">
   <div class="top">
     <button id="shift" title="Shift (or hold the Shift key)">SHIFT</button>
     <div class="oled"><canvas id="oled" width="384" height="192"></canvas></div>
+    <div id="motor" title="the haptic motor (if the E16 has one)"></div>
   </div>
   <div id="grid"></div>
 </div>
-<div class="hint">Wheel over an encoder: turn. Click: push. Click and drag up or down: turn while pushed
-  (coarse). Hold Shift (the key or the button) for the instruments, keep / undo and the pages; click one
-  while it's held. Names are the board's; the values are a stand-in's.</div>
+<table class="g">
+  <tr><td>wheel</td><td>turn (quick turns go further)</td></tr>
+  <tr><td>click</td><td>tap: switches an on / off</td></tr>
+  <tr><td>double click</td><td>double tap: back to the default</td></tr>
+  <tr><td>hold still</td><td>long push: on an LFO, envelope or macro: assign it; elsewhere: pin the control's view</td></tr>
+  <tr><td>hold and drag</td><td>push + turn: fine steps (in a list: by group)</td></tr>
+  <tr><td>Shift held</td><td>instruments, keep / undo, pages: click one</td></tr>
+  <tr><td>Shift alone</td><td>the way back: out of assign, a pinned view unpinned</td></tr>
+</table>
+<div class="hint">Names, ranges and formats are the board's; the values, notes and clock are a stand-in's.</div>
 <div id="log"></div>
 <script>
 const S = 3, oled = document.getElementById('oled').getContext('2d');
@@ -101,6 +117,8 @@ async function poll() {
     const leds = hex(s.leds);
     for (let r = 0; r < 16; r++) drawRing(rings[r], leds, r);
     document.getElementById('log').textContent = s.log.slice(-3).join('   ');
+    document.getElementById('motor').classList.toggle('on', !!s.haptic);
+    if (s.haptic) { const d = document.getElementById('device'); d.classList.remove('buzz'); void d.offsetWidth; d.classList.add('buzz'); }
   } catch (e) {}
   if (!location.search.includes('once')) setTimeout(poll, 33); /* ?once: one frame (headless screenshots) */
 }

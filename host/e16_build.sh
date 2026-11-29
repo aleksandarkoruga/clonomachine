@@ -7,7 +7,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export ARM_TOOLCHAIN_DIR="$(ls -d "$ROOT"/tools/xpack-arm-none-eabi-gcc-* | tail -1)"
 PY="$ROOT/.venv/bin/python3"
-cmake -S "$ROOT/e16" -B "$ROOT/build/e16" -DCMAKE_BUILD_TYPE=MinSizeRel -DE16_PYTHON="$PY" >/dev/null
+cmake -S "$ROOT/e16" -B "$ROOT/build/e16" -DCMAKE_BUILD_TYPE=MinSizeRel -DE16_PYTHON="$PY" \
+      -DE16_HAPTIC="${E16_HAPTIC:-OFF}" >/dev/null
 cmake --build "$ROOT/build/e16" --parallel 2>&1 | grep -v -E '^\[|^-- ' || true
 ls -la "$ROOT/build/e16/clono_e16.bin" "$ROOT/build/e16/clono_e16.syx"
 if [[ "${1:-}" == upload ]]; then
