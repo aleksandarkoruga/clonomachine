@@ -155,6 +155,16 @@ messages into the core.
 A failure in `core/ui.c` is a firmware bug; in `host/e16_sim.py`'s board, a bug of the stand-in
 (the prototype of the board's E16 layer).
 
+```bash
+host/e16_page_test.py
+```
+The simulator's web page in a real browser: headless Brave with a throwaway profile, driven over
+its DevTools protocol against a simulator of its own. Shift on every page, the Shift button,
+releases off the encoder or never delivered, a lost window, a reload with a button held, drags,
+sideways wheels, assign, a burst of quick moves. It checks the page's errors, that it keeps asking
+for the state, and what the stand-in board saw (`/debug`: held encoders, Shift, page, assign). A
+page that fails reports itself in the simulator's log (its errors, when it stopped asking).
+
 ## Still to do
 - **On the board** (when the E16 is here):
   - SysEx out on the USB host (`fw/usbh.c`).

@@ -1427,7 +1427,7 @@ class Sim:
         self.cb = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int)(self._send)
         self.lib.ui_init(self.cb)
         self.board = Board(self.to_e16, card, self.lib, background=not virtual)
-        self.log, self.buzzed = [], False
+        self.log, self.buzzed, self.moves = [], False, []
         self.lib.ui_usb(1, self.ms())
         self.board.hello()
 
@@ -1474,7 +1474,15 @@ class Sim:
         """the page's hands: one event or a list of them, in order"""
         with self.lock:
             for ev in evs if isinstance(evs, list) else [evs]:
+                self.moves = (self.moves + [(time.strftime("%H:%M:%S"), ev)])[-20:]
                 self.input1(ev)
+
+    def debug(self):
+        """the stand-in's state, for host/e16_page_test.py"""
+        with self.lock:
+            b = self.board
+            return {"inst": b.insts[b.inst][0], "page": b.page + 1, "assign": b.assign, "pinned": b.pinned,
+                    "shift": b.shift, "pressed": sorted(b.pressed), "log": self.log}
 
     def input1(self, ev):
         with self.lock:
@@ -1679,6 +1687,8 @@ def main():
     sim = Sim(a.card)
     page = os.path.join(ROOT, "host", "e16_sim.html")
 
+    polled = {"at": None, "quiet": False}  # when a page last asked for the state
+
     def loop():
         while True:
             try:
@@ -1686,6 +1696,13 @@ def main():
             except Exception:  # a stand-in bug: say so, keep the E16 running
                 traceback.print_exc()
                 time.sleep(0.5)
+            at = polled["at"]
+            if at and not polled["quiet"] and time.monotonic() - at > 3:
+                polled["quiet"] = True  # the page went away: say when, and what came before
+                print(f"{time.strftime('%H:%M:%S')} the page stopped asking for the state "
+                      f"(last at {time.strftime('%H:%M:%S', time.localtime(time.time() - (time.monotonic() - at)))}); "
+                      f"its last moves: {[f'{t} {json.dumps(e)}' for t, e in sim.moves[-8:]]}; "
+                      f"the E16's last messages: {sim.log[-6:]}", flush=True)
             time.sleep(0.002)
 
     threading.Thread(target=loop, daemon=True).start()
@@ -1695,22 +1712,34 @@ def main():
             pass
 
         def reply(self, body, ctype):
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the page went (reloaded, closed) while its request was answered
 
         def do_GET(self):
             if self.path.startswith("/state"):
+                if polled["quiet"]:
+                    print(f"{time.strftime('%H:%M:%S')} a page is asking again", flush=True)
+                polled["at"], polled["quiet"] = time.monotonic(), False
                 self.reply(json.dumps(sim.state()).encode(), "application/json")
+            elif self.path.startswith("/debug"):
+                self.reply(json.dumps(sim.debug()).encode(), "application/json")
             else:
                 with open(page, "rb") as f:
                     self.reply(f.read(), "text/html; charset=utf-8")
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length", 0))
-            sim.input(json.loads(self.rfile.read(n) or b"{}"))
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if self.path.startswith("/log"):  # the page's own errors
+                print(f"{time.strftime('%H:%M:%S')} page: {body.get('msg')} {body.get('where', '')}", flush=True)
+            else:
+                sim.input(body)
             self.reply(b"{}", "application/json")
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), H)
