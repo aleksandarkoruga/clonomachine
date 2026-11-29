@@ -135,10 +135,9 @@ its samples (with the board's own transient detector, `fw/transients.c`) and tab
 
 `host/e16_sim.py --png DIR` runs scripted scenes and saves each as a picture, with a sheet of all.
 
-**Transients to compare.** Under the device, "transients: board / flux / flux + kick" switches whose
-transients the sample view shows: the board's (`fw/transients.c`) or a candidate from
-`host/onset_lab.py` (`--onsets NAME` starts with one). It's the simulator's comparison only; the
-board uses what its card's caches hold.
+**Transients.** The sample view shows spectral flux's, what `host/prepare_sd.cpp` writes to the card
+(`host/onset_flux.cpp`); under the device, "flux + kick" shows a candidate from `host/onset_lab.py`
+instead (`--onsets NAME` starts with one). The board plays what its card's caches hold.
 
 ## Tests
 ```bash

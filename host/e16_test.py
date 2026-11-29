@@ -597,15 +597,16 @@ def transients_switch():
     marks = lambda: [m for m in t.sent if m[4] == P.VMARK and m[5] == E.V_SAMPLE]
     t.b.send_view(E.V_SAMPLE)
     before = marks()[-1]
-    for name in ("flux", "flux+kick", "board"):
+    eq(t.b.X.card.detector, "flux", "the card's by default")
+    for name in ("flux+kick", "flux"):
         n0 = len(marks())
         t.sim.input({"t": "onsets", "name": name})
         t.h.wait(50)
         eq(t.b.X.card.detector, name, "switched")
         assert len(marks()) > n0, f"{name}: the view's marks sent again"
-    eq(marks()[-1], before, "back on the board's: the same marks")
+    eq(marks()[-1], before, "back on flux: the same marks")
     t.sim.input({"t": "onsets", "name": "nonsense"})
-    eq(t.b.X.card.detector, "board", "an unknown name changes nothing")
+    eq(t.b.X.card.detector, "flux", "an unknown name changes nothing")
 
 
 # -- the link --

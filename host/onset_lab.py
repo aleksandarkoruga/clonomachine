@@ -8,6 +8,7 @@ thinned to the strongest per 1/64 of the sample as the board keeps them.
   host/onset_lab.py CARD_DIR [folder] [--only NAME ...]     scores every detector on the folder
   host/onset_lab.py CARD_DIR [folder] --file F              one file: each detector's onsets, a picture
   host/onset_lab.py CARD_DIR [folder] --sweep               measures x median lengths x thresholds (SWEEP)
+  host/onset_lab.py CARD_DIR [folder] --check-port          host/onset_flux.cpp (the prep tool's) against "flux"
   --source DIR                                              the originals, for tempos in their folder names
 
 Scores (no ground truth here, so three angles):
@@ -308,6 +309,39 @@ def sweep(card, folder, confirmed, lib):
     table(sorted(tot.items(), key=lambda kv: kv[0]))
 
 
+def check_port(card, folder, lib):
+    """host/onset_flux.cpp (what the card's caches get) against this file's "flux", every file"""
+    import ctypes
+    import transient_check as T
+    from e16_sim import read_wav
+    out = os.path.join(ROOT, "build", "onset_lab")
+    os.makedirs(out, exist_ok=True)
+    so = os.path.join(out, "libflux.so")
+    src = os.path.join(ROOT, "host", "onset_flux.cpp")
+    if not os.path.exists(so) or os.path.getmtime(src) > os.path.getmtime(so):
+        subprocess.run(["g++", "-O2", "-std=c++17", "-shared", "-fPIC", "-o", so, src], check=True)
+    c = ctypes.CDLL(so)
+    c.onset_flux.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+                             ctypes.POINTER(ctypes.c_uint32), ctypes.c_int]
+    same = differ = 0
+    for name, fsize, sr, frames in T.files(card, folder):
+        got = read_wav(os.path.join(card, folder, name), max_s=T.SPLIT_S)
+        if not got:
+            continue
+        x, sr = got
+        xs = np.ascontiguousarray(x)
+        pos = (ctypes.c_uint32 * TR_MAX)()
+        k = c.onset_flux(xs.ctypes.data, len(x), sr, BINS, pos, TR_MAX)
+        a, b = [pos[j] for j in range(k)], detect("flux", x, sr, lib)
+        if a == b:
+            same += 1
+        else:
+            differ += 1
+            extra, missing = sorted(set(a) - set(b)), sorted(set(b) - set(a))
+            print(f"  {name}: C++ {len(a)}, Python {len(b)}; only in C++ {extra[:6]}, only in Python {missing[:6]}")
+    print(f"{folder}: {same} files the same, {differ} differ")
+
+
 def main():
     import transient_check as T
     import bpm_name_check as B
@@ -327,12 +361,14 @@ def main():
         k = args.index("--source")
         source = args[k + 1]
         del args[k:k + 2]
-    do_sweep = "--sweep" in args
-    args = [a for a in args if a != "--sweep"]
+    do_sweep, do_check = "--sweep" in args, "--check-port" in args
+    args = [a for a in args if a not in ("--sweep", "--check-port")]
     if not args:
         sys.exit(__doc__)
     card, folder = args[0], (args[1] if len(args) > 1 else "drums")
     lib = build_core()
+    if do_check:
+        return check_port(card, folder, lib)
     names = only or list(DETECTORS)
     # tempos the names / folders confirm (for the grid score)
     confirmed = {}

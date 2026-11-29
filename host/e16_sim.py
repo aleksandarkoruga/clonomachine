@@ -10,8 +10,8 @@ values, notes and a clock of its own. Nothing goes to the board.
 --card: a copy of the SD card (its drums/, melody/, wavetables/ folders): the voices' views show
 those samples, with transients found by the board's own detector (fw/transients.c), and the
 oscillators' views those tables. Without it, made-up ones.
---onsets NAME: whose transients the sample view shows: board, or a candidate from
-host/onset_lab.py (flux, flux+kick); the page has a switch for it.
+--onsets NAME: whose transients the sample view shows: flux (default: what host/prepare_sd.cpp
+writes to the card) or flux+kick (a candidate, host/onset_lab.py); the page has a switch for it.
 
 In the page: the mouse wheel over an encoder turns it; a click pushes it (a tap); two quick clicks
 are a double tap (back to the default); holding still is a long push; holding and dragging up or
@@ -339,6 +339,8 @@ def read_wav(path, max_s=60.0):
     elif bits == 8:
         x = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128) / 128
     elif bits == 16:
+        if ch == 1:  # as it is: what the board and host/prepare_sd.cpp read
+            return np.frombuffer(raw, dtype="<i2").copy(), rate
         x = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
     elif bits == 24:
         b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
@@ -381,7 +383,7 @@ class Card:
         self.path, self.lib, self.background = path, lib, background
         self.files, self.tables, self.cache, self.tcache = {}, [], {}, {}
         self.lock, self.want, self.wake = threading.Lock(), [], threading.Event()
-        self.detector = "board"  # whose transients: host/onset_lab.py's DETECTORS
+        self.detector = "flux"  # whose transients: host/onset_lab.py's DETECTORS (flux: the card's)
         if background:
             threading.Thread(target=self.worker, daemon=True).start()
         if path:
@@ -1695,9 +1697,9 @@ def main():
     ap.add_argument("port", nargs="?", type=int, default=8716)
     ap.add_argument("--card", help="a copy of the SD card: its samples and tables in the views")
     ap.add_argument("--png", metavar="DIR", help="scripted scenes as pictures, and a sheet")
-    ap.add_argument("--onsets", default="board",
-                    help="whose transients the sample view shows: board (fw/transients.c), flux, flux+kick "
-                         "(host/onset_lab.py); the page can switch")
+    ap.add_argument("--onsets", default="flux",
+                    help="whose transients the sample view shows: flux (what host/prepare_sd.cpp writes to "
+                         "the card) or flux+kick (a candidate, host/onset_lab.py); the page can switch")
     a = ap.parse_args()
     if a.png:
         return scenes(a.png, a.card)

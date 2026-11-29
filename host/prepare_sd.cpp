@@ -3,7 +3,8 @@
 // firmware indexes them) becomes mono 16-bit PCM at its own sample rate, normalised; then
 // each folder gets the firmware's caches, computed with the firmware's own code:
 //   .smpidx  format / length / peak per file              (fw/samples.c, version 2)
-//   .smptr   peak + transients per sample and per part     (fw/transients.c, fw/wavutil.c split)
+//   .smptr   peak + transients per sample and per part     (host/onset_flux.cpp: spectral flux;
+//            fw/wavutil.c split)
 // Drum loops whose transients don't fit SC's length-based tempo (the loop is 2^k
 // beats) get a tempo for a whole number of beats that fits them (3-bar loops, loops with a
 // tail beat), stored in the index; everything else keeps the length-based tempo.
@@ -14,7 +15,7 @@
 // peak; louder files stay as they are. A levelled file carries a small 'lvl ' chunk after its
 // audio (loudness before / after, target), so later runs leave it alone.
 //
-//   g++ -O2 -std=c++17 -Ifw -Iinclude host/prepare_sd.cpp host/loudness.cpp fw/wavutil.c fw/transients.c -o prepare_sd
+//   g++ -O2 -std=c++17 -Ifw -Iinclude host/prepare_sd.cpp host/loudness.cpp host/onset_flux.cpp fw/wavutil.c fw/transients.c -o prepare_sd
 //   ./prepare_sd /run/media/$USER/CARD            # report only
 //   ./prepare_sd /run/media/$USER/CARD --write    # convert in place + write the caches
 //   ./prepare_sd CARD --csv table.csv             # also: one line per sample (length, bpm, transients)
@@ -38,6 +39,7 @@
 #include <vector>
 
 #include "loudness.h"
+#include "onset_flux.h"
 
 extern "C" {
 #include "transients.h"
@@ -521,7 +523,9 @@ static void do_lib(const fs::path& dir, bool write, Totals& tot) {
                 pp = std::max<int16_t>(pp, v == -32768 ? 32767 : int16_t(std::abs(v)));
             /* a part plays at the file's own level (fw/samples.c load_gain): analysed as it is */
             uint32_t pos[TR_MAX];
-            const int nt = tr_analyse(get16, &part, n, TR_BINS, pos, nullptr);
+            /* the transients: spectral flux (host/onset_flux.cpp); the tempo fit below keeps
+               fw/transients.c's onsets, which its tempos were checked with */
+            const int nt = onset_flux(part.data(), n, w.sr, TR_BINS, pos, TR_MAX);
             if (parts == 1 && dir.filename() == "drums") { /* the tempo fit: every onset, not one per bin */
                 uint32_t all[TR_MAX];
                 const int na = tr_analyse(get16, &part, n, 0, all, nullptr);
@@ -623,6 +627,7 @@ int main(int argc, char** argv) {
             only = argv[++i];
         else if (!std::strcmp(argv[i], "--no-loudness"))
             g_loudness = false;
+
         else if (!std::strcmp(argv[i], "--max-boost") && i + 1 < argc)
             g_lp.max_boost = std::atof(argv[++i]);
         else if (!std::strcmp(argv[i], "--limit") && i + 1 < argc)

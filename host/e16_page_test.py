@@ -342,7 +342,7 @@ async def assign_through_the_page(p):
 
 @test
 async def transients_switch_buttons(p):
-    for name in ("flux", "flux+kick", "board"):
+    for name in ("flux+kick", "flux"):
         sel = json.dumps(f"#onsets button[data-n='{name}']")
         await p.js(f"document.querySelector({sel}).click(), 1")
         await asyncio.sleep(0.4)

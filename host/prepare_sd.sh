@@ -19,12 +19,13 @@ OUT="$ROOT/build/host"
 BIN="$OUT/prepare_sd"
 mkdir -p "$OUT"
 if [[ ! -x "$BIN" ]] || [[ -n "$(find "$ROOT/host/prepare_sd.cpp" "$ROOT/fw/transients.c" "$ROOT/fw/transients.h" \
+        "$ROOT/host/onset_flux.cpp" "$ROOT/host/onset_flux.h" \
         "$ROOT/fw/wavutil.c" "$ROOT/fw/wavutil.h" "$ROOT/fw/samples.h" "$ROOT/host/loudness.cpp" "$ROOT/host/loudness.h" \
         -newer "$BIN")" ]]; then
     gcc -O2 -c "$ROOT/fw/wavutil.c" -o "$OUT/wavutil.o"
     gcc -O2 -I"$ROOT/fw" -c "$ROOT/fw/transients.c" -o "$OUT/transients.o"
     g++ -O2 -std=c++17 -I"$ROOT/fw" -I"$ROOT/include" "$ROOT/host/prepare_sd.cpp" "$ROOT/host/loudness.cpp" \
-        "$OUT/wavutil.o" "$OUT/transients.o" -pthread -o "$BIN"
+        "$ROOT/host/onset_flux.cpp" "$OUT/wavutil.o" "$OUT/transients.o" -pthread -o "$BIN"
 fi
 CARD="${1:?usage: $0 <card mount point> [--write] [--no-backup] [--csv file] [--only folder]}"
 shift
