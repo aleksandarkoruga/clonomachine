@@ -718,9 +718,11 @@ static void draw_wave(fb_t fb, const struct view* V, uint32_t ms) {
         const int pk = V->d[x * n / UI_WIDTH], h = pk * 15 / 63;
         vline(fb, x, 48 - h, 48 + h, 1);
     }
-    for (int k = 0; k < V->nmarks; ++k) { /* the transients: dotted lines, a tick at the foot */
+    for (int k = 0; k < V->nmarks; ++k) { /* the transients: dotted lines, inverted so they show
+                                                 over a loud loop's filled waveform too; a foot */
         const int x = V->marks[k] * UI_WIDTH / 16384;
-        vline(fb, x, LY + 9, 63, 3);
+        for (int y = LY + 9; y < 62; y += 2)
+            pxx(fb, x, y);
         px(fb, x, 62), px(fb, x, 63), px(fb, x + 1, 63);
     }
     if (V->play_p || (V->play_fl & E16_P_NOTE)) { /* the playhead, running from the last note */

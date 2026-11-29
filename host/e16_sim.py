@@ -10,6 +10,8 @@ values, notes and a clock of its own. Nothing goes to the board.
 --card: a copy of the SD card (its drums/, melody/, wavetables/ folders): the voices' views show
 those samples, with transients found by the board's own detector (fw/transients.c), and the
 oscillators' views those tables. Without it, made-up ones.
+--onsets NAME: whose transients the sample view shows: board, or a candidate from
+host/onset_lab.py (flux, flux+kick); the page has a switch for it.
 
 In the page: the mouse wheel over an encoder turns it; a click pushes it (a tap); two quick clicks
 are a double tap (back to the default); holding still is a long push; holding and dragging up or
@@ -379,6 +381,7 @@ class Card:
         self.path, self.lib, self.background = path, lib, background
         self.files, self.tables, self.cache, self.tcache = {}, [], {}, {}
         self.lock, self.want, self.wake = threading.Lock(), [], threading.Event()
+        self.detector = "board"  # whose transients: host/onset_lab.py's DETECTORS
         if background:
             threading.Thread(target=self.worker, daemon=True).start()
         if path:
@@ -400,7 +403,7 @@ class Card:
     def sample(self, folder, idx):
         """(name, int16 mono, rate, peaks 0..63 x128, transients 0..16383); in the background mode
         None until it's loaded (it's asked for meanwhile, the newest first)"""
-        key = (folder, idx)
+        key = (folder, idx, self.detector)
         with self.lock:
             if key in self.cache:
                 return self.cache[key]
@@ -410,7 +413,7 @@ class Card:
                 self.want = (self.want + [key])[-4:]
                 self.wake.set()
                 return None
-        got = self.load(folder, idx)
+        got = self.load(folder, idx, self.detector)
         with self.lock:
             self.cache[key] = got
         return got
@@ -427,11 +430,11 @@ class Card:
                 got = self.load(*key)
             except Exception:
                 traceback.print_exc()
-                got = self.load(key[0], -1 - key[1])  # a made-up one in its place
+                got = self.load(key[0], -1 - key[1], "board")  # a made-up one in its place
             with self.lock:
                 self.cache[key] = got
 
-    def load(self, folder, idx):
+    def load(self, folder, idx, detector="board"):
         import numpy as np
         name = self.sample_name(folder, idx)
         got = read_wav(os.path.join(self.path, folder, name)) if name else None
@@ -440,13 +443,13 @@ class Card:
             got = made_up_loop(abs(idx) + (0 if folder == "drums" else 100))
         x, rate = got
         n = len(x)
-        cols = np.array_split(np.abs(x.astype(np.int32)), 128)
-        pk = np.array([c.max() if len(c) else 0 for c in cols], np.float32)
-        pk = (pk / max(1.0, float(pk.max())) * 63).astype(int).tolist()
-        xs = np.ascontiguousarray(x)
-        pos = (ctypes.c_uint32 * 64)()
-        k = self.lib.tr_array(xs.ctypes.data, n, pos)
-        tr = [min(16383, int(pos[j] * 16384 // n)) for j in range(k)]
+        # each column's RMS level (its peak would make a loud, compressed loop one flat block):
+        # the shape of the hits shows
+        cols = np.array_split(x.astype(np.float32), 128)
+        pk = np.array([np.sqrt(np.mean(c * c)) if len(c) else 0 for c in cols], np.float32)
+        pk = (pk / max(1e-9, float(pk.max())) * 63).astype(int).tolist()
+        import onset_lab  # the board's detector (fw/transients.c) or a candidate
+        tr = [min(16383, int(p * 16384 // n)) for p in onset_lab.detect(detector, x, rate, self.lib)]
         return name, x, rate, pk, tr
 
     def table(self, idx):
@@ -1138,6 +1141,14 @@ class Board:
             self.sx(P.VIEW, [v, P.K_DECAY] + self.s(f"T60 {t(lo)} / {t(hi)}", P.CAPTION_MAX) +
                     self.b14(lo * 250) + self.b14(hi * 250))
 
+    def set_detector(self, name):
+        """the simulator page's choice of transients (not the board's: a comparison)"""
+        import onset_lab
+        if name in onset_lab.DETECTORS and name != self.X.card.detector:
+            self.X.card.detector = name
+            self.send_view(V_SAMPLE)
+            self.sx(P.NOTE, [12] + self.s(f"transients: {name}", P.NOTE_MAX))
+
     def sample_of(self, voice):
         folder = "drums" if voice == 0 else "melody"
         bank, buf = self.ctl_of("V", "BANK", voice).st, self.ctl_of("V", "BUFNUM", voice).st
@@ -1468,7 +1479,8 @@ class Sim:
             self.lib.ui_screen(fb, now)
             self.lib.ui_leds(leds, now)
             buzzed, self.buzzed = self.buzzed, False
-            return {"fb": bytes(fb).hex(), "leds": bytes(leds).hex(), "log": self.log, "haptic": int(buzzed)}
+            return {"fb": bytes(fb).hex(), "leds": bytes(leds).hex(), "log": self.log, "haptic": int(buzzed),
+                    "onsets": self.board.X.card.detector}
 
     def input(self, evs):
         """the page's hands: one event or a list of them, in order"""
@@ -1482,12 +1494,14 @@ class Sim:
         with self.lock:
             b = self.board
             return {"inst": b.insts[b.inst][0], "page": b.page + 1, "assign": b.assign, "pinned": b.pinned,
-                    "shift": b.shift, "pressed": sorted(b.pressed), "log": self.log}
+                    "shift": b.shift, "pressed": sorted(b.pressed), "log": self.log, "onsets": b.X.card.detector}
 
     def input1(self, ev):
         with self.lock:
             t, ms = ev.get("t"), self.ms()
-            if t == "reset":  # a new page: nothing is held
+            if t == "onsets":  # the page's comparison switch
+                self.board.set_detector(str(ev.get("name", "board")))
+            elif t == "reset":  # a new page: nothing is held
                 for i in range(16):
                     self.lib.ui_push(i, 0, ms)
                 self.lib.ui_shift(0, ms)
@@ -1681,10 +1695,16 @@ def main():
     ap.add_argument("port", nargs="?", type=int, default=8716)
     ap.add_argument("--card", help="a copy of the SD card: its samples and tables in the views")
     ap.add_argument("--png", metavar="DIR", help="scripted scenes as pictures, and a sheet")
+    ap.add_argument("--onsets", default="board",
+                    help="whose transients the sample view shows: board (fw/transients.c), flux, flux+kick "
+                         "(host/onset_lab.py); the page can switch")
     a = ap.parse_args()
     if a.png:
         return scenes(a.png, a.card)
     sim = Sim(a.card)
+    if a.onsets != "board":
+        with sim.lock:
+            sim.board.set_detector(a.onsets)
     page = os.path.join(ROOT, "host", "e16_sim.html")
 
     polled = {"at": None, "quiet": False}  # when a page last asked for the state

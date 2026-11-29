@@ -22,6 +22,10 @@
   .hint { color: var(--dim); max-width: 470px; margin-top: 14px; text-align: center; }
   #log { font: 11px ui-monospace, monospace; color: var(--dim); margin-top: 8px; min-height: 3em; text-align: center; }
   #err { font: 12px ui-monospace, monospace; color: #ff7a7a; margin-top: 4px; text-align: center; max-width: 560px; }
+  .sw { margin-top: 10px; color: var(--dim); font-size: 12px; }
+  .sw button { background: #1e2025; color: var(--dim); border: 1px solid #2c2f36; border-radius: 6px; padding: 3px 10px;
+               margin-left: 6px; font: 12px system-ui; cursor: pointer; }
+  .sw button.on { color: #fff; border-color: #8a93a2; background: #2c3038; }
   .device.buzz { animation: buzz 60ms linear; }
   @keyframes buzz { 0% { transform: translate(0, 0); } 25% { transform: translate(1.5px, -1px); }
                     50% { transform: translate(-1.5px, 1px); } 75% { transform: translate(1px, 1px); } 100% { transform: translate(0, 0); } }
@@ -51,6 +55,9 @@
   <tr><td>Shift alone</td><td>the way back: out of assign, a pinned view unpinned</td></tr>
 </table>
 <div class="hint">Names, ranges and formats are the board's; the values, notes and clock are a stand-in's.</div>
+<div id="onsets" class="sw" title="whose transients the sample view shows (host/onset_lab.py): a comparison, not the board's setting">
+  transients: <button data-n="board">board</button><button data-n="flux">flux</button><button data-n="flux+kick">flux + kick</button>
+</div>
 <div id="log"></div>
 <div id="err"></div>
 <script>
@@ -162,6 +169,8 @@ function drawRing(g, leds, r) {
 }
 
 let lastFb = '', lastLeds = [], polls = 0;
+const onsetBtns = [...document.querySelectorAll('#onsets button')];
+for (const b of onsetBtns) b.addEventListener('click', () => post({t: 'onsets', name: b.dataset.n}));
 async function poll() {
   try {
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 1500);
@@ -174,6 +183,7 @@ async function poll() {
       if (part !== lastLeds[r]) { drawRing(rings[r], hex(part), 0); lastLeds[r] = part; }
     }
     logEl.textContent = s.log.slice(-3).join('   ');
+    for (const b of onsetBtns) b.classList.toggle('on', b.dataset.n === s.onsets);
     logEl.style.color = '';
     document.getElementById('motor').classList.toggle('on', !!s.haptic);
     if (s.haptic) { const d = document.getElementById('device'); d.classList.remove('buzz'); void d.offsetWidth; d.classList.add('buzz'); }

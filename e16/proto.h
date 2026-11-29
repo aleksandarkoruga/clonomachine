@@ -54,7 +54,8 @@
  *                                          (pinned); E16_NO_VIEW: the labels
  *
  *   VIEW kinds and their data:
- *     WAVE   n14 peak*n                    a sample's overview, peaks 0..63 (n <= 128 columns)
+ *     WAVE   n14 level*n                   a sample's overview, 0..63 per column (n <= 128): the
+ *                                          board's choice, an RMS level shows a loud loop's hits
  *     TABLE  n14 s*n                       a wavetable frame, s 0..126 (63 the zero line)
  *     ENV    a14 h14 d14 s7 r14 seg        times in ms (up to 16383), sustain 0..127, the
  *                                          segment touched (0 a, 1 h, 2 d, 3 s, 4 r, 7F none)

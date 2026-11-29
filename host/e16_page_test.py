@@ -341,6 +341,18 @@ async def assign_through_the_page(p):
 
 
 @test
+async def transients_switch_buttons(p):
+    for name in ("flux", "flux+kick", "board"):
+        sel = json.dumps(f"#onsets button[data-n='{name}']")
+        await p.js(f"document.querySelector({sel}).click(), 1")
+        await asyncio.sleep(0.4)
+        eq_(p.debug()["onsets"], name, "the board's view follows the button")
+        on = await p.js(f"document.querySelector({sel}).classList.contains('on')")
+        assert on, f"{name}: the button shows it's chosen"
+    await p.alive("after switching")
+
+
+@test
 async def many_quick_moves(p):
     """a burst of clicks, double clicks, drags and wheel turns: in order, nothing left held"""
     await p.goto("drums")
