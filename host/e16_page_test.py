@@ -27,8 +27,8 @@ import websockets
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, "build", "e16_page_test")
 BRAVE = "/usr/bin/brave"
-INST = {"drums": 0, "melody 1": 1, "melody 2": 2, "synth osc": 4, "synth filter": 5, "synth mod": 6,
-        "harmony": 7, "cutter": 8, "reverb": 9}
+INST = {"drums": 0, "melody 1": 1, "melody 2": 2, "harmony": 3, "synth osc": 4, "synth filter": 5, "synth mod": 6,
+        "synth routes": 7, "cutter": 8, "reverb": 9}
 SHIFT_MOD = 8
 
 
@@ -325,9 +325,13 @@ async def reload_lets_go(p):
 @test
 async def assign_through_the_page(p):
     await p.goto("synth mod")
-    await p.click(1, hold=0.8)
+    await p.click(1, hold=0.8)  # on LFO 1's rate: pins its view
     await asyncio.sleep(0.2)
-    eq_(p.debug()["assign"], "lfo1", "assign by a long push")
+    eq_(p.debug()["assign"], None, "a long push on the LFO itself pins")
+    assert p.debug()["pinned"] != 127, "its view pinned"
+    await p.click(8, hold=0.8)  # on its first destination slot: assign
+    await asyncio.sleep(0.2)
+    eq_(p.debug()["assign"], "lfo1", "assign by a long push on a slot")
     await p.goto("synth filter")
     for _ in range(6):
         await p.wheel(0, dy=-100)

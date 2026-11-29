@@ -117,9 +117,27 @@ def build_core():
 
 # ---- the E16 pages and the parameters' facts, from the firmware's tables ----
 
+def expand_macros(src):
+    """the header's one-parameter E_* macros (E_LFO_PAGE(n), E_ROUTE(n)) expanded in its tables"""
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    defs = {}
+    for m in re.finditer(r"#define (E_\w+)\((\w+)\)((?:[^\n]*\\\n)*[^\n]*)", src):
+        defs[m.group(1)] = (m.group(2), m.group(3).replace("\\\n", " "))
+    src = re.sub(r"#define E_\w+\(\w+\)(?:[^\n]*\\\n)*[^\n]*", "", src)
+
+    def one(m):
+        param, body = defs[m.group(1)]
+        arg = m.group(2).strip()
+        body = re.sub(r"##\s*" + param + r"\s*##", arg, body)
+        body = re.sub(r"##\s*" + param + r"\b|\b" + param + r"\s*##", arg, body)
+        return re.sub(r"\b" + param + r"\b", arg, body)
+
+    names = "|".join(map(re.escape, defs)) or "(?!)"
+    return re.sub(r"\b(" + names + r")\(([^()]*)\)", one, src)
+
+
 def e16_layouts():
-    src = tl.read("fw/e16_layout.h")
-    src = re.sub(r"\bE_(LFO|ROUTE)\(", r"\1(", src)
+    src = expand_macros(tl.read("fw/e16_layout.h"))
     src = re.sub(r"static const struct ctl E_(\w+)\[E16_NCTL\]", r"static const struct ctl L_\1[NENC]", src)
     lays = tl.layouts(src)
     m = re.search(r"g_e16_inst\[\]\s*=\s*\{(.*?)\};", src, re.S)
@@ -742,6 +760,83 @@ class Control:
         return ev
 
 
+class RouteSlot:
+    """a destination slot on an LFO's page (fw/e16_layout.h MD / MA): the destination or the amount
+    of the j-th route whose source is that LFO (of the synth's eight, in their order), or an empty
+    slot that makes a route when a destination is picked"""
+
+    def __init__(self, c, X):
+        self.c, self.X = c, X
+        self.part = "dst" if c[0] == "MD" else "amt"
+        self.n, self.j = c[1], c[2]
+        self.srcname = f"lfo{self.n}"
+        self.on, self.kind, self.id, self.voice = True, "SLOT", tuple(c), None
+        self.key = ("SLOT",) + tuple(c)
+        self.sname = f"lfo{self.n}{'Dst' if self.part == 'dst' else 'Amt'}{self.j + 1}"
+        self.name = f"{'dest' if self.part == 'dst' else 'amount'} {self.j + 1}"
+        self.view, self.src, self.mod, self.pulse = P.NO_VIEW, None, 0, False
+        self.fmt = "@dst" if self.part == "dst" else "+-%"
+        self.bipolar = self.part == "amt"
+        self.count = len(X.L["dst"]) if self.part == "dst" else 0
+        self.sim = self.det = None
+
+    def route(self):
+        si = self.X.L["src"].index(self.srcname)
+        mine = [r for r in self.X.board.routes() if r[1].st == si and r[2].st != 0]
+        return mine[self.j] if self.j < len(mine) else None
+
+    def target(self):
+        r = self.route()
+        return None if r is None else (r[2] if self.part == "dst" else r[3])
+
+    @property
+    def st(self):
+        t = self.target()
+        return t.st if t is not None and self.part == "dst" else 0
+
+    @property
+    def desc(self):
+        t, k = self.route(), self.j + 1
+        if self.part == "dst":
+            if t is None:
+                return f"LFO {self.n}'s destination {k}: turn to pick one; long push: turn the targets themselves"
+            return f"LFO {self.n} moves {t[2].text()}: turn for another, double tap to remove; long push: assign by turning targets"
+        if t is None:
+            return f"the amount of LFO {self.n}'s destination {k}: pick the destination first"
+        return f"how much LFO {self.n} moves {t[2].text()}, either way"
+
+    def label(self):
+        t = self.target()
+        if self.part == "dst":
+            return grid_label(t.text()) if t is not None else "+dest"
+        return "amt" if t is not None else ""
+
+    def items(self):
+        return self.X.L["dst"] if self.part == "dst" else None
+
+    def groups(self):
+        names = self.X.L["dst"]
+        return [i for i, nm in enumerate(names) if nm in ("volume", "aLevel", "bLevel", "subLevel", "cutoff")] or [0]
+
+    def text(self):
+        t = self.target()
+        return t.text() if t is not None else "--"
+
+    def v14(self):
+        t = self.target()
+        return t.v14() if t is not None else (0 if self.part == "dst" else 8192)
+
+    def vflags(self):
+        t = self.target()
+        return t.vflags() if t is not None else 0
+
+    def turn(self, d, fine):
+        return self.X.board.slot_turn(self, d, fine)
+
+    def set_default(self):
+        self.X.board.slot_default(self)
+
+
 # ---- the stand-in board ----
 
 V_SAMPLE, V_ENV, V_XY, V_TABLE, V_LFO, V_HARM, V_CUT, V_DECAY = range(8)
@@ -773,7 +868,7 @@ class Board:
             v = voice if lay == "L_VOICE" else name
             cs = []
             for c in self.lays[lay]:
-                ctl = Control(c, v, X)
+                ctl = RouteSlot(c, X) if c and c[0] in ("MD", "MA") else Control(c, v, X)
                 if ctl.on:
                     ctl = self.ctl.setdefault(ctl.key, ctl)
                     ctl.view = self.view_of(lay, ctl)
@@ -785,6 +880,8 @@ class Board:
             for v in range(3):
                 c = self.ctl_of("V", "BUFNUM", v)
                 c.count = max(1, min(128, X.card.count("drums" if v == 0 else "melody")))
+        names = [n for n, *_ in self.insts]
+        self.SHIFT = {enc: names.index(n) for enc, n in self.SHIFT_NAMES.items() if n in names}
         self.inst, self.page, self.pressed, self.shift = 0, 0, set(), False
         self.assign, self.pinned, self.touched, self.descs, self.shift_for = None, P.NO_VIEW, None, {}, None
         self.view_ctx = {V_SAMPLE: 0, V_ENV: (1, P.NO_VIEW), V_TABLE: "a", V_LFO: 1}
@@ -808,8 +905,8 @@ class Board:
             if n.startswith("env"):
                 return V_ENV
             return P.NO_VIEW if n.startswith("macro") else V_XY
-        if lay == "L_MOD":
-            return V_LFO if n.startswith("lfo") else P.NO_VIEW
+        if lay == "L_MOD":  # an LFO's page: its controls and its destination slots
+            return V_LFO
         if lay == "L_HARM":
             return V_HARM
         if lay == "L_CUT":
@@ -882,7 +979,8 @@ class Board:
                 style = P.S_DIM
                 desc = f"not a modulation target of {src}"
         view = P.NO_VIEW if self.assign else c.view  # assigning: the labels show what's a target
-        self.sx(P.CTRL, [0, i, flags, steps, style, r, g, b, view] + self.s(grid_label(c.name), P.LABEL_MAX) +
+        label = c.label() if isinstance(c, RouteSlot) else grid_label(c.name)
+        self.sx(P.CTRL, [0, i, flags, steps, style, r, g, b, view] + self.s(label, P.LABEL_MAX) +
                 self.s(display_name(c.name), P.NAME_MAX))
         self.sx(P.VALUE, [0, i] + self.b14(v14) + [vflags] + self.s(text, P.TEXT_MAX))
         self.descs[i] = desc  # sent when it's first touched: a page switch stays small
@@ -922,7 +1020,9 @@ class Board:
         else:
             self.sx(P.TITLE, [0, 0, 0])
 
-    SHIFT = {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 7: 6, 8: 7, 9: 8}  # encoder -> instrument
+    # Shift's page: what plays notes in the first row, the synth in the second, then the rest
+    SHIFT_NAMES = {0: "drums", 1: "melody 1", 2: "melody 2", 3: "harmony", 4: "synth osc", 5: "synth filter",
+                   6: "synth mod", 7: "synth routes", 8: "cutter", 9: "reverb"}
 
     def send_shift_page(self, full=True):
         """Shift's page: whole when the instrument changed (its pages), else the values only"""
@@ -1237,6 +1337,8 @@ class Board:
             for j, x in enumerate(self.shown()):  # the routes' reach on the page
                 if x.on and x is not c and self.is_dst(x):
                     self.send_band(j, x)
+        if isinstance(c, RouteSlot) or re.match(r"mod\d(Src|Dst|Amt)", name):
+            self.refresh_slots(c)
         if c.kind == "V" and c.id in ("BANK", "BUFNUM"):
             self.view_ctx[V_SAMPLE] = c.voice
             self.send_view(V_SAMPLE)
@@ -1270,10 +1372,13 @@ class Board:
         if not c.on:
             return
         if g == P.G_LONG:
+            src = self.slot_source(c)
             if self.assign:
                 self.leave_assign()
-            elif c.src:
-                self.enter_assign(c.src)
+            elif src:  # a destination slot or a route: assign by turning the targets themselves
+                self.enter_assign(src)
+            elif src == "":
+                self.sx(P.NOTE, [12] + self.s("the route has no source", P.NOTE_MAX))
             elif c.view != P.NO_VIEW:
                 self.pinned = P.NO_VIEW if self.pinned == c.view else c.view
                 self.view_for(c)
@@ -1300,6 +1405,76 @@ class Board:
             self.after_change(c)
             self.sx(P.TICK, [0, i, P.T_DETENT])
 
+    def slot_source(self, c):
+        """the source a long push assigns from: a destination slot's LFO, a route's source (""
+        when it has none); None for any other control"""
+        if isinstance(c, RouteSlot):
+            return c.srcname
+        m = re.match(r"mod(\d)(Src|Dst|Amt)$", c.sname or "")
+        if m and c.kind == "S":
+            st = self.ctl_of("S", f"MOD{m.group(1)}SRC").st
+            return self.X.L["src"][st] if st else ""
+        return None
+
+    def free_route(self, prefer_empty_only=False):
+        """an empty route, else (unless prefer_empty_only) one doing nothing (amount 0)"""
+        rs = self.routes()
+        free = [r for r in rs if r[1].st == 0 or r[2].st == 0]
+        if not prefer_empty_only:
+            free += [r for r in rs if abs(r[3].natural()) < 1e-4]
+        return free[0] if free else None
+
+    def set_route(self, r, src, dst):
+        n, s, d, a = r
+        s.st, d.st = self.X.L["src"].index(src), dst
+        s.q = round(s.st * 65536 / (s.count - 1))
+        d.q = round(d.st * 65536 / (d.count - 1))
+        a.set_default()
+        a.at_detent = None  # a new route: its amount moves from the first step
+
+    def clear_route(self, r):
+        n, s, d, a = r
+        s.st = d.st = s.q = d.q = 0
+        a.set_default()
+
+    def slot_turn(self, slot, d, fine):
+        r = slot.route()
+        if slot.part == "amt":
+            if r is None:
+                self.sx(P.NOTE, [10] + self.s("pick a destination first", P.NOTE_MAX))
+                return []
+            return r[3].turn(d, fine)
+        if r is None:  # an empty slot ("none", the list's start): turned up, a new route from this LFO
+            if d < 0:
+                return ["end"]
+            r = self.free_route()
+            if r is None:
+                self.sx(P.NOTE, [15] + self.s("all 8 routes in use", P.NOTE_MAX))
+                return []
+            self.set_route(r, slot.srcname, max(1, min(len(self.X.L["dst"]) - 1, d)))
+            return []
+        ev = r[2].turn(d, fine)
+        if r[2].st == 0:  # turned to none: the route is free again
+            self.clear_route(r)
+        return ev
+
+    def slot_default(self, slot):
+        r = slot.route()
+        if r is None:
+            return
+        if slot.part == "dst":
+            self.clear_route(r)
+        else:
+            r[3].set_default()
+
+    def refresh_slots(self, changed=None):
+        """the slots on the page shown (a route came, went or moved: their routes shift)"""
+        for j, x in enumerate(self.shown()):
+            if isinstance(x, RouteSlot):
+                self.ctl_msgs(j, x)
+                if x is changed and x.part == "dst" and x.route() is not None:
+                    self.send_desc(j)
+
     def enter_assign(self, src):
         self.assign = src
         self.send_page()
@@ -1314,18 +1489,14 @@ class Board:
             return
         a = self.route_amt(self.assign, c)
         if a is None:
-            si, di = self.X.L["src"].index(self.assign), self.X.L["dst"].index(c.sname)
-            rs = self.routes()  # an empty route, else one doing nothing (amount 0)
-            free = [r for r in rs if r[1].st == 0 or r[2].st == 0] + [r for r in rs if abs(r[3].natural()) < 1e-4]
-            if not free:
+            r = self.free_route()
+            if r is None:
                 self.sx(P.NOTE, [15] + self.s("all 8 routes in use", P.NOTE_MAX))
                 return
-            n, s, dd, a = free[0]
-            s.st, dd.st = si, di
-            s.q = round(si * 65536 / (s.count - 1))
-            dd.q = round(di * 65536 / (dd.count - 1))
-            a.set_default()
-            a.at_detent = None  # a new route: its amount moves from the first step
+            self.set_route(r, self.assign, self.X.L["dst"].index(c.sname))
+            a = r[3]
+        elif a.at_detent is not None and a.q == a.at_detent and not a.push_back:
+            a.at_detent = None  # an existing route at 0 (the synth's patch has some): moves at once
         self.tick_ev(i, a.turn(d, fine))
         self.send_value(i, c)
 
@@ -1426,7 +1597,7 @@ class Board:
         self.harm_step += 1
         self.synth_note = self.ms
         self.send_view(V_HARM)
-        for enc in (4, 5, 6, 7):
+        for enc in (3, 4, 5, 6, 7):  # harmony and the synth's
             self.sx(P.FLASH, [1, enc, 45])
 
 

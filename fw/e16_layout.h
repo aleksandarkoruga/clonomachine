@@ -8,7 +8,8 @@
  *   scale, tuning, root and scale map on the harmony page only (not on the filter's),
  *   the cutter's switch for voice 0 on the cutter page only (not on the drums').
  *
- * The includer defines struct ctl and S() V() VS() R() C() __ as fw/twister.c does.
+ * The includer defines struct ctl and S() V() VS() R() C() __ as fw/twister.c does, and MD() MA()
+ * (an LFO's destination slots, below).
  * host/e16_sim.py reads this file. */
 #ifndef E16_LAYOUT_H
 #define E16_LAYOUT_H
@@ -57,12 +58,19 @@ static const struct ctl E_FILTER[E16_NCTL] = {
     S(SLOT4), S(SLOT4TYPE), S(SLOT4OCT), __,
     S(MACRO1), S(MACRO2), S(MACRO3), S(MACRO4),
 };
-/* the synth: LFOs (one in two rows) and the mod routes (one a row) */
-#define E_LFO(n) S(LFO##n##SHAPE), S(LFO##n##RATE), S(LFO##n##SYNC), S(LFO##n##MODE), \
-                 S(LFO##n##RISE), S(LFO##n##DELAY), S(LFO##n##PHASE), __
-#define E_ROUTE(n) S(MOD##n##SRC), S(MOD##n##DST), S(MOD##n##AMT), __
+/* the synth's LFOs: page n is LFO n, its controls in two rows, then its destinations: MD(n, j)
+ * and MA(n, j) are the destination and the amount of the j-th route whose source is LFO n (of
+ * the synth's eight, in their order); an empty slot makes a route when a destination is picked.
+ * A long push on a slot assigns by turning the targets themselves (e16/README.md). */
+#define E_LFO_PAGE(n) S(LFO##n##SHAPE), S(LFO##n##RATE), S(LFO##n##SYNC), S(LFO##n##MODE), \
+                      S(LFO##n##RISE), S(LFO##n##DELAY), S(LFO##n##PHASE), __,             \
+                      MD(n, 0), MA(n, 0), MD(n, 1), MA(n, 1), MD(n, 2), MA(n, 2), MD(n, 3), MA(n, 3)
 static const struct ctl E_MOD[E16_NCTL] = {
-    E_LFO(1), E_LFO(2), E_LFO(3), E_LFO(4),
+    E_LFO_PAGE(1), E_LFO_PAGE(2), E_LFO_PAGE(3), E_LFO_PAGE(4),
+};
+/* the synth's eight mod routes, one a row: any source (envelopes, macros, wheel ... too) */
+#define E_ROUTE(n) S(MOD##n##SRC), S(MOD##n##DST), S(MOD##n##AMT), __
+static const struct ctl E_ROUTES[E16_NCTL] = {
     E_ROUTE(1), E_ROUTE(2), E_ROUTE(3), E_ROUTE(4), E_ROUTE(5), E_ROUTE(6), E_ROUTE(7), E_ROUTE(8),
 };
 /* the harmony generator and the scale the synth plays in */
@@ -92,14 +100,15 @@ static const struct e16_inst {
     const char* name;
     uint8_t r, g, b, voice;
     const struct ctl* layout;
-} g_e16_inst[] = {
+} g_e16_inst[] = { /* in the order of Shift's page: what plays notes, the synth, the rest */
     {"drums", 121, 18, 21, 0, E_VOICE},
     {"melody 1", 121, 79, 18, 1, E_VOICE},
     {"melody 2", 121, 108, 18, 2, E_VOICE},
+    {"harmony", 30, 121, 18, 0, E_HARM},
     {"synth osc", 18, 121, 120, 0, E_OSC},
     {"synth filter", 18, 87, 121, 0, E_FILTER},
     {"synth mod", 107, 18, 121, 0, E_MOD},
-    {"harmony", 30, 121, 18, 0, E_HARM},
+    {"synth routes", 80, 40, 121, 0, E_ROUTES},
     {"cutter", 121, 18, 95, 0, E_CUT},
     {"reverb", 18, 121, 66, 0, E_REV},
 };

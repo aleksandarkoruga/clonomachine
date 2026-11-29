@@ -28,8 +28,8 @@ sys.path.insert(0, os.path.join(ROOT, "host"))
 import e16_sim as E  # noqa: E402
 
 P = E.P
-INST = {"drums": 0, "melody 1": 1, "melody 2": 2, "synth osc": 4, "synth filter": 5, "synth mod": 6,
-        "harmony": 7, "cutter": 8, "reverb": 9}
+INST = {"drums": 0, "melody 1": 1, "melody 2": 2, "harmony": 3, "synth osc": 4, "synth filter": 5, "synth mod": 6,
+        "synth routes": 7, "cutter": 8, "reverb": 9}  # their encoders on Shift's page
 
 
 # ---- reading the screen back ----
@@ -389,8 +389,9 @@ def views_follow_the_control():
 # -- assign --
 
 def assign_lfo1(t):
+    """assign starts from a destination slot (a long push on the LFO's own controls pins its view)"""
     t.goto("synth mod")
-    t.long(t.enc("lfo1Rate"))
+    t.long(t.enc("lfo1Dst1"))
     eq(t.b.assign, "lfo1", "assign started")
 
 
@@ -478,20 +479,146 @@ def assign_leaves_with_long_push():
     eq(t.b.assign, None, "left")
 
 
+# -- an LFO's page: its controls and its destination slots --
+
+@test
+def lfo_pages_are_lfo_numbers():
+    t = Bench()
+    for n in range(1, 5):
+        t.goto("synth mod", n)
+        scr, _ = t.look()
+        eq(scr.title(), f"synth mod {n}/4", "title")
+        for i, part in enumerate(("Shape", "Rate", "Sync", "Mode", "Rise", "Delay", "Phase")):
+            eq(t.b.shown()[i].sname, f"lfo{n}{part}", f"page {n}, encoder {i + 1}")
+        for j in range(4):
+            eq((t.b.shown()[8 + 2 * j].sname, t.b.shown()[9 + 2 * j].sname), (f"lfo{n}Dst{j + 1}", f"lfo{n}Amt{j + 1}"),
+               "its slots")
+
+
+@test
+def long_push_on_an_lfo_pins_its_view():
+    t = Bench()
+    t.goto("synth mod", 2)
+    t.long(t.enc("lfo2Rate"))
+    eq(t.b.assign, None, "not assign")
+    eq(t.b.pinned, E.V_LFO, "its view pinned")
+    t.h.wait(2000)
+    scr, _ = t.look()
+    assert scr.text(4, 0, 40).startswith("lfo 2"), scr.rows()
+
+
+@test
+def slots_show_the_lfos_routes():
+    """the synth's patch routes LFO 1 to pitch and LFO 2 to aPos (amount 0): their pages show them"""
+    t = Bench()
+    t.goto("synth mod", 1)
+    scr, _ = t.look()
+    eq((scr.cell(8), scr.cell(9)), ("pitch", "amt"), "LFO 1's first slot")
+    eq(scr.cell(10), "+dest", "an empty slot")
+    t.goto("synth mod", 2)
+    scr, _ = t.look()
+    eq(scr.cell(8), "pos", "LFO 2's first slot (aPos)")
+
+
+@test
+def slot_makes_a_route():
+    t = Bench()
+    t.goto("synth mod", 3)
+    t.h.turn(t.enc("lfo3Dst1"), 1, 1, 80)
+    eq(t.routes(), [], "a route, amount 0 still")
+    r = t.ctl("lfo3Dst1").route()
+    assert r is not None and t.b.X.L["src"][r[1].st] == "lfo3", "made from LFO 3"
+    t.h.turn(t.enc("lfo3Dst1"), 1, 18, 80)  # on to cutoff (index 19)
+    eq(t.ctl("lfo3Dst1").text(), "cutoff", "destination")
+    t.h.turn(t.enc("lfo3Amt1"), 1, 5, 80)
+    eq(t.routes(), [("lfo3", "cutoff", 0.05)], "the amount moves from the first step")
+    scr, _ = t.look()
+    eq(scr.value(), "+5%", "value")
+    t.h.wait(2000)  # the labels again (a touched slot shows the LFO's view)
+    scr, _ = t.look()
+    eq(scr.cell(8), "cutoff", "the slot's label is its destination")
+
+
+@test
+def slot_amount_needs_a_destination():
+    t = Bench()
+    t.goto("synth mod", 4)
+    t.h.turn(t.enc("lfo4Amt2"), 1, 2, 80)
+    assert any("destination first" in n for n in t.note_now()), t.note_now()
+    eq(t.routes(), [], "nothing made")
+
+
+@test
+def slot_double_tap_and_none_free_the_route():
+    t = Bench()
+    t.goto("synth mod", 3)
+    t.h.turn(t.enc("lfo3Dst1"), 1, 3, 80)
+    t.h.turn(t.enc("lfo3Amt1"), 1, 4, 80)
+    eq(len(t.routes()), 1, "made")
+    t.double(t.enc("lfo3Dst1"))
+    t.h.wait(100)
+    eq(t.routes(), [], "double tap removed it")
+    eq(t.ctl("lfo3Dst1").route(), None, "the slot is empty")
+    t.h.turn(t.enc("lfo3Dst1"), 1, 2, 80)
+    t.h.turn(t.enc("lfo3Dst1"), -1, 6, 80)  # back past the first destination to none, and on
+    eq(t.ctl("lfo3Dst1").route(), None, "turned to none: free again, and stays so")
+    assert any(m[4] == P.TICK and m[7] == P.T_END for m in t.sent[-12:]), "an end tick"
+
+
+@test
+def slots_follow_new_routes():
+    """a second destination of the same LFO goes into the next slot"""
+    t = Bench()
+    t.goto("synth mod", 3)
+    t.h.turn(t.enc("lfo3Dst1"), 1, 1, 80)
+    t.h.turn(t.enc("lfo3Dst2"), 1, 4, 80)
+    t.h.wait(2000)  # the labels again (a touched slot shows its list)
+    scr, _ = t.look()
+    assert scr.cell(8) != "+dest" and scr.cell(10) != "+dest", (scr.cell(8), scr.cell(10))
+    eq(scr.cell(12), "+dest", "the third still empty")
+
+
+@test
+def assign_moves_an_existing_route_at_zero():
+    """the bug: the patch's own routes sit at amount 0 (a detent), the first turns did nothing"""
+    t = Bench()
+    assign_lfo1(t)
+    t.goto("synth osc", 4)
+    t.h.turn(t.enc("pitch"), 1, 1, 80)
+    eq(t.routes(), [("lfo1", "pitch", 0.01)], "one step: +1% on the patch's lfo1 > pitch")
+
+
+@test
+def assign_from_a_route_row():
+    t = Bench()
+    t.goto("synth routes", 2)
+    t.long(t.enc("mod6Dst"))  # route 6 has no source
+    eq(t.b.assign, None, "no source: no assign")
+    assert any("no source" in n for n in t.note_now()), t.note_now()
+    t.goto("synth routes", 1)
+    t.long(t.enc("mod1Amt"))  # route 1: env2 > cutoff
+    eq(t.b.assign, "env2", "route 1's source")
+
+
 @test
 def assign_every_source():
+    """every LFO from a slot on its own page; envelopes, macros, the wheel from a route's row"""
     t = Bench()
-    places = [("synth mod", 1, "lfo1Shape", "lfo1"), ("synth mod", 1, "lfo2Rate", "lfo2"),
-              ("synth mod", 2, "lfo3Rate", "lfo3"), ("synth mod", 2, "lfo4Phase", "lfo4"),
-              ("synth filter", 2, "env1A", "env1"), ("synth filter", 2, "env2D", "env2"),
-              ("synth filter", 2, "env3R", "env3"), ("synth filter", 3, "macro1", "macro1"),
-              ("synth filter", 3, "macro4", "macro4")]
-    for inst, page, sname, src in places:
-        t.goto(inst, page)
-        t.long(t.enc(sname))
-        eq(t.b.assign, src, f"long push on {sname}")
+    for n in range(1, 5):
+        t.goto("synth mod", n)
+        t.long(t.enc(f"lfo{n}Dst{(n % 4) + 1}"))
+        eq(t.b.assign, f"lfo{n}", f"long push on LFO {n}'s slot")
         t.h.shift_tap()
         eq(t.b.assign, None, "left")
+    L = t.b.X.L["src"]
+    for src in ("env1", "env2", "env3", "macro1", "macro4", "modwheel", "aftertouch"):
+        t.goto("synth routes", 2)
+        c = t.ctl("mod5Src")
+        t.h.turn(t.enc("mod5Src"), 1 if L.index(src) > c.st else -1, abs(L.index(src) - c.st), 80)
+        eq(L[c.st], src, "route 5's source")
+        t.long(t.enc("mod5Dst"))
+        eq(t.b.assign, src, f"long push on route 5 ({src})")
+        t.h.shift_tap()
 
 
 @test
@@ -651,6 +778,8 @@ def e16_sends_valid_midi():
 
 def check_invariants(t, why):
     for key, c in t.b.ctl.items():
+        if isinstance(c, E.RouteSlot):
+            continue
         assert 0 <= c.q <= 65536, f"{why}: {key} q {c.q}"
         if c.count:
             assert 0 <= c.st < c.count, f"{why}: {key} st {c.st} of {c.count}"

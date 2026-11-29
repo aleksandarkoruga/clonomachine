@@ -46,8 +46,8 @@ def layouts(src):
     out = {}
     for m in re.finditer(r"static const struct ctl (L_\w+)\[NENC\]\s*=\s*\{(.*?)\};", src, re.S):
         body, items = m.group(2), []
-        for t in re.finditer(r"LFO\((\d)\)|ROUTE\((\d)\)|VS\((\w+),\s*(\d+)\)|S\((\w+)\)|V\((\w+)\)|R\((\w+)\)|C\((\d+)\)|__",
-                             body):
+        for t in re.finditer(r"LFO\((\d)\)|ROUTE\((\d)\)|VS\((\w+),\s*(\d+)\)|S\((\w+)\)|V\((\w+)\)|R\((\w+)\)|C\((\d+)\)|"
+                             r"M([DA])\((\d+),\s*(\d+)\)|__", body):
             if t.group(1):
                 n = t.group(1)
                 items += [("S", f"LFO{n}{x}") for x in ("SHAPE", "RATE", "SYNC", "MODE", "RISE", "DELAY", "PHASE")]
@@ -65,6 +65,8 @@ def layouts(src):
                 items.append(("R", t.group(7)))
             elif t.group(8):
                 items.append(("C", int(t.group(8))))
+            elif t.group(9):  # an LFO's destination slot (fw/e16_layout.h): ("MD" | "MA", lfo, slot)
+                items.append(("M" + t.group(9), int(t.group(10)), int(t.group(11))))
             else:
                 items.append(None)
         out[m.group(1)] = (items + [None] * 64)[:64]

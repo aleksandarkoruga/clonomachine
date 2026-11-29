@@ -33,8 +33,9 @@ the board and the E16 are one instrument: the E16's screen is the system's scree
   - **its view** (below).
 
   A **pinned view** stays there when nothing is touched.
-- **Shift held:** the board's second page: instruments (their rings flash with their notes),
-  keep / undo, the pages; the tempo in the title.
+- **Shift held:** the board's second page: instruments (their rings flash with their notes), in
+  rows: drums, melody 1 and 2, harmony / synth osc, filter, mod, routes / cutter, reverb, keep,
+  undo / the pages; the tempo in the title.
 
 ## Views
 The board sends their content; the E16 draws and animates them.
@@ -74,13 +75,19 @@ The board sends their content; the E16 draws and animates them.
 | push + turn | fine steps (a tenth of a plain step); in a list, by group |
 | tap | switches an on / off |
 | double tap | back to the default |
-| long push | on an LFO, an envelope or a macro: assign it (below); elsewhere: pins the control's view, or unpins it |
+| long push | pins the control's view, or unpins it; on an LFO's destination slot or a route's row: assign (below) |
 | Shift held | the second page: instruments, keep / undo, pages |
 | Shift alone | the way back: out of assign, a pinned view unpinned |
 
 The E16 times the pushes and sends their meaning on channel 2, next to the raw notes on channel 1.
 
-**Assign.** A long push on a mod source's control (LFO, envelope, macro) starts it; the title says
+**An LFO's page.** "synth mod" page n is LFO n: its controls in the top two rows, its destinations
+in the lower two, four slots of a destination and an amount. A slot shows the n-th route from that
+LFO (of the synth's eight); turning an empty slot's destination picks one from the list and makes
+the route, turning it back to "none" or a double tap removes it. "synth routes" has all eight
+routes, a row each (source, destination, amount), for the envelopes, macros, wheel and the rest.
+
+**Assign.** A long push on a destination slot (or a route's row) starts it; the title says
 "lfo1 > turn a target". Every page now shows what the source reaches: the targets' rings show its
 amounts in the source's colour, the rest go dim. Go to any page (Shift), turn a target: the route
 is made (or found) and the turn sets the amount. Double tap a target to remove its route. Shift
