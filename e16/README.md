@@ -88,10 +88,14 @@ the route, turning it back to "none" or a double tap removes it. "synth routes" 
 routes, a row each (source, destination, amount), for the envelopes, macros, wheel and the rest.
 
 **Assign.** A long push on a destination slot (or a route's row) starts it; the title says
-"lfo1 > turn a target". Every page now shows what the source reaches: the targets' rings show its
+"lfo1 > turn targets". Every page now shows what the source reaches: the targets' rings show its
 amounts in the source's colour, the rest go dim. Go to any page (Shift), turn a target: the route
-is made (or found) and the turn sets the amount. Double tap a target to remove its route. Shift
-alone, or another long push, ends it. No holding two encoders on different pages.
+is made (or found) and the turn sets the amount; a push on a target picks it too (its route at
+0, then turn). Double tap a target to remove its route. Shift alone, or a long push off the
+targets, ends it. No holding two encoders on different pages.
+
+A status line from the board (like "not a target") gives way as soon as another control is
+touched, so the new control's value shows at once.
 
 ## Values
 **One rule for every value** (`include/param_info.txt`, which also holds every control's description):

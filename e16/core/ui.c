@@ -446,6 +446,8 @@ static void touch(int enc, uint32_t ms) {
     if (enc != u.focus || u.focus_page != shown())
         u.scroll_ms = ms; /* another control: its line starts from the beginning */
     u.focus = enc, u.focus_page = shown(), u.touch_ms = ms;
+    u.note_until = ms; /* the hands moved on: a status line about the last move gives way (the
+                          board sends a new one if this move has one) */
 }
 
 static void queue(uint8_t a, uint8_t b, uint8_t c) {

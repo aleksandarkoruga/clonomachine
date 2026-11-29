@@ -1016,7 +1016,7 @@ class Board:
 
     def send_title(self):
         if self.assign:
-            self.sx(P.TITLE, [0, P.TT_INVERT] + self.s(f"{self.assign} > turn a target", P.TITLE_MAX))
+            self.sx(P.TITLE, [0, P.TT_INVERT] + self.s(f"{self.assign} > turn targets", P.TITLE_MAX))
         else:
             self.sx(P.TITLE, [0, 0, 0])
 
@@ -1371,9 +1371,12 @@ class Board:
         c = self.shown()[i]
         if not c.on:
             return
+        if self.assign and self.is_dst(c) and g in (P.G_TAP, P.G_LONG):
+            self.assign_pick(i, c)  # a push picks a target too: its route, then turn for the amount
+            return
         if g == P.G_LONG:
             src = self.slot_source(c)
-            if self.assign:
+            if self.assign:  # a long push off the targets: done
                 self.leave_assign()
             elif src:  # a destination slot or a route: assign by turning the targets themselves
                 self.enter_assign(src)
@@ -1478,6 +1481,17 @@ class Board:
     def enter_assign(self, src):
         self.assign = src
         self.send_page()
+        self.sx(P.NOTE, [20] + self.s("Shift alone: done", P.NOTE_MAX))
+
+    def assign_pick(self, i, c):
+        """a target pushed while assigning: its route from the source (made at 0 if there's none)"""
+        if self.route_amt(self.assign, c) is None:
+            r = self.free_route()
+            if r is None:
+                self.sx(P.NOTE, [15] + self.s("all 8 routes in use", P.NOTE_MAX))
+                return
+            self.set_route(r, self.assign, self.X.L["dst"].index(c.sname))
+        self.send_value(i, c)
 
     def leave_assign(self):
         self.assign = None
@@ -1485,7 +1499,7 @@ class Board:
 
     def assign_turn(self, i, c, d, fine):
         if not self.is_dst(c):
-            self.sx(P.NOTE, [8] + self.s(f"not a target of {self.assign}", P.NOTE_MAX))
+            self.sx(P.NOTE, [10] + self.s("not a target; Shift: done", P.NOTE_MAX))
             return
         a = self.route_amt(self.assign, c)
         if a is None:

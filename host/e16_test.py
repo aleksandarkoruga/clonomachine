@@ -401,7 +401,7 @@ def assign_starts_and_says_so():
     assign_lfo1(t)
     scr, _ = t.look()
     assert scr.inverted(0), "the title is inverted"
-    eq(scr.title(), "lfo1 > turn a target", "title")
+    eq(scr.title(), "lfo1 > turn targets", "title")
 
 
 @test
@@ -475,7 +475,7 @@ def assign_leaves_with_long_push():
     t = Bench()
     assign_lfo1(t)
     t.goto("synth filter")
-    t.long(t.enc("res"))
+    t.long(t.enc("filtOn"))  # not a target (a long push on a target picks it)
     eq(t.b.assign, None, "left")
 
 
@@ -586,6 +586,38 @@ def assign_moves_an_existing_route_at_zero():
     t.goto("synth osc", 4)
     t.h.turn(t.enc("pitch"), 1, 1, 80)
     eq(t.routes(), [("lfo1", "pitch", 0.01)], "one step: +1% on the patch's lfo1 > pitch")
+
+
+@test
+def assign_after_a_non_target_shows_the_target():
+    """the report: a non-target first, a target right after: the route is made and its amount
+    shows at once (the note about the non-target gives way)"""
+    t = Bench()
+    assign_lfo1(t)
+    t.goto("synth filter")
+    t.h.turn(t.enc("filtOn"), 1, 1, 80)
+    assert any("not a target" in n for n in t.note_now()), t.note_now()
+    t.h.turn(t.enc("cutoff"), 1, 3, 80)
+    eq(t.routes(), [("lfo1", "cutoff", 0.03)], "made")
+    scr, _ = t.look()
+    eq(scr.value(), "+3%", "its amount shows right away")
+
+
+@test
+def assign_push_picks_a_target():
+    t = Bench()
+    assign_lfo1(t)
+    t.goto("synth filter")
+    t.h.push(t.enc("res"))
+    t.h.wait(400)
+    r = [x for x in t.b.routes() if t.b.X.L["dst"][x[2].st] == "res" and t.b.X.L["src"][x[1].st] == "lfo1"]
+    assert r, "a tap made the route"
+    t.long(t.enc("drive"))
+    eq(t.b.assign, "lfo1", "a long push on a target picks it, assign goes on")
+    t.h.turn(t.enc("drive"), 1, 2, 80)
+    assert ("lfo1", "drive", 0.02) in t.routes(), t.routes()
+    t.long(t.enc("filtOn"))
+    eq(t.b.assign, None, "a long push off the targets: done")
 
 
 @test
