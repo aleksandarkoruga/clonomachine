@@ -518,8 +518,8 @@ void mapping_midi_at(uint8_t st, uint8_t d1, uint8_t d2, uint32_t t) {
                 reverb_knob(rv->knobs[d1 - rv->cc], d2);
         } else if (type == 0xD0)
             reverb_knob(rv->at, d1 & 127);
-        else if (type == 0xE0)
-            reverb_knob(rv->pb, d2 & 127); /* the coarse 7 bits */
+        else if (type == 0xE0) /* all 14 bits */
+            reverb_knob_q16(rv->pb, (int32_t)((((uint32_t)(d2 & 127) << 7 | (d1 & 127)) * 65536u + 8191) / 16383u));
         return;
     }
     if (g_mm.synth.chan != 0xFF && chan == g_mm.synth.chan) { /* the wavetable synth's page */

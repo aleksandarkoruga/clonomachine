@@ -42,8 +42,9 @@ up to 40 ms) in the gateware
 original): every voice has a send (`fxSend`), the plate comes back on the right output only, so the
 drums stay alone on the left. The soft core runs its control every 256 samples
 (`fw/reverb_ctl.c`: glide, wander, decay tables), MIDI channel 8 is its page (all controls on CCs
-16..27: size decay damp diffusion wander return send0 send1 send2 glide spread glideMode), the
-console has `rev [<control> <0..127>]`.
+16..27: size decay damp diffusion wander return send0 send1 send2 glide spread glideMode; the
+pitch bend sets its control in all 14 bits), the console has `rev [<control> <0..127>]` and
+`revq <control> <0..65536>`. The knobs hold 16 bits (the playing state keeps them so).
 
 ```bash
 build/host/test_reverb loop.wav 4 1 0.3 0.25 0.005  # float vs fixed, WAVs in build/reverb/
@@ -186,9 +187,11 @@ channels (mixed to mono), any rate.
   up). A levelled file carries a `lvl ` chunk after its audio and isn't levelled again;
   `--no-loudness` skips the stage.
 - **Transients:** `<dir>/.smptr` caches up to 64 onsets per sample (at most one per 1/64 of
-  the sample, the strongest), found on the PC by `host/prepare_sd.sh` or, for files it hasn't
-  seen, at boot (the boot lines name them; bank loads only copy); `list` shows the count;
-  used by `noteMode` 1/2.
+  the sample, the strongest), found by spectral flux (`fw/onsets.c`, after FluCoMa's
+  OnsetSlice) on the PC by `host/prepare_sd.sh` or, for files it hasn't seen, at boot (the boot
+  lines name them; about as long as the sample; bank loads only copy); `list` shows the count;
+  used by `noteMode` 1/2. `host/onset_lab.py` compares detectors and checks the board's
+  integer version against its float reference, `host/transient_check.py` scores a card's.
 
 ## MIDI (USB-MIDI cable on US2)
 

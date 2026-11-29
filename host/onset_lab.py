@@ -8,7 +8,9 @@ thinned to the strongest per 1/64 of the sample as the board keeps them.
   host/onset_lab.py CARD_DIR [folder] [--only NAME ...]     scores every detector on the folder
   host/onset_lab.py CARD_DIR [folder] --file F              one file: each detector's onsets, a picture
   host/onset_lab.py CARD_DIR [folder] --sweep               measures x median lengths x thresholds (SWEEP)
-  host/onset_lab.py CARD_DIR [folder] --check-port          host/onset_flux.cpp (the prep tool's) against "flux"
+  host/onset_lab.py CARD_DIR [folder] --check-board         fw/onsets.c (the board's and the prep tool's,
+                                                            integer) against "flux", the float reference
+  host/onset_lab.py --check-synthetic                       the same on made-up edge cases
   --source DIR                                              the originals, for tempos in their folder names
 
 Scores (no ground truth here, so three angles):
@@ -309,37 +311,117 @@ def sweep(card, folder, confirmed, lib):
     table(sorted(tot.items(), key=lambda kv: kv[0]))
 
 
-def check_port(card, folder, lib):
-    """host/onset_flux.cpp (what the card's caches get) against this file's "flux", every file"""
+BOARD_WRAP = r"""
+#include <stdlib.h>
+#include "onsets.h"
+static const int16_t* g_x;
+static int16_t get(void* c, uint32_t i) { (void)c; return g_x[i]; }
+int on_flux_arr(const int16_t* x, uint32_t n, uint32_t sr, uint32_t* pos) {
+    uint32_t* scratch = malloc(on_scratch_words(n) * sizeof(uint32_t));
+    g_x = x;
+    const int k = on_flux(get, 0, n, sr, TR_BINS, pos, scratch, 0);
+    free(scratch);
+    return k;
+}
+"""
+
+
+def board_flux_lib():
+    """fw/onsets.c (the board's integer flux), built for the PC"""
     import ctypes
-    import transient_check as T
-    from e16_sim import read_wav
     out = os.path.join(ROOT, "build", "onset_lab")
     os.makedirs(out, exist_ok=True)
-    so = os.path.join(out, "libflux.so")
-    src = os.path.join(ROOT, "host", "onset_flux.cpp")
-    if not os.path.exists(so) or os.path.getmtime(src) > os.path.getmtime(so):
-        subprocess.run(["g++", "-O2", "-std=c++17", "-shared", "-fPIC", "-o", so, src], check=True)
-    c = ctypes.CDLL(so)
-    c.onset_flux.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
-                             ctypes.POINTER(ctypes.c_uint32), ctypes.c_int]
-    same = differ = 0
+    wrap, so = os.path.join(out, "board_wrap.c"), os.path.join(out, "libboardflux.so")
+    with open(wrap, "w") as f:
+        f.write(BOARD_WRAP)
+    srcs = [os.path.join(ROOT, "fw", "onsets.c"), os.path.join(ROOT, "fw", "onsets.h")]
+    if not os.path.exists(so) or any(os.path.getmtime(x) > os.path.getmtime(so) for x in srcs):
+        subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-shared", "-fPIC", "-I", os.path.join(ROOT, "fw"), "-o", so,
+                        srcs[0], wrap], check=True)
+    lib = ctypes.CDLL(so)
+    lib.on_flux_arr.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+    return lib
+
+
+def board_flux(blib, x, sr):
+    import ctypes
+    xs = np.ascontiguousarray(x)
+    pos = (ctypes.c_uint32 * TR_MAX)()
+    k = blib.on_flux_arr(xs.ctypes.data, len(x), sr, pos)
+    return [pos[j] for j in range(k)]
+
+
+def check_board(card, folder, lib):
+    """fw/onsets.c (integer, the board's) against "flux" (the float reference), every file"""
+    import transient_check as T
+    from e16_sim import read_wav
+    blib = board_flux_lib()
+    same = near = differ = 0
+    shifts, extra, missing = [], 0, 0
     for name, fsize, sr, frames in T.files(card, folder):
         got = read_wav(os.path.join(card, folder, name), max_s=T.SPLIT_S)
         if not got:
             continue
         x, sr = got
-        xs = np.ascontiguousarray(x)
-        pos = (ctypes.c_uint32 * TR_MAX)()
-        k = c.onset_flux(xs.ctypes.data, len(x), sr, BINS, pos, TR_MAX)
-        a, b = [pos[j] for j in range(k)], detect("flux", x, sr, lib)
+        a, b = board_flux(blib, x, sr), detect("flux", x, sr, lib)
         if a == b:
             same += 1
-        else:
-            differ += 1
-            extra, missing = sorted(set(a) - set(b)), sorted(set(b) - set(a))
-            print(f"  {name}: C++ {len(a)}, Python {len(b)}; only in C++ {extra[:6]}, only in Python {missing[:6]}")
-    print(f"{folder}: {same} files the same, {differ} differ")
+            continue
+        sa, sb = set(a), set(b)
+        if len(a) == len(b) and max(abs(p - q) for p, q in zip(a, b)) <= 4:
+            near += 1
+            continue
+        differ += 1
+        only_a = [p for p in a if not any(abs(p - q) <= 4 for q in b)]
+        only_b = [q for q in b if not any(abs(p - q) <= 4 for p in a)]
+        extra += len(only_a)
+        missing += len(only_b)
+        print(f"  {name}: board {len(a)}, reference {len(b)}; only on the board {only_a[:5]}, only in the reference {only_b[:5]}")
+    tot = same + near + differ
+    print(f"{folder}: {same} of {tot} files the same, {near} within 4 samples, {differ} differ "
+          f"({extra} onsets only on the board, {missing} only in the reference)")
+
+
+def check_synthetic(lib, seed=3):
+    """fw/onsets.c against "flux" on made-up edge cases: silence, a sample or two, full scale,
+    tones, clicks, very quiet material, random hits at many levels, other sample rates"""
+    blib = board_flux_lib()
+    rng = np.random.default_rng(seed)
+    sr = 44100
+    cases = [("silence", np.zeros(sr, np.int16), sr), ("one sample", np.array([1000], np.int16), sr),
+             ("two samples", np.array([1000, -1000], np.int16), sr),
+             ("300 samples", (rng.standard_normal(300) * 8000).astype(np.int16), sr),
+             ("full-scale square", np.where((np.arange(sr * 2) // 100) % 2, 32767, -32768).astype(np.int16), sr),
+             ("full-scale noise", rng.integers(-32768, 32767, sr * 3).astype(np.int16), sr),
+             ("sine", (np.sin(2 * np.pi * 440 * np.arange(sr * 2) / sr) * 20000).astype(np.int16), sr)]
+    clicks = np.zeros(sr * 3, np.int16)
+    clicks[::sr // 8] = 32767
+    cases.append(("clicks", clicks, sr))
+    for amp in (3, 10, 40, 200):
+        q = (rng.standard_normal(sr * 2) * amp).astype(np.int16)
+        q[sr::sr // 4] = 13 * amp
+        cases.append((f"very quiet {amp}", q, sr))
+    for k in range(60):
+        n = int(rng.integers(2000, sr * 8))
+        x = np.zeros(n)
+        for h in rng.integers(0, n, int(rng.integers(1, 60))):
+            e = min(n, h + int(rng.integers(200, 8000)))
+            x[h:e] += rng.standard_normal(e - h) * np.exp(-np.arange(e - h) / rng.uniform(100, 3000)) * rng.uniform(100, 30000)
+        cases.append((f"random hits {k}", np.clip(x * rng.choice([1, 0.1, 0.01, 0.001]), -32768, 32767).astype(np.int16), sr))
+    for sr2 in (11025, 22050, 48000, 96000):
+        n = sr2 * 3
+        x = np.zeros(n)
+        x[::sr2 // 6] = 30000
+        x = np.convolve(x, np.exp(-np.arange(2000) / 300) * rng.standard_normal(2000))[:n]
+        cases.append((f"sr {sr2}", np.clip(x, -32768, 32767).astype(np.int16), sr2))
+    bad = 0
+    for name, x, s in cases:
+        a = board_flux(blib, x, s)
+        b = detect("flux", x, s, lib) if len(x) >= 2 else []
+        if a != b:
+            bad += 1
+            print(f"  {name}: board {a[:6]}, reference {b[:6]}")
+    print(f"{len(cases)} made-up cases, {bad} differ")
 
 
 def main():
@@ -361,14 +443,17 @@ def main():
         k = args.index("--source")
         source = args[k + 1]
         del args[k:k + 2]
-    do_sweep, do_check = "--sweep" in args, "--check-port" in args
-    args = [a for a in args if a not in ("--sweep", "--check-port")]
+    do_sweep, do_board = "--sweep" in args, "--check-board" in args
+    if "--check-synthetic" in args:
+        from e16_sim import build_core
+        return check_synthetic(build_core())
+    args = [a for a in args if a not in ("--sweep", "--check-board")]
     if not args:
         sys.exit(__doc__)
     card, folder = args[0], (args[1] if len(args) > 1 else "drums")
     lib = build_core()
-    if do_check:
-        return check_port(card, folder, lib)
+    if do_board:
+        return check_board(card, folder, lib)
     names = only or list(DETECTORS)
     # tempos the names / folders confirm (for the grid score)
     confirmed = {}

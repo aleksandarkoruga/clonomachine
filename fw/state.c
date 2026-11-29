@@ -169,7 +169,7 @@ static int gather(struct st_item* it) {
             if (t != MT_CUTTER || s == 0)
                 ADD(ST_K_VOICE, s, g_mt_hash[t], mapping_slot_get(s, t));
     for (int k = 1; k < RK_NUM; ++k)
-        ADD(ST_K_REVERB, 0, g_rk_hash[k], reverb_knob_value(k));
+        ADD(ST_K_REVERB16, 0, g_rk_hash[k], reverb_knob_q16_value(k));
     for (int cc = 0; cc < 128; ++cc)
         if (esplink_cutter_cc(cc) >= 0)
             ADD(ST_K_CUTTER, 0, (uint32_t)cc, esplink_cutter_cc(cc));
@@ -209,10 +209,14 @@ static void restore(const uint8_t* rec, int n) {
                         break;
                     }
             break;
-        case ST_K_REVERB:
+        case ST_K_REVERB: /* an older record: 128 steps */
+        case ST_K_REVERB16:
             for (int k = 1; k < RK_NUM; ++k)
                 if (g_rk_hash[k] == it.key) {
-                    reverb_knob(k, (int)it.val);
+                    if (it.kind == ST_K_REVERB16)
+                        reverb_knob_q16(k, it.val);
+                    else
+                        reverb_knob(k, (int)it.val);
                     break;
                 }
             break;
@@ -481,7 +485,8 @@ void state_console(int argc, char** argv) {
                 ++per[it.kind & 7];
             }
             printf("state: record %lu: %d items (synth %d, voices %d, reverb %d, cutter %d, twister %d, misc %d)\n",
-                   (unsigned long)g.seq, n, per[ST_K_SYNTH], per[ST_K_VOICE], per[ST_K_REVERB], per[ST_K_CUTTER],
+                   (unsigned long)g.seq, n, per[ST_K_SYNTH], per[ST_K_VOICE], per[ST_K_REVERB] + per[ST_K_REVERB16],
+                   per[ST_K_CUTTER],
                    per[ST_K_TWISTER], per[ST_K_MISC]);
         }
         return;

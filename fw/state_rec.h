@@ -19,7 +19,9 @@
 #define ST_MAGIC 0x31545353u  /* "SST1" */
 #define ST_F_DEFAULTS 1       /* a reset to defaults: no items, boot as if nothing was saved */
 
-enum { ST_K_SYNTH = 1, ST_K_VOICE, ST_K_REVERB, ST_K_CUTTER, ST_K_TWISTER, ST_K_MISC };
+/* ST_K_REVERB: a reverb knob in 128 steps (records before 2026-11-29, still read);
+   ST_K_REVERB16: in 16 bits (0..65536) */
+enum { ST_K_SYNTH = 1, ST_K_VOICE, ST_K_REVERB, ST_K_CUTTER, ST_K_TWISTER, ST_K_MISC, ST_K_REVERB16 };
 
 struct st_item {
     uint8_t kind, sub; /* sub: the voice for ST_K_VOICE */

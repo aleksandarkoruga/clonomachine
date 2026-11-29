@@ -1,4 +1,4 @@
-/* The plate reverb from the soft core, see reverb.h. The knobs' 0..127 become the UGen's
+/* The plate reverb from the soft core, see reverb.h. The knobs (16 bits each) become the UGen's
  * parameters here; reverb_service() applies them (once per main-loop pass, however many CCs
  * came) and runs the control once per 256-sample block, writing the 48 rail registers. */
 #include "reverb.h"
@@ -15,12 +15,12 @@
 static struct rv_ctl g_rv;
 static struct rv_params g_p;
 static struct rv_regs g_regs;
-static int g_knob[RK_NUM];
+static int32_t g_knob[RK_NUM]; /* 0..65536 */
 static int g_dirty, g_inited;
 static uint32_t g_blk;
 static int32_t g_last_gain[RV_RAILS], g_last_pole[RV_RAILS];
 
-/* defaults: a medium plate, 4 s, a little damped and modulated, the return at 1 */
+/* defaults (in 128 steps): a medium plate, 4 s, a little damped and modulated, the return at 1 */
 static const int k_default[RK_NUM] = {
     [RK_SIZE] = 89, [RK_DECAY] = 82, [RK_DAMP] = 25, [RK_DIFFUSION] = 32, [RK_WANDER] = 28,
     [RK_RETURN] = 85, [RK_GLIDE] = 73, [RK_SPREAD] = 13, [RK_GLIDEMODE] = 0,
@@ -29,23 +29,26 @@ static const int k_default[RK_NUM] = {
 static int32_t q16(double x) { return (int32_t)(x * 65536.0 + 0.5); }
 static double pow_d(double b, double e) { return d_exp(e * d_log(b)); }
 
-/* 0..127 -> the UGen's inputs */
+static int32_t q_of7(int v) { return (int32_t)(((int64_t)v * 65536 + 63) / 127); } /* 0..127 -> 0..65536 */
+static double k_of(int k) { return g_knob[k] / 65536.0; }
+
+/* the knobs -> the UGen's inputs */
 static void params_from_knobs(struct rv_params* p) {
-    const double size = g_knob[RK_SIZE] / 127.0, dec = g_knob[RK_DECAY] / 127.0, damp = g_knob[RK_DAMP] / 127.0;
+    const double size = k_of(RK_SIZE), dec = k_of(RK_DECAY), damp = k_of(RK_DAMP);
     const double decay = 0.1 * pow_d(300.0, dec);                  /* 0.1 .. 30 s          */
     p->time = q16(1.0 - size);                                     /* 127: the biggest     */
     p->decay = q16(decay);
     p->hf_decay = q16(decay * pow_d(2.0, -10.0 * damp));           /* 0: no damping        */
-    p->rand1 = q16(g_knob[RK_DIFFUSION] / 127.0);                  /* 0 .. 1               */
-    const double wv = g_knob[RK_WANDER] / 127.0;
+    p->rand1 = q16(k_of(RK_DIFFUSION));                            /* 0 .. 1               */
+    const double wv = k_of(RK_WANDER);
     p->wander = q16(0.1 * wv * wv);                                /* 0 .. 0.1             */
-    p->glide = q16(0.001 * pow_d(10000.0, g_knob[RK_GLIDE] / 127.0)); /* 1 ms .. 10 s      */
-    p->rand2 = q16(2.0 * g_knob[RK_SPREAD] / 127.0);               /* 0 .. 2               */
-    p->glide_mode = g_knob[RK_GLIDEMODE] >= 64;
+    p->glide = q16(0.001 * pow_d(10000.0, k_of(RK_GLIDE)));        /* 1 ms .. 10 s         */
+    p->rand2 = q16(2.0 * k_of(RK_SPREAD));                         /* 0 .. 2               */
+    p->glide_mode = g_knob[RK_GLIDEMODE] >= 32768;
 }
 
 static void write_return(void) { /* u4.12, 0 .. 1.5 */
-    eng_write(SMP_ADDR(SMP_GLOBAL_SLOT, SMP_G_REV_RETURN), (uint32_t)(g_knob[RK_RETURN] * 6144 / 127));
+    eng_write(SMP_ADDR(SMP_GLOBAL_SLOT, SMP_G_REV_RETURN), (uint32_t)(((int64_t)g_knob[RK_RETURN] * 6144) >> 16));
 }
 
 static void write_regs(int all) {
@@ -62,7 +65,7 @@ static void write_regs(int all) {
 
 void reverb_init(void) {
     for (int k = 0; k < RK_NUM; ++k)
-        g_knob[k] = k_default[k];
+        g_knob[k] = q_of7(k_default[k]);
     params_from_knobs(&g_p);
     rv_init(&g_rv, eng_fs_q16() >> 16, 0x5EED, &g_p);
     rv_block(&g_rv, &g_regs);
@@ -73,25 +76,43 @@ void reverb_init(void) {
 }
 
 void reverb_knob(int k, int v) {
+    v = v < 0 ? 0 : v > 127 ? 127 : v;
+    if (k >= RK_SEND0 && k <= RK_SEND2) /* a send as it always was: v * 65536 / 127 */
+        reverb_knob_q16(k, v * 65536 / 127);
+    else
+        reverb_knob_q16(k, q_of7(v));
+}
+
+void reverb_knob_q16(int k, int32_t q) {
     if (k <= RK_NONE || k >= RK_NUM)
         return;
-    v = v < 0 ? 0 : v > 127 ? 127 : v;
+    q = q < 0 ? 0 : q > 65536 ? 65536 : q;
     if (k >= RK_SEND0 && k <= RK_SEND2) { /* a voice's send, as its fxSend knob */
         const int s = k - RK_SEND0;
         if (s < NUM_SLOTS) {
-            g_slots[s].fxsend_q16 = v * 65536 / 127;
+            g_slots[s].fxsend_q16 = q;
             slot_apply_output(s);
         }
         return;
     }
-    g_knob[k] = v;
+    g_knob[k] = q;
     if (k == RK_RETURN)
         write_return();
     else
         g_dirty = 1;
 }
 
-int reverb_knob_value(int k) { return k > RK_NONE && k < RK_NUM ? g_knob[k] : 0; }
+int32_t reverb_knob_q16_value(int k) {
+    if (k >= RK_SEND0 && k <= RK_SEND2) /* the voice's own send */
+        return k - RK_SEND0 < NUM_SLOTS ? g_slots[k - RK_SEND0].fxsend_q16 : 0;
+    return k > RK_NONE && k < RK_NUM ? g_knob[k] : 0;
+}
+
+int reverb_knob_value(int k) {
+    if (k >= RK_SEND0 && k <= RK_SEND2)
+        return (int)((reverb_knob_q16_value(k) * 127 + 32768) / 65536);
+    return k > RK_NONE && k < RK_NUM ? (int)(((int64_t)g_knob[k] * 127 + 32768) >> 16) : 0;
+}
 
 void reverb_service(void) {
     if (!g_inited)
@@ -136,7 +157,7 @@ void reverb_bench(void) {
 void reverb_status(void) {
     printf("rev:");
     for (int k = RK_SIZE; k <= RK_GLIDEMODE; ++k)
-        printf(" %s %d", rk_names[k], g_knob[k]);
+        printf(" %s %d", rk_names[k], reverb_knob_value(k)); /* in 128 steps, as "rev" sets them */
     printf("  sends");
     for (int s = 0; s < NUM_SLOTS; ++s)
         printf(" %ld", (long)((g_slots[s].fxsend_q16 * 127 + 32768) / 65536)); /* rounded: reads back as set */

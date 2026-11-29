@@ -6,6 +6,7 @@
  * any sample rate (compensated in PHASOR_INC/PITCH; 48 kHz mono 16-bit is the native format).
  */
 #include "samples.h"
+#include "onsets.h"
 #include "transients.h"
 #include "wavutil.h"
 
@@ -1418,7 +1419,10 @@ static int analyse_new(int l) {
             g_idx_dirty[l] = 1;
         finish_buffer(d, s, normalized);
         uint32_t pos[TR_MAX];
-        tr_store(s, pos, tr_analyse(tr_get, (void*)d, s->frames, TR_BINS, pos, idle_hook));
+        /* spectral flux (fw/onsets.c, as the PC tool writes the caches); its per-frame values go
+           in the pool right after the sample, free while the card is being indexed */
+        uint32_t* scratch = (uint32_t*)(((uintptr_t)(d + s->frames + SMP_POSTPAD) + 63) & ~(uintptr_t)63);
+        tr_store(s, pos, on_flux(tr_get, (void*)d, s->frames, s->sr, TR_BINS, pos, scratch, idle_hook));
         g_tr_dirty[l] = 1;
         ++n;
     }

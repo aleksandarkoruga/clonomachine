@@ -1,6 +1,7 @@
-/* Transient (onset) detection for note -> position mapping. Plain C, no hardware
- * dependencies: runs on the PC (host/prepare_sd.cpp, host/test_transients.cpp) and on the
- * SoC at boot for files the cache on the SD card (<folder>/.smptr) doesn't know yet.
+/* Onset detection from high-frequency energy: since 2026-11-29 only the PC tool's tempo fit
+ * (host/prepare_sd.cpp loop_tempo, host/test_transients.cpp) uses it; the samples' transients
+ * come from fw/onsets.c (spectral flux), on the PC and on the board. The constants and tr_get_fn
+ * here are shared with it.
  *
  * Detection: the sum of |x[i] - x[i-1]| (high-frequency energy, emphasises attacks) per
  * 64-sample block, Mitchell log2; an onset is a rise of TR_RISE over the minimum of the
