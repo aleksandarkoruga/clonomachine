@@ -383,8 +383,9 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
   nearest the last one (IV -> V a step up, not six down): in degrees with `scaleMap`, else the
   MIDI note moves by that many degrees of the scale, so a line in the key stays in it (held
   notes follow). `host/test_harmony.c` checks the rules, the voicing and the offsets on the PC. `harmTrig` 0 steps the chords every
-  `harmBeats` beats, 1 on every `harmBeats`-th note-on on channel 9 (in play mode too, where
-  the notes don't sound themselves). The ESP sends the next chord's offset ahead and the FPGA
+  `harmBeats` beats, 1 on every `harmBeats`-th chord on channel 9, note-ons within 20 ms of the
+  first counting as one chord that all gets the same step (in play mode too, where the notes
+  don't sound themselves). The ESP sends the next chord's offset ahead and the FPGA
   applies it on the step's 32nd, or before the note that steps it, so the notes of that step
   already have it (a note that started up to 4 ms before a beat step jumps without a glide).
 

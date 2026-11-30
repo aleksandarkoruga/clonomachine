@@ -144,8 +144,8 @@ S mod#Src      @src                            Route #'s source.
 S mod#Dst      @dst                            Route #'s destination.
 S mod#Amt      +-%                             Route #'s amount, either way.
 S harmony      {off,play,offset}               Harmony generator: off, play the chords, or add the chord's root to the MIDI notes.
-S harmTrig     {beat,notes}                    Chords step on the beat, or on every n-th note-on on the synth channel.
-S harmBeats    beats~                          Beats, or note-ons, per chord step.
+S harmTrig     {beat,notes}                    Chords step on the beat, or on every n-th chord on the synth channel (note-ons within 20 ms are one).
+S harmBeats    beats~                          Beats, or chords played, per chord step.
 S harmPhrase   n                               Chord steps per phrase; a cadence ends each phrase.
 S harmOctave   oct                             Octave of the chords.
 S harmVoices   n                               Voices of the chords; 1: the bass alone.

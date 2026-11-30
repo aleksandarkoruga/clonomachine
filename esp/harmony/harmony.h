@@ -29,8 +29,9 @@
  * applies it on the step itself, so the notes of that step already get it.
  *
  * Time: harmTrig 0, the FPGA's 32nd ticks (EV_TICK, while the transport plays), a chord step
- * every harmBeats beats; harmTrig 1, a step on each EV_SYN_TRIG (the FPGA counts the note-ons on
- * the synth's channel, every harmBeats-th is one), the ticks only time harmGate (of the last
+ * every harmBeats beats; harmTrig 1, a step on each EV_SYN_TRIG (the FPGA counts the chords on
+ * the synth's channel, note-ons within 20 ms as one, every harmBeats-th is one), the ticks only
+ * time harmGate (of the last
  * trig interval). Parameters: EV_SYN_PARAM with the harm* ids of include/synth_params.h (and scale, for
  * its size); the FPGA repeats them every second, so they act only when they change. */
 #ifndef HARMONY_H

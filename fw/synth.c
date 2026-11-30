@@ -668,10 +668,16 @@ static int harmony_mode(void) { return harm_int(SP_HARMONY); } /* 0 off, 1 play,
    tick or the trig) so the notes of that step already get it */
 static struct {
     int pending, ofs;
-    uint32_t at;     /* the 32nd step (harmTrig 0) */
-    uint32_t trigs;  /* note-ons on the harmTrig channel since the start (every harmBeats-th steps) */
-    int mode;        /* the last mode seen */
+    uint32_t at;       /* the 32nd step (harmTrig 0) */
+    uint32_t trigs;    /* chords (note-ons together) on the harmTrig channel since the start (every
+                          harmBeats-th steps) */
+    uint32_t chord_at; /* the sample count of the first note-on of the last chord */
+    int mode;          /* the last mode seen */
 } g_hm;
+
+/* note-ons this close after the first of a chord belong to it (a Machinedrum chord comes a few ms
+   apart): one step for the chord, and every note of it gets that step's chord */
+#define HARM_CHORD_MS 20
 
 /* the trig count from the start; the waiting offset goes when the ESP starts over (mode,
    harmTrig: it sends a new one) or its 32nd means nothing any more (a start on the beat); on
@@ -949,11 +955,16 @@ void synth_event(const struct smp_event* e) {
     }
 }
 
-/* a note-on on the synth's channel with harmTrig 1: every harmBeats-th steps the chords, before
-   the note plays (it gets the new offset) */
+/* a note-on on the synth's channel with harmTrig 1: every harmBeats-th chord steps the chords,
+   before the note plays (it gets the new offset). The notes of one chord (HARM_CHORD_MS) count
+   once: the ones after the first neither step nor take an offset that came meanwhile */
 static void harm_note_trig(void) {
     if (!harmony_mode() || !harm_int(SP_HARMTRIG))
         return;
+    const uint32_t now = eng_status(SMP_SG_SAMPLES), chord = (eng_fs_q16() >> 16) * HARM_CHORD_MS / 1000;
+    if (g_hm.trigs && now - g_hm.chord_at < chord)
+        return; /* the same chord */
+    g_hm.chord_at = now;
     const uint32_t n = g_hm.trigs++, beats = (uint32_t)harm_int(SP_HARMBEATS);
     if (n % (beats ? beats : 1))
         return;
@@ -1015,7 +1026,8 @@ static void status(void) {
     const int m = harmony_mode();
     printf("  harmony %s, steps on ", modes[m < 0 ? 0 : m > 2 ? 2 : m]);
     if (harm_int(SP_HARMTRIG))
-        printf("its note-ons (%lu so far, every %d)", (unsigned long)g_hm.trigs, harm_int(SP_HARMBEATS));
+        printf("its chords (%lu so far, every %d; note-ons within %d ms are one)", (unsigned long)g_hm.trigs,
+               harm_int(SP_HARMBEATS), HARM_CHORD_MS);
     else
         printf("the beat (every %d)", harm_int(SP_HARMBEATS));
     printf(", offset %d degrees%s\n", g_sy.harm_ofs, g_hm.pending ? ", the next one waiting" : "");
