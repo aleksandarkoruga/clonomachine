@@ -5,6 +5,7 @@
 
 void mapping_init(void);                       /* builds the CC/bend LUTs (boot) */
 void mapping_event(const struct smp_event* e);
+void mapping_cutter_event(const struct smp_event* e); /* from the cutter: its speeds relative to the voice's */
 
 /* MIDI from the US2 USB host (fw/usbh.c): pages from /midimap.json (fw/midimap.h) drive the
    voices; other channels go through the Monomachine table of mapping_event(); MIDI clock

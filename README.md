@@ -76,6 +76,9 @@ build/host/cutter_sim 6 16 173.5 -q 16=127 27=1 # ... with cutter-channel CCs (e
 ```
 
 It plays voice 0 only while it owns it (drum page pitch bend below the centre, or `cutter 1`).
+Its speeds are relative to the voice's own rate and pitch, however they were set (the drum
+page, the Twister, OSC, the console): its 1 is the voice's setting, so a slowed or detuned voice
+stays so under the cutter, and moving rate or pitch while it plays moves its cuts too.
 MIDI channel 7 (`cutterChannel`) goes to it: CC 16.. energy density syncopation anchor build
 character release memory surprise, CC 25 phrase bars (the value, 1..127), CC 26 phrases per
 section (1..8), CC 27 silences per phrase at most (drops and staccato gaps; 0 none, 127 no

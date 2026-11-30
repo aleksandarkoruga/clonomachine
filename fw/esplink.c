@@ -159,7 +159,7 @@ static int allowed(const struct smp_event* e, int path) {
 
 static void event_in(const struct smp_event* e, int path) {
     if (allowed(e, path))
-        mapping_event(e);
+        mapping_cutter_event(e);
     else if (e->type != EV_HELLO)
         ++g.dropped;
 }
@@ -289,6 +289,6 @@ void esplink_syn_param(int p, int32_t v) { (void)p; (void)v; }
 void esplink_syn_trig(void) {}
 void esplink_status(void) { printf("esp: no ESP UART in this gateware\n"); }
 int esplink_sim(void) { return 0; }
-void esplink_sim_event(const struct smp_event* e) { mapping_event(e); }
+void esplink_sim_event(const struct smp_event* e) { mapping_cutter_event(e); }
 void esplink_set_sim(int on) { (void)on; }
 #endif
