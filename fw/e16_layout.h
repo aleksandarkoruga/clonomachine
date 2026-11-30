@@ -1,9 +1,10 @@
 /* The E16's pages (e16/, e16/proto.h): each instrument's controls in pages of 16, as the E16's
  * encoders sit (1..16 row by row), related ones in a row.
  *
- * Unlike the Twister's layouts (fw/twister.c) every parameter is in one place only, and the ones
- * the Machinedrum plays are left out: the synth's six live controls (attack, length, tune,
- * cutoff, mod depth, position) and its presets A / B with their morph (fw/midimap.c). So:
+ * The Midi Fighter Twister (fw/twister.c) has the same pages as its four banks. Every parameter
+ * is in one place only, and the ones the Machinedrum plays are left out: the synth's six live
+ * controls (attack, length, tune, cutoff, mod depth, position) and its presets A / B with their
+ * morph (fw/midimap.c). So:
  *   the four reverb sends are on the reverb page only (not on the voices or the synth's voice),
  *   scale, tuning, root and scale map on the harmony page only (not on the filter's),
  *   the cutter's switch for voice 0 on the cutter page only (not on the drums').
@@ -106,7 +107,7 @@ static const struct e16_inst {
     {"melody 2", 121, 108, 18, 2, E_VOICE},
     {"harmony", 30, 121, 18, 0, E_HARM},
     {"synth osc", 18, 121, 120, 0, E_OSC},
-    {"synth filter", 18, 87, 121, 0, E_FILTER},
+    {"synth filter+env", 18, 87, 121, 0, E_FILTER},
     {"synth mod", 107, 18, 121, 0, E_MOD},
     {"synth routes", 80, 40, 121, 0, E_ROUTES},
     {"cutter", 121, 18, 95, 0, E_CUT},

@@ -205,9 +205,11 @@ needs its own power supply); console `usb` shows the tree. A **Midi Fighter Twis
 port of its own (`fw/twister.c`, never the MIDI pages: its channels would collide with them), with
 MIDI out to it. Its encoders set to relative (Enc 3FH/41H in its configuration, `host/mft_web.sh`
 serves a browser editor for it), the board owns every value: the left side buttons step through
-the instruments (drums, melody 1, melody 2, synth osc / filter / mod / routes, harmony, cutter,
-reverb), its four banks are their pages (related controls in one row, never split over two
-banks), the rings follow the parameters whatever moves them, controls without one are dark.
+the instruments (drums, melody 1, melody 2, synth osc / filter+env / mod / routes, harmony,
+cutter, reverb), its four banks are their pages, the E16's (`fw/e16_layout.h`: related controls
+in one row, never split over two banks, each parameter in one place only, the Machinedrum's live
+controls and presets left out), the rings follow the parameters whatever moves them, controls
+without one are dark.
 Turning acts on the parameter itself, finer than 128 steps (the synth's and the reverb's knobs,
 the voices' curves interpolated; the cutter's continuous CCs keep 128); turning a pressed encoder
 takes coarse steps. Values stop at the same detents as on the E16 (`fw/param_rules.h`, generated

@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.join(ROOT, "host"))
 import e16_sim as E  # noqa: E402
 
 P = E.P
-INST = {"drums": 0, "melody 1": 1, "melody 2": 2, "harmony": 3, "synth osc": 4, "synth filter": 5, "synth mod": 6,
+INST = {"drums": 0, "melody 1": 1, "melody 2": 2, "harmony": 3, "synth osc": 4, "synth filter+env": 5, "synth mod": 6,
         "synth routes": 7, "cutter": 8, "reverb": 9}  # their encoders on Shift's page
 
 
@@ -246,7 +246,7 @@ def turn_shows_the_boards_text():
 @test
 def plain_and_fine_steps():
     t = Bench()
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     c = t.ctl("cutoff")
     c.q = round(c.k_of(1000) * 65536)  # near 1 kHz, where a 16-bit step is ~0.1 Hz
     q0 = c.q
@@ -263,7 +263,7 @@ def plain_and_fine_steps():
 @test
 def fine_turns_are_not_accelerated():
     t = Bench()
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     c = t.ctl("cutoff")
     q0 = c.q
     t.h.fine(t.enc("cutoff"), -1, 10)  # 40 ms apart, but held: no acceleration either way
@@ -273,7 +273,7 @@ def fine_turns_are_not_accelerated():
 @test
 def vernier_while_held():
     t = Bench()
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     i = t.enc("cutoff")
     seen = []
     t.h.fine(i, -1, 3, then=lambda: seen.append(t.look()[1].white(i)))
@@ -302,7 +302,7 @@ def detent_holds_and_catches():
 @test
 def end_of_range_ticks():
     t = Bench()
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     i = t.enc("cutoff")
     t.h.turn(i, 1, 3, 60)  # already at the top (20 kHz)
     ticks = [m for m in t.sent if m[4] == P.TICK and m[7] == P.T_END]
@@ -375,12 +375,12 @@ def shift_picks_instrument_and_page():
 @test
 def views_follow_the_control():
     t = Bench()
-    t.goto("synth filter", 2)
+    t.goto("synth filter+env", 2)
     t.h.turn(t.enc("env2D"), -1, 2, 60)
     scr, _ = t.look()
     assert scr.text(4, 0, 60).startswith("env 2"), scr.rows()
     assert scr.line().startswith("env2 d:") or scr.line().startswith("env2 D:"), scr.line()
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     t.h.turn(t.enc("morphX"), 1, 2, 60)
     scr, _ = t.look()
     assert "LP" in scr.text(7) and "BP" in scr.text(7), scr.rows()
@@ -409,7 +409,7 @@ def assign_first_turn_moves():
     """a new route's amount moves from the first step (0 is a detent, but not for a new route)"""
     t = Bench()
     assign_lfo1(t)
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     t.h.turn(t.enc("cutoff"), 1, 1, 60)
     eq(t.routes(), [("lfo1", "cutoff", 0.01)], "one step: +1%")
     scr, _ = t.look()
@@ -420,7 +420,7 @@ def assign_first_turn_moves():
 def assign_targets_across_pages():
     t = Bench()
     assign_lfo1(t)
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     t.h.turn(t.enc("cutoff"), 1, 10, 60)
     t.h.turn(t.enc("morphX"), -1, 5, 60)
     t.goto("synth osc")
@@ -428,7 +428,7 @@ def assign_targets_across_pages():
     got = sorted(t.routes())
     eq(got, sorted([("lfo1", "cutoff", 0.10), ("lfo1", "morphX", -0.05), ("lfo1", "aPos", 0.03)]), "routes")
     # every page shows the source's amounts on its targets
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     scr, _ = t.look()
     assert scr.inverted(0), "still assigning"
 
@@ -437,7 +437,7 @@ def assign_targets_across_pages():
 def assign_double_tap_removes():
     t = Bench()
     assign_lfo1(t)
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     i = t.enc("cutoff")
     t.h.turn(i, 1, 10, 60)
     t.double(i)
@@ -451,7 +451,7 @@ def assign_double_tap_removes():
 def assign_leaves_with_shift_alone_and_shows_band():
     t = Bench()
     assign_lfo1(t)
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     i = t.enc("cutoff")
     t.h.turn(i, -1, 1, 60)
     t.h.turn(i, -1, 30, 60)  # -31 %
@@ -459,7 +459,7 @@ def assign_leaves_with_shift_alone_and_shows_band():
     eq(t.b.assign, None, "left")
     scr, rings = t.look()
     assert not scr.inverted(0), "title normal"
-    eq(scr.title(), "synth filter 1/3", "title")
+    eq(scr.title(), "synth filter+env 1/3", "title")
     bands = [m for m in t.sent if m[4] == P.BAND and m[6] == i and m[7] == 1]
     assert bands, "the cutoff's ring shows the route's reach"
     # the modulated value moves
@@ -474,7 +474,7 @@ def assign_leaves_with_shift_alone_and_shows_band():
 def assign_leaves_with_long_push():
     t = Bench()
     assign_lfo1(t)
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     t.long(t.enc("filtOn"))  # not a target (a long push on a target picks it)
     eq(t.b.assign, None, "left")
 
@@ -594,7 +594,7 @@ def assign_after_a_non_target_shows_the_target():
     shows at once (the note about the non-target gives way)"""
     t = Bench()
     assign_lfo1(t)
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     t.h.turn(t.enc("filtOn"), 1, 1, 80)
     assert any("not a target" in n for n in t.note_now()), t.note_now()
     t.h.turn(t.enc("cutoff"), 1, 3, 80)
@@ -607,7 +607,7 @@ def assign_after_a_non_target_shows_the_target():
 def assign_push_picks_a_target():
     t = Bench()
     assign_lfo1(t)
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     t.h.push(t.enc("res"))
     t.h.wait(400)
     r = [x for x in t.b.routes() if t.b.X.L["dst"][x[2].st] == "res" and t.b.X.L["src"][x[1].st] == "lfo1"]
@@ -656,8 +656,8 @@ def assign_every_source():
 @test
 def assign_all_routes_full():
     t = Bench()
-    targets = [("synth filter", "cutoff"), ("synth filter", "res"), ("synth filter", "drive"),
-               ("synth filter", "morphX"), ("synth filter", "morphY"), ("synth osc", "aLevel"),
+    targets = [("synth filter+env", "cutoff"), ("synth filter+env", "res"), ("synth filter+env", "drive"),
+               ("synth filter+env", "morphX"), ("synth filter+env", "morphY"), ("synth osc", "aLevel"),
                ("synth osc", "aPos"), ("synth osc", "aFine"), ("synth osc", "aWarpAmt")]
     assign_lfo1(t)
     for inst, sname in targets:
@@ -688,7 +688,7 @@ def assign_non_target_says_so_and_shows_no_stale_list():
 def assign_view_off_and_targets_coloured():
     t = Bench()
     assign_lfo1(t)
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     i = t.enc("cutoff")
     t.h.turn(i, 1, 20, 60)
     scr, rings = t.look()
@@ -740,7 +740,7 @@ def stepped_controls_named_listed_distinct():
         dup = {x for x in texts if texts.count(x) > 1}
         assert not dup, f"{where}: states read the same: {sorted(dup)[:4]}"
     # what the E16 is told: lists and switches
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     ctrl = [m for m in t.sent if m[4] == P.CTRL and m[5] == 0]
     flags = {m[6]: m[7] for m in ctrl[-16:]}
     eq(bool(flags[t.enc("slot1")] & P.F_LIST), True, "slot1 shows its list")
@@ -820,7 +820,7 @@ def page_input_batches_keep_their_order():
 def page_reset_lets_go():
     """a page that went away with a button held: the next page's reset lets go of it"""
     t = Bench()
-    t.goto("synth filter")
+    t.goto("synth filter+env")
     c, i = t.ctl("res"), t.enc("res")
     t.sim.input({"t": "push", "i": i, "down": 1})  # never released
     t.h.wait(50)

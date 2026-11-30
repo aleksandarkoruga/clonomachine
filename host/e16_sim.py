@@ -123,11 +123,11 @@ def expand_macros(src):
 
 
 def e16_layouts():
-    src = expand_macros(tl.read("fw/e16_layout.h"))
-    src = re.sub(r"static const struct ctl E_(\w+)\[E16_NCTL\]", r"static const struct ctl L_\1[NENC]", src)
+    """({E_*: 64 controls}, [(name, r, g, b, voice, E_*)]): the pages, also the Twister's banks"""
+    src = tl.read("fw/e16_layout.h")
     lays = tl.layouts(src)
-    m = re.search(r"g_e16_inst\[\]\s*=\s*\{(.*?)\};", src, re.S)
-    insts = [(n, int(r), int(g), int(b), int(v), "L_" + l) for n, r, g, b, v, l in
+    m = re.search(r"g_e16_inst\[\]\s*=\s*\{(.*?)\};", expand_macros(src), re.S)
+    insts = [(n, int(r), int(g), int(b), int(v), "E_" + l) for n, r, g, b, v, l in
              re.findall(r'\{"([^"]+)",\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*E_(\w+)\}', m.group(1))]
     return lays, insts
 
@@ -891,7 +891,7 @@ class Board:
         self.ctl = {}    # key -> Control, one per parameter
         self.pages = []  # per instrument: pages of 16
         for name, r, g, b, voice, lay in self.insts:
-            v = voice if lay == "L_VOICE" else name
+            v = voice if lay == "E_VOICE" else name
             cs = []
             for c in self.lays[lay]:
                 ctl = RouteSlot(c, X) if c and c[0] in ("MD", "MA") else Control(c, v, X)
@@ -923,21 +923,21 @@ class Board:
     @staticmethod
     def view_of(lay, c):
         n = c.sname
-        if lay == "L_VOICE":
+        if lay == "E_VOICE":
             return V_SAMPLE
-        if lay == "L_OSC":
+        if lay == "E_OSC":
             return V_TABLE if re.match(r"^[ab][A-Z]", n) else P.NO_VIEW
-        if lay == "L_FILTER":
+        if lay == "E_FILTER":
             if n.startswith("env"):
                 return V_ENV
             return P.NO_VIEW if n.startswith("macro") else V_XY
-        if lay == "L_MOD":  # an LFO's page: its controls and its destination slots
+        if lay == "E_MOD":  # an LFO's page: its controls and its destination slots
             return V_LFO
-        if lay == "L_HARM":
+        if lay == "E_HARM":
             return V_HARM
-        if lay == "L_CUT":
+        if lay == "E_CUT":
             return V_CUT
-        if lay == "L_REV":
+        if lay == "E_REV":
             return V_DECAY if c.kind == "R" else P.NO_VIEW
         return P.NO_VIEW
 
@@ -1049,7 +1049,7 @@ class Board:
             self.sx(P.TITLE, [0, 0, 0])
 
     # Shift's page: what plays notes in the first row, the synth in the second, then the rest
-    SHIFT_NAMES = {0: "drums", 1: "melody 1", 2: "melody 2", 3: "harmony", 4: "synth osc", 5: "synth filter",
+    SHIFT_NAMES = {0: "drums", 1: "melody 1", 2: "melody 2", 3: "harmony", 4: "synth osc", 5: "synth filter+env",
                    6: "synth mod", 7: "synth routes", 8: "cutter", 9: "reverb"}
 
     def send_shift_page(self, full=True):
@@ -1840,15 +1840,15 @@ def scenes(out_dir, card):
     h.fine(2, 1, 5, then=lambda: shot("fine", "push + turn: fine steps, more digits, the vernier dot"))
     h.shift_tap()
     h.wait(1600)
-    # synth filter: XY and envelope
+    # synth filter+env: XY and envelope
     h.shift_pick(5)
     h.turn(0, -1, 45, 25)
     h.turn(4, 1, 30, 25)
     h.turn(5, 1, 18, 25)
-    shot("filter_xy", "synth filter: the morph's XY with the four slots")
+    shot("filter_xy", "synth filter+env: the morph's XY with the four slots")
     h.shift_pick(5, 13)
     h.turn(5, -1, 25, 25)
-    shot("envelope", "synth filter page 2: envelope 2's decay, shaded")
+    shot("envelope", "synth filter+env page 2: envelope 2's decay, shaded")
     h.wait(1600)
     # assign: long push on LFO 1, then the cutoff on the filter page
     h.shift_pick(6)

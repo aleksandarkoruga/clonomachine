@@ -78,85 +78,10 @@ struct ctl {
 #define MD(n, j) {TK_SLOT, n, j}            /* LFO n's j-th destination */
 #define MA(n, j) {TK_SLOT, n, SLOT_AMT | j} /* and its amount */
 
-/* a sampler voice (drums, melody 1, 2) */
-static const struct ctl L_VOICE[NENC] = {
-    /* bank 1 */
-    V(BUFNUM), V(BANK), V(RATE), V(PITCH),
-    V(GATE), V(VOLUME), V(AMP), V(FXSEND),
-    V(REPEATS), V(INTERVAL), V(PROB), V(SEPARATION), /* stutter: repeats and their time together */
-    V(OVERLAP), V(GRAINDUR), V(RANDPOS), V(RANDOMPITCH),
-    /* bank 2 */
-    V(ALGO), V(PVTRANSIENT), V(TEMPOLOCK), V(BGADVANCE),
-    V(ENVHOLD), V(NOTEMODE), V(MAXGRAINS), V(OUT),
-    V(CUTTER), /* voice 0 only */
-};
-/* the synth: oscillators and the voice */
-static const struct ctl L_OSC[NENC] = {
-    S(A_ON), S(A_TABLE), S(A_BANK), S(A_LEVEL),       /* bank 1: oscillator A */
-    S(A_OCT), S(A_SEMI), S(A_FINE), S(A_POS),
-    S(A_WARP), S(A_WARPAMT), S(A_WARP2), S(A_WARP2AMT),
-    S(A_UNISON), S(A_DETUNE), S(A_BLEND), S(A_SMOOTH),
-    S(B_ON), S(B_TABLE), S(B_BANK), S(B_LEVEL),       /* bank 2: B, in A's places */
-    S(B_OCT), S(B_SEMI), S(B_FINE), S(B_POS),
-    S(B_WARP), S(B_WARPAMT), S(B_WARP2), S(B_WARP2AMT),
-    S(B_UNISON), S(B_DETUNE), S(B_BLEND), S(B_SMOOTH),
-    S(A_PHASE), S(A_RAND), S(A_FILT), __,             /* bank 3: phases, routing, sub, noise */
-    S(B_PHASE), S(B_RAND), S(B_FILT), __,
-    S(SUB_ON), S(SUB_LEVEL), S(SUB_OCT), S(SUB_SHAPE),
-    S(NOISE_ON), S(NOISE_LEVEL), S(SUB_FILT), S(NOISE_FILT),
-    S(VOLUME), S(PITCH), S(FXSEND), S(NOTEOFFSET),    /* bank 4: the voice */
-    S(MONO), S(LEGATO), S(PORTA), S(PORTAALWAYS),
-    S(BENDRANGE), S(ARPRETRIG), __, __,
-};
-/* the synth: filter, envelopes, macros, the live controls */
-static const struct ctl L_FILTER[NENC] = {
-    S(CUTOFF), S(RES), S(DRIVE), S(FILTKEY),          /* bank 1: the filter */
-    S(MORPHX), S(MORPHY), S(FILT_ON), __,             /* morph X and Y together */
-    S(SLOT1), S(SLOT1TYPE), S(SLOT1OCT), __,
-    S(SLOT2), S(SLOT2TYPE), S(SLOT2OCT), __,
-    S(ENV1A), S(ENV1D), S(ENV1S), S(ENV1R),           /* bank 2: the envelopes, one a row */
-    S(ENV2A), S(ENV2D), S(ENV2S), S(ENV2R),
-    S(ENV3A), S(ENV3D), S(ENV3S), S(ENV3R),
-    S(ENV1H), S(ENV2H), S(ENV3H), __,
-    S(SLOT3), S(SLOT3TYPE), S(SLOT3OCT), __,          /* bank 3 */
-    S(SLOT4), S(SLOT4TYPE), S(SLOT4OCT), __,
-    S(MACRO1), S(MACRO2), S(MACRO3), S(MACRO4),
-    S(SCALE), S(TUNING), S(ROOT), S(SCALEMAP),
-    S(LIVEATTACK), S(LIVELENGTH), S(LIVETUNE), S(LIVECUTOFF), /* bank 4: live, presets */
-    S(LIVEMOD), S(LIVEPOS), __, __,
-    S(PRESETA), S(PRESETB), S(PRESETMORPH), __,
-};
-/* the synth's LFOs: bank n is LFO n, its controls in two rows, then its destination slots */
-#define LFO(n) S(LFO##n##SHAPE), S(LFO##n##RATE), S(LFO##n##SYNC), S(LFO##n##MODE), \
-               S(LFO##n##RISE), S(LFO##n##DELAY), S(LFO##n##PHASE), __,          \
-               MD(n, 0), MA(n, 0), MD(n, 1), MA(n, 1), MD(n, 2), MA(n, 2), MD(n, 3), MA(n, 3)
-static const struct ctl L_MOD[NENC] = {
-    LFO(1), LFO(2), LFO(3), LFO(4),
-};
-/* the synth's eight mod routes, one a row: any source (envelopes, macros, wheel ... too) */
-#define ROUTE(n) S(MOD##n##SRC), S(MOD##n##DST), S(MOD##n##AMT), __
-static const struct ctl L_ROUTES[NENC] = {
-    ROUTE(1), ROUTE(2), ROUTE(3), ROUTE(4), ROUTE(5), ROUTE(6), ROUTE(7), ROUTE(8),
-};
-static const struct ctl L_HARM[NENC] = {
-    S(HARMONY), S(HARMTRIG), S(HARMBEATS), S(HARMPHRASE),
-    S(HARMOCTAVE), S(HARMVOICES), S(HARMGATE), S(HARMVEL),
-    S(HARMMELODY), S(HARMSEED), S(HARMLEAD), __,
-    S(SCALE), S(TUNING), S(ROOT), S(SCALEMAP),
-};
-/* the cutter (on the ESP: its channel's CCs, README), and voice 0 handed to it */
-static const struct ctl L_CUT[NENC] = {
-    C(16), C(17), C(18), C(19), /* energy density syncopation anchor */
-    C(20), C(21), C(22), C(23), /* build character release memory */
-    C(24), C(25), C(26), C(27), /* surprise, phrase bars, phrases per section, silences */
-    C(28), C(29), C(30), VS(CUTTER, 0), /* samples, arrangement, preset; the cutter on voice 0 */
-};
-static const struct ctl L_REV[NENC] = {
-    R(SIZE), R(DECAY), R(DAMP), R(DIFFUSION),
-    R(WANDER), R(RETURN), R(GLIDE), R(SPREAD),
-    R(GLIDEMODE), __, __, __,
-    VS(FXSEND, 0), VS(FXSEND, 1), VS(FXSEND, 2), S(FXSEND), /* the sends: drums, melody 1, 2, synth */
-};
+/* the pages: the E16's (fw/e16_layout.h), each parameter in one place only, the Machinedrum's
+   live controls and presets left out */
+#include "e16_layout.h"
+_Static_assert(E16_NCTL == NENC, "the E16's pages are the Twister's four banks");
 
 static const struct inst {
     const char* name;
@@ -164,16 +89,16 @@ static const struct inst {
     uint8_t voice;
     const struct ctl* layout;
 } g_inst[] = {
-    {"drums", 85, 0, L_VOICE},          /* red        */
-    {"melody 1", 72, 1, L_VOICE},       /* orange     */
-    {"melody 2", 66, 2, L_VOICE},       /* yellow (61 looked green)        */
-    {"synth osc", 22, 0, L_OSC},        /* cyan                            */
-    {"synth filter", 15, 0, L_FILTER},  /* light blue (8 looked dark blue) */
-    {"synth mod", 108, 0, L_MOD},       /* violet (116 looked dark blue)   */
-    {"synth routes", 116, 0, L_ROUTES}, /* dark blue                       */
-    {"harmony", 45, 0, L_HARM},         /* green      */
-    {"cutter", 100, 0, L_CUT},          /* magenta    */
-    {"reverb", 33, 0, L_REV},           /* sea green  */
+    {"drums", 85, 0, E_VOICE},          /* red        */
+    {"melody 1", 72, 1, E_VOICE},       /* orange     */
+    {"melody 2", 66, 2, E_VOICE},       /* yellow (61 looked green)        */
+    {"synth osc", 22, 0, E_OSC},        /* cyan                            */
+    {"synth filter+env", 15, 0, E_FILTER}, /* light blue (8 looked dark blue) */
+    {"synth mod", 108, 0, E_MOD},       /* violet (116 looked dark blue)   */
+    {"synth routes", 116, 0, E_ROUTES}, /* dark blue                       */
+    {"harmony", 45, 0, E_HARM},         /* green      */
+    {"cutter", 100, 0, E_CUT},          /* magenta    */
+    {"reverb", 33, 0, E_REV},           /* sea green  */
 };
 #define NINST ((int)(sizeof(g_inst) / sizeof(g_inst[0])))
 static uint8_t g_hue[NINST]; /* the colours in use: g_inst's, or set from the console (twister colour) */

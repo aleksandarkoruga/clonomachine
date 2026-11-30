@@ -105,6 +105,27 @@ int main(void) {
     g_rev[RK_GLIDEMODE] = 0;
     twister_attach(1);
 
+    printf("pages (the E16's):\n");
+    int dup = 0, live = 0;
+    for (int i = 0; i < NINST; ++i)
+        for (int n = 0; n < NENC; ++n) {
+            const struct ctl* a = &g_inst[i].layout[n];
+            if (a->kind == TK_NONE || a->kind == TK_SLOT)
+                continue;
+            if (a->kind == TK_SYN && ((a->id >= SP_LIVEATTACK && a->id <= SP_LIVEPOS) ||
+                                      a->id == SP_PRESETA || a->id == SP_PRESETB || a->id == SP_PRESETMORPH))
+                ++live;
+            for (int j = 0; j <= i; ++j)
+                for (int m = 0; m < (j == i ? n : NENC); ++m) {
+                    const struct ctl* b = &g_inst[j].layout[m];
+                    const int va = a->voice == VI ? g_inst[i].voice : a->voice, vb = b->voice == VI ? g_inst[j].voice : b->voice;
+                    if (a->kind == b->kind && a->id == b->id && (a->kind != TK_VOICE || va == vb))
+                        ++dup;
+                }
+        }
+    check(!dup, "every parameter in one place only");
+    check(!live, "the Machinedrum's live controls and presets on no page");
+
     printf("harmony:\n");
     inst("harmony");
     check(g_inst[g_tw.inst].layout[10].kind == TK_SYN && g_inst[g_tw.inst].layout[10].id == SP_HARMLEAD,

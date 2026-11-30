@@ -27,7 +27,7 @@ import websockets
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, "build", "e16_page_test")
 BRAVE = "/usr/bin/brave"
-INST = {"drums": 0, "melody 1": 1, "melody 2": 2, "harmony": 3, "synth osc": 4, "synth filter": 5, "synth mod": 6,
+INST = {"drums": 0, "melody 1": 1, "melody 2": 2, "harmony": 3, "synth osc": 4, "synth filter+env": 5, "synth mod": 6,
         "synth routes": 7, "cutter": 8, "reverb": 9}
 SHIFT_MOD = 8
 
@@ -237,7 +237,7 @@ async def shift_button_released_elsewhere(p):
 @test
 async def drag_off_keeps_turning(p):
     """push + turn by dragging: it keeps turning the held encoder off its circle"""
-    await p.goto("synth filter")
+    await p.goto("synth filter+env")
     x, y = p.centres[1]
     await p.mouse("mouseMoved", x, y)
     await p.mouse("mousePressed", x, y)
@@ -253,7 +253,7 @@ async def drag_off_keeps_turning(p):
 @test
 async def wheel_turns_also_sideways(p):
     """with Shift held the browser sends the wheel as deltaX"""
-    await p.goto("synth filter")
+    await p.goto("synth filter+env")
     n0 = len([m for m in p.debug()["log"] if m.startswith("B0 01")])
     await p.wheel(1, dy=0, dx=-100)
     await asyncio.sleep(0.2)
@@ -269,7 +269,7 @@ async def wheel_turns_also_sideways(p):
 @test
 async def release_outside_the_encoder(p):
     """dragged off the encoder and let go elsewhere on the page: the capture still sees it"""
-    await p.goto("synth filter")
+    await p.goto("synth filter+env")
     x, y = p.centres[0]
     await p.mouse("mouseMoved", x, y)
     await p.mouse("mousePressed", x, y)
@@ -283,7 +283,7 @@ async def release_outside_the_encoder(p):
 @test
 async def release_never_delivered(p):
     """let go outside the window, where the browser may not see it: the next plain move lets go"""
-    await p.goto("synth filter")
+    await p.goto("synth filter+env")
     x, y = p.centres[2]
     await p.mouse("mouseMoved", x, y)
     await p.mouse("mousePressed", x, y)
@@ -332,7 +332,7 @@ async def assign_through_the_page(p):
     await p.click(8, hold=0.8)  # on its first destination slot: assign
     await asyncio.sleep(0.2)
     eq_(p.debug()["assign"], "lfo1", "assign by a long push on a slot")
-    await p.goto("synth filter")
+    await p.goto("synth filter+env")
     for _ in range(6):
         await p.wheel(0, dy=-100)
         await asyncio.sleep(0.06)

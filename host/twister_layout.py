@@ -2,8 +2,8 @@
 """A printable sheet of the Midi Fighter Twister's layout: every instrument's banks as the
 Twister's 4 x 4 encoders (its user guide's naming: 1..16 from the top left, side buttons left
 and right), the parameter on each, the instrument's colour, the detents. Read from fw/twister.c
-(the layouts and instruments), include/synth_params.h and fw/midimap.c (the names), so it follows
-the firmware.
+(the instruments), fw/e16_layout.h (their pages, the E16's), include/synth_params.h and
+fw/midimap.c (the names), so it follows the firmware.
 
   python3 host/twister_layout.py [out.pdf]       (default build/twister_layout.pdf; Brave prints it)
 """
@@ -63,9 +63,10 @@ def expand_macros(src, names):
 
 
 def layouts(src):
-    src = expand_macros(src, r"LFO|ROUTE")
+    """fw/e16_layout.h's pages -> {E_*: 64 controls}"""
+    src = expand_macros(src, r"E_\w+")
     out = {}
-    for m in re.finditer(r"static const struct ctl (L_\w+)\[NENC\]\s*=\s*\{(.*?)\};", src, re.S):
+    for m in re.finditer(r"static const struct ctl (E_\w+)\[E16_NCTL\]\s*=\s*\{(.*?)\};", src, re.S):
         body, items = m.group(2), []
         for t in re.finditer(r"LFO\((\d)\)|ROUTE\((\d)\)|VS\((\w+),\s*(\d+)\)|S\((\w+)\)|V\((\w+)\)|R\((\w+)\)|C\((\d+)\)|"
                              r"M([DA])\((\d+),\s*(\d+)\)|__", body):
@@ -97,7 +98,7 @@ def layouts(src):
 def instruments(src):
     m = re.search(r"g_inst\[\]\s*=\s*\{(.*?)\};", src, re.S)
     return [(n, int(h), int(v), l) for n, h, v, l in
-            re.findall(r'\{"([^"]+)",\s*(\d+),\s*(\d+),\s*(L_\w+)\}', m.group(1))]
+            re.findall(r'\{"([^"]+)",\s*(\d+),\s*(\d+),\s*(E_\w+)\}', m.group(1))]
 
 
 def types(src):
@@ -243,12 +244,12 @@ def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "twister_layout.pdf")
     src = read("fw/twister.c")
     sp, mt, rk = synth_params(), names("mm_target_names"), names("rk_names")
-    lays, insts = layouts(src), instruments(src)
+    lays, insts = layouts(read("fw/e16_layout.h")), instruments(src)
     tys = types(src)
     pages = []
     for name, hue, voice, lay in insts:
         color = hue_rgb(hue)
-        v = voice if lay == "L_VOICE" else name
+        v = voice if lay == "E_VOICE" else name
         cells = [label(c, v, sp, mt, rk) for c in lays[lay]]
         colors = []
         for c, cell in zip(lays[lay], cells):

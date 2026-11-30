@@ -159,7 +159,7 @@ S tuning       @tuning                         The tuning the scale plays in.
 S root         @note                           The note key 60 plays.
 S scaleMap     on/off                          Consecutive MIDI keys are consecutive degrees of the scale.
 S fxSend       %                               The synth's send into the plate reverb.
-# the live controls and the presets: the Machinedrum plays them (not on the E16's pages; the Twister has them)
+# the live controls and the presets: the Machinedrum plays them (not on the E16's or the Twister's pages)
 S liveAttack   +-%                             Every envelope's attack shorter or longer, on top of the patch.
 S liveLength   +-%                             Every decay and release shorter or longer, on top of the patch.
 S liveTune     st                              Tune on top of the patch.
