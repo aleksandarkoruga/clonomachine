@@ -12,7 +12,9 @@
  *                                          Its 16 controls go dark until CTRL fills them.
  *   CTRL    03  page i flags steps style r g b view label name
  *               flags: E16_F_ON (the encoder has a parameter), E16_F_BIPOLAR (centre at 8192),
- *                      E16_F_LIST (turning it shows the board's LIST instead of the labels)
+ *                      E16_F_LIST (turning it shows the board's LIST instead of the labels),
+ *                      E16_F_SWITCH (off / on: the ring dark or full; other two-way choices
+ *                      show halves)
  *               steps: 0 continuous; n = 2..127 states (rings show up to 16 in sections)
  *               style: E16_S_* (dim, blink, breathe; how the type of parameter shows)
  *               view: the view (VIEW, 0..E16_VIEWS-1) the lower half shows while the control is
@@ -117,6 +119,7 @@ enum {
 #define E16_F_ON 1
 #define E16_F_BIPOLAR 2
 #define E16_F_LIST 4
+#define E16_F_SWITCH 8
 
 #define E16_V_DETENT 1 /* the value sits on a detent */
 

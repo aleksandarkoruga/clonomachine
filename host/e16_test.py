@@ -708,6 +708,91 @@ def assign_page_without_targets():
     eq(t.b.assign, None, "left")
 
 
+# -- stepped controls --
+
+def all_controls(t):
+    seen = {}
+    for (name, *_), pages in zip(t.b.insts, t.b.pages):
+        for pi, page in enumerate(pages):
+            for c in page:
+                if c.on and not isinstance(c, E.RouteSlot) and c.key not in seen:
+                    seen[c.key] = (name, pi + 1, c)
+    return list(seen.values())
+
+
+@test
+def stepped_controls_named_listed_distinct():
+    """every choice by name shows its list, on/off is a switch, every state reads differently"""
+    t = Bench()
+    for name, page, c in all_controls(t):
+        if not c.count:
+            continue
+        where = f"{name} p{page} {c.sname}"
+        if c.fmt.startswith("{") or (c.fmt.startswith("@") and c.fmt != "@shape"):
+            assert c.items(), f"{where}: no list"
+        if c.fmt == "on/off":
+            assert not c.items(), f"{where}: a switch, no list"
+        texts = []
+        for st in range(c.count):
+            c.st, c.q = st, round(st * 65536 / max(1, c.count - 1))
+            texts.append(c.text())
+        c.set_default()
+        dup = {x for x in texts if texts.count(x) > 1}
+        assert not dup, f"{where}: states read the same: {sorted(dup)[:4]}"
+    # what the E16 is told: lists and switches
+    t.goto("synth filter")
+    ctrl = [m for m in t.sent if m[4] == P.CTRL and m[5] == 0]
+    flags = {m[6]: m[7] for m in ctrl[-16:]}
+    eq(bool(flags[t.enc("slot1")] & P.F_LIST), True, "slot1 shows its list")
+    eq(bool(flags[t.enc("filtOn")] & P.F_SWITCH), True, "filtOn is a switch")
+    eq(bool(flags[t.enc("slot1")] & P.F_SWITCH), False, "slot1 isn't")
+
+
+# the firmware's own meaning of each named choice (fw/slot.h, fw/slot.c, fw/esplink.c, fw/reverb_ctl.c,
+# include/synth_params.h comments): state 0 first
+FIRMWARE_CHOICES = {
+    ("V", "ALGO"): ["grains", "phase voc"],           # slot.h: 0 grains, 1 phase vocoder
+    ("V", "OUT"): ["left", "right", "both"],          # slot.c: 0 -> left bit, 1 -> right, 2 -> both
+    ("V", "NOTEMODE"): ["grid", "transients", "snapped"],  # slot.h note_mode 0 / 1 / 2
+    ("V", "CUTTER"): ["MIDI", "cutter"],              # esplink.c: g_md_slot0_external ? "cutter" : "MIDI"
+    ("R", "GLIDEMODE"): ["lag", "constant"],          # reverb_ctl.c: 1 = octaves per block (constant)
+    ("S", "SLOT1"): ["SVF", "Moog", "TB-303"],        # synth_params.h: 0 clean SVF, 1 Moog, 2 TB-303
+    ("S", "SLOT1TYPE"): ["LP", "BP", "HP", "notch"],  # 0 LP 1 BP 2 HP 3 notch
+    ("S", "SUB_SHAPE"): ["sine", "triangle"],         # 0 sine, 1 triangle
+    ("S", "HARMONY"): ["off", "play", "offset"],      # 0 off, 1 play, 2 offset
+    ("S", "HARMTRIG"): ["beat", "notes"],             # 0 the beat, 1 the note-ons
+    ("C", 28): ["drum page", "may switch"],           # esp cutter.c: v >= 64 may switch
+}
+
+
+@test
+def choices_in_the_firmwares_order():
+    t = Bench()
+    for (kind, ident), want in FIRMWARE_CHOICES.items():
+        voice = 0 if kind == "V" else None
+        c = t.b.ctl_of(kind, ident, voice)
+        assert c is not None, (kind, ident)
+        eq(c.items(), want, f"{kind} {ident}")
+    presets = re.findall(r'^\s*\{"(\w+)", \{', open(os.path.join(ROOT, "esp", "cutter", "cutter.c")).read(), re.M)
+    eq(t.b.ctl_of("C", 30).items(), presets, "the cutter's presets, as esp/cutter/cutter.c has them")
+
+
+@test
+def cutter_cc_values_read_back():
+    """each stepped cutter CC: the value the board sends is read by the ESP as the state meant"""
+    t = Bench()
+    for cc in (25, 26, 27, 28, 30):
+        c = t.b.ctl_of("C", cc)
+        for st in range(c.count):
+            c.st, c.q = st, round(st * 65536 / max(1, c.count - 1))
+            v = c.cc_value()
+            assert 0 <= v <= 127, (cc, st, v)
+            want = c.natural() if cc in (25, 27) else st
+            eq(E.esp_reads(cc, v), want, f"CC {cc} state {st} sent as {v}")
+        c.set_default()
+    eq(t.b.ctl_of("C", 30).cc_value() if False else E.esp_reads(30, 127), 6, "the last preset reachable")
+
+
 # -- the simulator's page --
 
 @test

@@ -13,7 +13,7 @@
  *
  * The rings: the control's colour, a dim track all around and the value lit over it: from the
  * start of the arc, from its middle for a bipolar control, in sections for one with up to 16
- * steps (off / on: dark / full). Over that: the modulation's reach (a pale band) and the modulated value (a white dot);
+ * steps (a switch, off / on: dark / full). Over that: the modulation's reach (a pale band) and the modulated value (a white dot);
  * a white tip on a detent, a flash when one is reached or an end is hit; a pulse with the
  * parameter's own rate or period (an LFO's rate in its shape); while held and turned, a vernier
  * dot for where the value sits inside one plain step; while held still, a fill towards the
@@ -1053,7 +1053,7 @@ static int style_level(int style, uint32_t ms) {
 static int tip(const struct ctl* c) {
     if (c->steps >= 2 && c->steps <= UI_LEDS) {
         const int n = c->steps, st = (c->v * (n - 1) + 8191) / 16383;
-        const int lit = n == 2 ? st * UI_LEDS : ((st + 1) * 2 * UI_LEDS + n) / (2 * n);
+        const int lit = (c->flags & E16_F_SWITCH) ? st * UI_LEDS : ((st + 1) * 2 * UI_LEDS + n) / (2 * n);
         return lit > 0 ? lit - 1 : 0;
     }
     const int j = c->v * UI_LEDS / 16384;
@@ -1087,8 +1087,8 @@ void ui_leds(uint8_t rgb[UI_RINGS][UI_LEDS][3], uint32_t ms) {
             int amt; /* of 256: how much of LED j the value covers */
             if (c->steps >= 2 && c->steps <= UI_LEDS) {
                 const int n = c->steps, st = (c->v * (n - 1) + 8191) / 16383;
-                /* two states (off / on): off is the track alone */
-                amt = j < (n == 2 ? st * UI_LEDS : ((st + 1) * 2 * UI_LEDS + n) / (2 * n)) ? 256 : 0;
+                /* a switch (off / on): off is the track alone */
+                amt = j < ((c->flags & E16_F_SWITCH) ? st * UI_LEDS : ((st + 1) * 2 * UI_LEDS + n) / (2 * n)) ? 256 : 0;
             } else if (c->flags & E16_F_BIPOLAR) {
                 const int ctr = UI_LEDS / 2 * 256, lo = a < ctr ? a : ctr, hi = a < ctr ? ctr : a;
                 const int s = j * 256 > lo ? j * 256 : lo, e = (j + 1) * 256 < hi ? (j + 1) * 256 : hi;

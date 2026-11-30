@@ -179,7 +179,7 @@ def param_info():
     """include/param_info.txt: [(kind, name regex, format, pulse, sim range, detents, description)]"""
     out = []
     for line in tl.read("include/param_info.txt").splitlines():
-        m = re.match(r"^([SVRC])\s+(\S+)\s+(\{[^}]*\}~?|\S+)\s*(\[[^\]]*\])?\s*(<[^>]*>)?\s*(.*)$", line)
+        m = re.match(r"^([SVRC])\s+(\S+)\s+(\{[^}]*\}~?|\w+\([^)]*\)~?|\S+)\s*(\[[^\]]*\])?\s*(<[^>]*>)?\s*(.*)$", line)
         if not m:
             continue
         k, name, f, rng, det, desc = m.groups()
@@ -257,10 +257,15 @@ def signed(v, d):
     return f"{v:+.{d}f}" if round(v, d) != 0 else f"{0:.{d}f}"
 
 
-def value_text(f, x, res, L):
-    """a natural value x as format f says, with the digits a step of res shows (none at 0)"""
+def value_text(f, x, res, L, neg=True):
+    """a natural value x as format f says, with the digits a step of res shows (none at 0);
+    neg: the value can be negative (a sign shows), else it reads without one"""
     if x == 0:
         res = 1
+    m = re.match(r"^n\((.*)\)$", f)
+    if m:  # a count with named values: n(127:no limit)
+        names = dict(kv.split(":", 1) for kv in m.group(1).split(","))
+        return names.get(str(int(round(x))), str(int(round(x))))
     if f.startswith("{"):
         ch = f.strip("{}").split(",")
         return ch[max(0, min(len(ch) - 1, int(round(x))))]
@@ -280,7 +285,7 @@ def value_text(f, x, res, L):
     if f == "+-%":
         return signed(x * 100, decimals(res * 100, 2)) + "%"
     if f == "n":
-        return str(int(round(x)))
+        return signed(x, 0) if neg else str(int(round(x)))
     if f == "beats":
         return f"{int(round(x))} beat" + ("s" if round(x) != 1 else "")
     if f == "Hz":
@@ -290,13 +295,14 @@ def value_text(f, x, res, L):
             return f"{x * 1000:.{decimals(res * 1000, 2)}f} ms"
         return f"{x:.{decimals(res, 3)}f} s"
     if f in ("st", "ct", "oct"):
-        return signed(x, decimals(res, 2)) + " " + f
+        d = decimals(res, 2)
+        return (signed(x, d) if neg else f"{x:.{d}f}") + " " + f
     if f == "x":
         return f"{x:.{max(2, decimals(res))}f}x"
     if f == "dB":
         if x <= -39.95:
             return "-inf dB"
-        return signed(x, decimals(res, 2)) + " dB"
+        return signed(x, decimals(res, 2)) + " dB"  # a gain: above and below 0 dB
     if f == "q":
         return f"Q {x:.{max(2, decimals(res))}f}"
     if f == "bars":
@@ -493,6 +499,21 @@ class Card:
         return out
 
 
+def esp_reads(cc, v):
+    """the cutter's reading of CC cc at value v (esp/cutter/cutter.c, EV_CC): a state or a number"""
+    if cc == 25:
+        return max(1, v)              # phrase bars
+    if cc == 26:
+        return 1 + v * 7 // 127 - 1   # phrases per section 1..8, as the state 0..7
+    if cc == 27:
+        return v                      # silences per phrase, 127 no limit
+    if cc == 28:
+        return int(v >= 64)           # samples: the drum page's, or may switch
+    if cc == 30:
+        return v * 7 // 128           # the preset
+    return v                          # 16..24, 29: v / 127
+
+
 # ---- one control as the stand-in keeps it ----
 
 class Control:
@@ -534,7 +555,7 @@ class Control:
                 self.count = len(self.fmt.strip("{}").split(","))
             elif self.fmt == "on/off":
                 self.count = 2
-            elif self.sim and self.fmt in ("n", "bars", "beats") and self.sim[1] == "lin":
+            elif self.sim and (self.fmt in ("n", "bars", "beats") or self.fmt.startswith("n(")) and self.sim[1] == "lin":
                 self.count = int(self.sim[0][-1] - self.sim[0][0]) + 1
             self.bipolar = bool(self.sim and len(self.sim[0]) == 3 and self.sim[0][0] < 0)
         if self.fmt.startswith("@") and self.fmt[1:] in X.L and self.count:
@@ -630,7 +651,7 @@ class Control:
         X = self.X
         if self.fmt.startswith("@") and self.fmt[1:] in X.L and self.fmt != "@shape":
             return X.L[self.fmt[1:]][: self.count]
-        if self.fmt.startswith("{") and self.count >= 5:
+        if self.fmt.startswith("{") and self.count >= 2:  # every choice by name (on/off is a switch)
             return self.fmt.strip("{}").split(",")
         if self.kind == "V" and self.id == "BUFNUM" and X.card.path:
             folder = "drums" if self.voice == 0 else "melody"
@@ -696,12 +717,18 @@ class Control:
             return frac_name(x, " bar" if x < 1.5 else " bars")
         return None
 
+    def can_neg(self):
+        """the natural range reaches below 0 (its values read with a sign)"""
+        if self.skind:
+            return self.lo < 0
+        return bool(self.sim and self.sim[0][0] < 0)
+
     def text(self):
         if self.count:
             items = self.items() if self.fmt == "n" else None  # a sample, a table: by name
             if items and self.st < len(items):
                 return items[self.st][:P.TEXT_MAX]
-            return value_text(self.fmt, self.natural(), 1, self.X.L)
+            return value_text(self.fmt, self.natural(), 1, self.X.L, self.can_neg())
         x = self.natural()
         name = self.detent_name()
         if name:
@@ -716,7 +743,15 @@ class Control:
         if self.fmt == "dB" and self.kind == "S":  # a gain shown in dB
             g = max(x, 1e-6)
             return value_text("dB", 20 * math.log10(g) if g > 0.01 else -99, abs(20 * math.log10((g + res) / g)), self.X.L)
-        return value_text(self.fmt, x, res, self.X.L)
+        return value_text(self.fmt, x, res, self.X.L, self.can_neg())
+
+    def cc_value(self):
+        """the cutter's CC (kind C): the value the board sends for the state or position, the
+        smallest the ESP reads as it (esp/cutter/cutter.c, ESP_READS below)"""
+        if self.count:
+            want = self.natural() if self.id in (25, 27) else self.st
+            return next(v for v in range(128) if esp_reads(self.id, v) == want)
+        return int(round(self.q * 127 / 65536))
 
     def v14(self):
         return int(round(self.q * 16383 / 65536))
@@ -963,6 +998,8 @@ class Board:
             flags |= P.F_BIPOLAR
         if c.items():
             flags |= P.F_LIST
+        if getattr(c, "fmt", "") == "on/off":
+            flags |= P.F_SWITCH
         steps = c.count if 2 <= c.count <= 127 else 0
         vflags = c.vflags()
         if self.assign:  # what the source reaches: its amounts, in the source's colour
@@ -1039,18 +1076,18 @@ class Board:
         for enc, k in self.SHIFT.items():
             name, r, g, b = self.insts[k][:4]
             cur = 16383 if k == self.inst else 0
-            self.sx(P.CTRL, [1, enc, P.F_ON, 2, 0, r, g, b, P.NO_VIEW] + self.s(short(name.replace("synth ", "")), 6) +
+            self.sx(P.CTRL, [1, enc, P.F_ON | P.F_SWITCH, 2, 0, r, g, b, P.NO_VIEW] + self.s(short(name.replace("synth ", "")), 6) +
                     self.s(name, 20))
             self.sx(P.VALUE, [1, enc] + self.b14(cur) + [0] + self.s("playing" if cur else "", 12))
         for enc, lab in ((10, "keep"), (11, "undo")):
-            self.sx(P.CTRL, [1, enc, P.F_ON, 2, 0, 127, 127, 127, P.NO_VIEW] + self.s(lab, 6) + self.s(f"synth {lab}", 20))
+            self.sx(P.CTRL, [1, enc, P.F_ON | P.F_SWITCH, 2, 0, 127, 127, 127, P.NO_VIEW] + self.s(lab, 6) + self.s(f"synth {lab}", 20))
             self.sx(P.VALUE, [1, enc, 0, 0, 0] + self.s("push", 12))
             self.sx(P.DESC, [1, enc] + self.s("keep: the synth's patch as it is now; undo: back to the last keep"
                                               if lab == "keep" else "the synth's patch back to the last keep", P.DESC_MAX))
         name, r, g, b = self.insts[self.inst][:4]
         for p in range(len(self.pages[self.inst])):
             cur = 16383 if p == self.page else 0
-            self.sx(P.CTRL, [1, 12 + p, P.F_ON, 2, 0, r, g, b, P.NO_VIEW] + self.s(f"page {p + 1}", 6) +
+            self.sx(P.CTRL, [1, 12 + p, P.F_ON | P.F_SWITCH, 2, 0, r, g, b, P.NO_VIEW] + self.s(f"page {p + 1}", 6) +
                     self.s(f"{name} page {p + 1}", 20))
             self.sx(P.VALUE, [1, 12 + p] + self.b14(cur) + [0] + self.s("showing" if cur else "", 12))
 

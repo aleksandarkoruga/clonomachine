@@ -28,8 +28,10 @@ the board and the E16 are one instrument: the E16's screen is the system's scree
 - **Middle:** its value, large; or a status line from the board.
 - **Lower half:** the 16 labels as the encoders sit, each with its value as a thin bar, the touched
   one inverted. While a control is touched, instead:
-  - **its list:** the choices around the selected one (samples, tables, scales, mod sources and
-    destinations ...), with a scroll bar;
+  - **its list:** the choices around the selected one, for every choice by name (samples,
+    tables, scales, warps, mod sources and destinations, filter models, note modes, outputs,
+    the reverb's glide mode, the cutter's presets ...), with a scroll bar; on / off is a switch
+    and has none;
   - **its view** (below).
 
   A **pinned view** stays there when nothing is touched.
@@ -54,8 +56,8 @@ The board sends their content; the E16 draws and animates them.
 ## The rings
 - The control's colour, a dim track all around, the value lit over it:
   - from the middle for a bipolar control;
-  - in sections for one with up to 16 steps;
-  - off / on: dark / full.
+  - in sections for one with up to 16 steps (a two-way choice in halves);
+  - a switch (off / on): dark / full.
 - **Detents:** a white tip while the value sits on one; a flash when one is reached.
 - **Ends:** a pale flash when a turn hits the end.
 - **Modulation:** the reach of the routes into a control as a pale band, the modulated value as a
@@ -102,7 +104,10 @@ touched, so the new control's value shows at once.
 - amounts in % (0 to 100), bipolar ones from −100 to +100;
 - real units where there are some: Hz, ms / s, semitones, cents, octaves, dB, ×, bars, beats;
 - counts as numbers;
-- choices by name: warps, mod sources, scales, filter models; samples and tables by their file names.
+- choices by name, in the firmware's order: warps, mod sources, scales, filter models, outputs,
+  the drums' player (MIDI / cutter); samples and tables by their file names; a count can name a
+  value (the cutter's silences: 127 is "no limit");
+- a sign only where a value can go below 0 (pitch "+2 st", the bend range "2 st").
 
 No raw 0..127. The board formats its own value: a turn moves the board's internal value (16-bit
 for the synth and the voices), not a 0..127 position. A plain step is 1/200 of the range and the
@@ -189,6 +194,10 @@ page that fails reports itself in the simulator's log (its errors, when it stopp
     cutter the board has.
   - How fast a page switch goes over the board's USB host: within an instrument ~0.5–0.9 KB,
     to another one ~1.5 KB (descriptions go when a control is first touched).
+  - Counts the library knows: a voice's banks are its folder's (52 drums, 85 melody on today's
+    card, not 128) and a bank's samples its files; the stand-in uses 128 for the banks.
+  - The cutter's stepped CCs sent as the ESP reads them (`cc_value`, tested against
+    `esp/cutter/cutter.c`): phrases per section and the preset aren't a plain 0..127 spread.
 - **On the unit:**
   - Where each ring's LED 0 sits (`ARC_START`, `ARC_DIR` in `core/ui.c`).
   - Steps per detent, and how the push timings feel (`TAP_MAX`, `DOUBLE_GAP`, `LONG_MS`).

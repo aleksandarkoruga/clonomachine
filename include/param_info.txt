@@ -8,8 +8,13 @@
 # name: ? stands for a / b (the oscillators), # for 1..8 (envelopes, slots, LFOs, routes, macros).
 # format, the same rule everywhere: amounts in % (0..100), bipolar amounts in +-%, real units
 # where there are some (Hz, s, st semitones, ct cents, oct, dB, x a ratio, bars), counts as
-# numbers (beats: a count of beats), choices by name ({a,b,c}; @warp @src @dst @scale @tuning @note
-# @shape: firmware lists).
+# numbers (beats: a count of beats; n(127:no limit) names a value), choices by name ({a,b,c} in the
+# firmware's order, state 0 first; @warp @src @dst @scale @tuning @note @shape: firmware lists). A
+# value that can't be negative reads without a sign. Every choice by name shows its list while
+# turned (on/off doesn't: it's a switch).
+# The cutter's CCs (C): the ESP reads them as esp/cutter/cutter.c does (16..24, 29: v / 127; 25:
+# phrase bars v, 0 as 1; 26: 1 + v 7 / 127; 27: v, 127 no limit; 28: v >= 64; 30: preset v 7 / 128);
+# a state is sent as the smallest CC value read as it (host/e16_sim.py cc_value, tested).
 # ~: the ring pulses with the value: a rate (Hz) at that rate, a time (s, bars, beats) with that
 # period, on the clock for bars and beats; too quick or slow to see, folded by octaves.
 # [..]: the natural range of a voice / reverb / cutter control for the simulator (the synth's are
@@ -42,7 +47,7 @@ V envHold      on/off     []                   On: the gate stays open until the
 V noteMode     {grid,transients,snapped} []    Grid: notes spread over the sample. Transients: note k starts at transient k. Snapped: the grid moved to the nearest transient.
 V maxGrains    n          [1 .. 32 lin]        Grains: the most grains at once for this voice.
 V out          {left,right,both} []            The voice's output.
-V cutter       {cutter,MIDI} []                Drums: the ESP32 break cutter plays the voice, or MIDI does.
+V cutter       {MIDI,cutter} []                Drums: MIDI plays the voice, or the ESP32 break cutter does.
 V fxSend       %          [0 .. 1 lin]         Send into the plate reverb, which comes back on the right output.
 
 R size         s          [0.0001 .. 0.04 lin] Plate size: the length of its 16 waveguide rails.
@@ -66,7 +71,7 @@ C 23           %          [0 .. 1 lin]         0: new dice every phrase. 100: th
 C 24           %          [0 .. 1 lin]         A wider choice of moves and more abrupt changes of the conductor.
 C 25           bars~      [1 .. 127 lin] Phrase length, from the next phrase.
 C 26           n          [1 .. 8 lin]         Phrases in a section of the conductor's form.
-C 27           n          [0 .. 127 lin]       The most drops and staccato gaps in a phrase; 127 no limit.
+C 27           n(127:no limit) [0 .. 127 lin]  The most drops and staccato gaps in a phrase.
 C 28           {drum page,may switch} []       Only the sample the drum page picks, or the cutter may swap to its neighbours.
 C 29           %          [0 .. 1 lin]         How many hits come from the re-arranged loop instead of where the loop would be.
 C 30           {straight,edits,jungle,drill,tape,v13,texture} [] Sets every knob of the cutter, on a change of preset only.
@@ -128,7 +133,7 @@ S env#D        s                               Envelope #: decay.
 S env#S        %                               Envelope #: sustain level.
 S env#R        s                               Envelope #: release.
 S macro#       %                               Macro #: a mod source to route anywhere.
-S lfo#Shape    @shape                          LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold; between them a crossfade.
+S lfo#Shape    @shape     <0 1 2 3 4 5>        LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold; between them a crossfade.
 S lfo#Rate     Hz~                             LFO #'s speed; synced: cycles per beat.
 S lfo#Sync     on/off                          LFO # follows the clock: its rate in cycles per beat, powers of two.
 S lfo#Mode     {per note,one cycle,free}       LFO # restarts with each note, runs one cycle, or runs free.
