@@ -375,7 +375,9 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
 - **Harmony generator** (ESP32, beside the cutter; `harmony` 1 or 2, 2 from power-up): functional harmony after the
   SuperCollider HarmonyGenerator: a chain of degrees 1 3 6 (resolution) -> 2 4 (preparation) ->
   5 7 (tension) that only moves forward (jumps allowed, often staying) and a cadence at the end
-  of each phrase (authentic, deceptive or half, on the roots). A melody grown from a seed by
+  of each phrase (authentic, deceptive or half, on the roots). A chord that stays moves to its
+  next inversion (its bass to the next tone up: root, third, fifth; with the melody, when the
+  melody would give the same bass again), except on a cadence. A melody grown from a seed by
   inversion / retrograde / transposition / shuffle / rotation is the bass line (a bassetto,
   `harmMelody`): each step takes the chain's move whose chord has the bass note as root or
   third (a second inversion only as the same chord with the bass moving through it), or else
@@ -393,9 +395,12 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
   MIDI note moves to the chord's nearest tone (root, third, fifth: every other degree), the
   notes of one chord to different ones, a held tone stays, and no two voices move in parallel
   fifths or octaves where a note or two further avoids them (from C E G, I -> IV gives C F A,
-  -> V B D G, -> ii A D F, not D F A). The FPGA places the notes (`fw/synth_ctl.c` lead_solve,
-  checked by `host/test_harmlead.c`); the ESP sends the root as before. A six-note scale has
-  only two such chords (every other degree of six). `host/test_harmony.c` checks the rules, the voicing and the offsets on the PC. `harmTrig` 0 steps the chords every
+  -> V B D G, -> ii A D F, not D F A). When two or more notes sound, the lowest takes the
+  chord's bass, which the ESP sends with the root (the bass line of `harmMelody`, else the
+  root), the others stay above it: the generator's bass line picks the inversion. The FPGA
+  places the notes (`fw/synth_ctl.c` lead_solve, checked by `host/test_harmlead.c`;
+  `host/harmony_play.c` prints what a chord played on every step comes out as). A six-note
+  scale has only two such chords (every other degree of six). `host/test_harmony.c` checks the rules, the voicing and the offsets on the PC. `harmTrig` 0 steps the chords every
   `harmBeats` beats, 1 on every `harmBeats`-th chord on channel 9, note-ons within 20 ms of the
   first counting as one chord that all gets the same step (in play mode too, where the notes
   don't sound themselves). The ESP sends the next chord's offset ahead and the FPGA

@@ -208,8 +208,10 @@ struct lead_note {
    chord or the notes' inputs changed) take the chord's tones nearest to them. Every combination
    is priced: the motion from the played note (8 a degree; semitones break ties), from the
    note's last degree (2 a degree: a held tone stays), two notes on one degree 100, crossed 24,
-   a tone of the chord missing 12, a parallel fifth or octave from the notes' last degrees 48
-   (contrary 16), a held note's degree 40; the cheapest wins (3 notes of 3 or 4 tones each: 27..64 tries). */
+   a tone of the chord missing 12 (24 over a bass), a parallel fifth or octave from the notes' last degrees 48
+   (contrary 16), a held note's degree 40, at or below the bass 60; the cheapest wins (3 notes of
+   3 or 4 tones each: 27..64 tries; with a bass, up to 6 each: 216). The bass: the lowest of two or
+   more sounding notes takes the chord's bass (s->harm_bass) when there's one. */
 static void lead_solve(struct sy_state* s, int newvi, int all) {
     if (!lead_on(s))
         return;
@@ -226,6 +228,22 @@ static void lead_solve(struct sy_state* s, int newvi, int all) {
         if (!dup)
             pcs[np++] = pc;
     }
+    /* the bass: the lowest sounding MIDI note of two or more takes it (when it's one to place) */
+    int bass_vi = -1, sounding = 0;
+    int32_t low = INT32_MAX;
+    if (s->harm_bass >= 0)
+        for (int i = 0; i < SY_VOICES; ++i) {
+            const struct sy_voice* v = &s->v[i];
+            if (v->degree || !(i == newvi || (v->active && v->gate)))
+                continue;
+            const int note = v->note + off;
+            const int32_t d8 = map ? (note - 60) * 256 : scale_degree_q16(sc, tu, root, note << 16) >> 8;
+            ++sounding;
+            if (d8 < low)
+                low = d8, bass_vi = i;
+        }
+    if (sounding < 2)
+        bass_vi = -1;
     struct lead_note in[SY_VOICES];
     int n = 0, held[SY_VOICES], nh = 0;
     for (int i = 0; i < SY_VOICES; ++i) {
@@ -258,7 +276,13 @@ static void lead_solve(struct sy_state* s, int newvi, int all) {
         const int fl = x->d8 >> 8; /* the degree at or below */
         int cand[6], nc = 0;
         int32_t near = INT32_MAX;
+        int bpc = i == bass_vi ? imod(s->harm_bass, sn) : -1; /* the bass note: only its degree */
         for (int k = 0; k < np; ++k)
+            bpc = bpc >= 0 && pcs[k] == bpc ? -2 - bpc : bpc; /* -2 - pc: the bass is a tone of the chord */
+        bpc = bpc <= -2 ? -2 - bpc : -1;
+        for (int k = 0; k < np; ++k) {
+            if (bpc >= 0 && pcs[k] != bpc)
+                continue;
             for (int o = 0; o < 2; ++o) {
                 const int t = fl - imod(fl - pcs[k], sn) + o * sn;
                 const int32_t d = iabs32(t * 256 - x->d8);
@@ -266,15 +290,21 @@ static void lead_solve(struct sy_state* s, int newvi, int all) {
                 if (d < near)
                     near = d;
             }
+        }
         x->nc = 0;
+        const int32_t reach = (bass_vi >= 0 && i != bass_vi ? sn : 2) * 256; /* over a bass: up to an octave, above it */
         for (int k = 0; k < nc; ++k)
-            if (iabs32(cand[k] * 256 - x->d8) <= near + 2 * 256) {
+            if (iabs32(cand[k] * 256 - x->d8) <= near + reach) {
                 x->c[x->nc] = cand[k];
                 x->cp[x->nc++] = scale_pitch_q16(sc, tu, root, cand[k]);
             }
     }
     if (!n)
         return;
+    int bi = -1; /* the bass voice among them */
+    for (int i = 0; i < n; ++i)
+        if (bass_vi >= 0 && in[i].v == &s->v[bass_vi])
+            bi = i;
     int idx[SY_VOICES] = {0}, best[SY_VOICES] = {0};
     int32_t bc = INT32_MAX;
     for (;;) {
@@ -286,6 +316,8 @@ static void lead_solve(struct sy_state* s, int newvi, int all) {
             c += 8 * iabs32(t * 256 - x->d8) + (iabs32(x->cp[idx[i]] - x->pin) >> 10);
             if (x->has_prev)
                 c += 512 * iabs32(t - x->prev);
+            if (bi >= 0 && i != bi && t <= in[bi].c[idx[bi]])
+                c += 60 * 256; /* at or below the bass */
             for (int h = 0; h < nh; ++h)
                 if (held[h] == t)
                     c += 40 * 256;
@@ -306,7 +338,7 @@ static void lead_solve(struct sy_state* s, int newvi, int all) {
                 if (pcs[k] == imod(t, sn) && !(seen >> k & 1))
                     seen |= 1 << k, ++tones;
         }
-        c += ((n < np ? n : np) - tones) * 12 * 256;
+        c += ((n < np ? n : np) - tones) * (bi >= 0 ? 24 : 12) * 256; /* with a bass: the chord complete over it */
         if (c < bc) {
             bc = c;
             memcpy(best, idx, sizeof(best));
@@ -487,6 +519,7 @@ void sy_init(struct sy_state* s, uint32_t fs_q16, sy_write_fn wr) {
     s->bpm_milli = 120000;
     for (int i = 0; i < 128; ++i)
         s->lead_last[i] = LEAD_NONE;
+    s->harm_bass = -1;
     for (int i = 0; i <= 256; ++i) {
         g_exp2[i] = (uint32_t)(d_exp(0.69314718055994530942 * i / 256.0) * 1073741824.0 + 0.5);
         g_sinq[i] = (int32_t)(d_sin(1.5707963267948966 * i / 256.0) * 65536.0 + 0.5);
@@ -619,10 +652,12 @@ void sy_note_off(struct sy_state* s, int note, int degree) {
         }
     }
 }
-void sy_set_harm_offset(struct sy_state* s, int degrees) {
-    if (degrees == s->harm_ofs)
+void sy_set_harm_offset(struct sy_state* s, int degrees) { sy_set_harm_chord(s, degrees, -1); }
+void sy_set_harm_chord(struct sy_state* s, int degrees, int bass) {
+    if (degrees == s->harm_ofs && bass == s->harm_bass)
         return;
     s->harm_ofs = degrees;
+    s->harm_bass = bass;
     lead_solve(s, -1, 1);
     const int retrig = ival(s, SP_ARPRETRIG);
     for (int i = 0; i < SY_VOICES; ++i) {

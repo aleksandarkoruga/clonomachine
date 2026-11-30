@@ -667,7 +667,7 @@ static int harmony_mode(void) { return harm_int(SP_HARMONY); } /* 0 off, 1 play,
 /* offset mode: the ESP sends the next chord's offset ahead, applied here on its step (the 32nd
    tick or the trig) so the notes of that step already get it */
 static struct {
-    int pending, ofs;
+    int pending, ofs, bass; /* bass: the chord's (harmLead's inversion), a degree in the octave, -1 none */
     uint32_t at;       /* the 32nd step (harmTrig 0) */
     uint32_t trigs;    /* chords (note-ons together) on the harmTrig channel since the start (every
                           harmBeats-th steps) */
@@ -945,10 +945,12 @@ void synth_event(const struct smp_event* e) {
         sy_set_natural(&g_sy, e->a, e->value);
         after_param(e->a);
     } else if (e->type == EV_SYN_HOFS && harmony_mode() == 2) {
+        const int bass = e->chan ? e->chan - 1 : -1; /* an older ESP sends none */
         if (!e->b)
-            sy_set_harm_offset(&g_sy, (int)e->a - 64);
+            sy_set_harm_chord(&g_sy, (int)e->a - 64, bass);
         else {
             g_hm.ofs = (int)e->a - 64;
+            g_hm.bass = bass;
             g_hm.at = (uint32_t)e->value;
             g_hm.pending = 1;
         }
@@ -970,7 +972,7 @@ static void harm_note_trig(void) {
         return;
     if (g_hm.pending) {
         g_hm.pending = 0;
-        sy_set_harm_offset(&g_sy, g_hm.ofs);
+        sy_set_harm_chord(&g_sy, g_hm.ofs, g_hm.bass);
     }
     esplink_syn_trig();
 }
@@ -978,7 +980,7 @@ static void harm_note_trig(void) {
 void synth_harm_tick(uint32_t step) {
     if (g_on && g_hm.pending && !harm_int(SP_HARMTRIG) && (int32_t)(step - g_hm.at) >= 0) {
         g_hm.pending = 0;
-        sy_set_harm_offset(&g_sy, g_hm.ofs);
+        sy_set_harm_chord(&g_sy, g_hm.ofs, g_hm.bass);
     }
 }
 
@@ -1031,7 +1033,9 @@ static void status(void) {
     else
         printf("the beat (every %d)", harm_int(SP_HARMBEATS));
     printf(", offset %d degrees%s%s\n", g_sy.harm_ofs, g_hm.pending ? ", the next one waiting" : "",
-           m == 2 && harm_int(SP_HARMLEAD) ? "; harmLead: each note to the chord's nearest tone" : "");
+           m == 2 && harm_int(SP_HARMLEAD) ? "; harmLead: each note to the chord's nearest tone, a chord's lowest to its bass" : "");
+    if (m == 2 && harm_int(SP_HARMLEAD))
+        printf("  chord bass: degree %d%s\n", g_sy.harm_bass, g_sy.harm_bass < 0 ? " (none: the ESP sends none)" : "");
 }
 
 void synth_console(int argc, char** argv) {

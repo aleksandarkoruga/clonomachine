@@ -53,10 +53,11 @@ static int is(int a, int b, int c) {
     printf("    -> %d %d %d (want %d %d %d)\n", n > 0 ? p[0] : -1, n > 1 ? p[1] : -1, n > 2 ? p[2] : -1, a, b, c);
     return n == 3 && p[0] == a && p[1] == b && p[2] == c;
 }
-static void chord(int a, int b, int c) { /* one chord: the notes a sample apart, as from MIDI */
+static void chord(int a, int b, int c) { /* one chord: the notes a sample apart, as from MIDI (c < 0: two) */
     sy_note_on(&S, a, 100, 0);
     sy_note_on(&S, b, 100, 0);
-    sy_note_on(&S, c, 100, 0);
+    if (c >= 0)
+        sy_note_on(&S, c, 100, 0);
     tick(10);
 }
 static void reset(int scale, int map, int lead) {
@@ -216,6 +217,56 @@ int main(void) {
     sy_set_harm_offset(&S, 4);
     check(is(59, 62, 67), "then V: B D G");
 
+    all_off();
+
+    printf("the chord's bass (the generator's bass line, sent with the root):\n");
+    reset(0, 1, 1);
+    sy_set_harm_chord(&S, 0, 2); /* I over E */
+    chord(60, 62, 64);
+    check(is(64, 67, 72), "I over E, C E G played: E G C (the first inversion)");
+    all_off();
+    sy_set_harm_chord(&S, 0, 4); /* I over G */
+    chord(60, 62, 64);
+    {
+        int p[3];
+        held(p);
+        printf("    -> %d %d %d\n", p[0], p[1], p[2]);
+        int pcs = 0;
+        for (int i = 0; i < 3; ++i)
+            pcs |= 1 << (((p[i] - 60) % 12 + 12) % 12);
+        check(((p[0] - 60) % 12 + 12) % 12 == 7 && pcs == (1 << 0 | 1 << 4 | 1 << 7), "I over G: G lowest, C E G complete");
+    }
+    all_off();
+    sy_set_harm_chord(&S, 3, 5); /* IV over A */
+    chord(60, 62, 64);
+    {
+        int p[3];
+        held(p);
+        printf("    -> %d %d %d\n", p[0], p[1], p[2]);
+        int pcs = 0;
+        for (int i = 0; i < 3; ++i)
+            pcs |= 1 << (((p[i] - 60) % 12 + 12) % 12);
+        check(p[0] % 12 == 9 && pcs == (1 << 5 | 1 << 9 | 1 << 0), "IV over A: A lowest, F A C complete (the last chord's C5 stays)");
+    }
+    sy_set_harm_chord(&S, 3, 0); /* IV over C, held */
+    check(is(60, 65, 69), "held, the bass moves to C: C F A");
+    all_off();
+    sy_set_harm_chord(&S, 0, 2);
+    sy_note_on(&S, 60, 100, 0);
+    tick(10);
+    {
+        int p[3];
+        check(held(p) == 1 && p[0] == 60, "a single note keeps its own tone (C), not the bass");
+    }
+    all_off();
+    sy_set_harm_chord(&S, 4, 6); /* V over B, C two octaves apart */
+    chord(60, 74, -1);
+    {
+        int p[3];
+        const int n = held(p);
+        printf("    -> %d %d\n", p[0], p[1]);
+        check(n == 2 && p[0] % 12 == 11 && p[1] % 12 != 11 && p[1] > p[0], "an octave pair over B: B below, another tone above");
+    }
     printf("%s\n", fails ? "FAILED" : "all ok");
     return fails != 0;
 }

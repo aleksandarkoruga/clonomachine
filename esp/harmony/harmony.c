@@ -152,7 +152,7 @@ static int cadence(struct harmony* h, int prev) {
 static int next_function(struct harmony* h, int* bass) {
     const int prev = h->func;
     const int m = h->melody_on && h->mlen ? mod(h->melody[h->midx], sn_of(h)) : -1;
-    h->bent = 0;
+    h->bent = h->cad = 0;
     if (h->fresh) {
         *bass = tone(h, 1, 0);
         return 1;
@@ -160,6 +160,7 @@ static int next_function(struct harmony* h, int* bass) {
     const int c = cadence(h, prev);
     if (c) { /* the cadence on its roots */
         *bass = tone(h, c, 0);
+        h->cad = 1;
         return c;
     }
     if (m < 0) {
@@ -323,6 +324,14 @@ static void voice_chord(struct harmony* h, int f, int bass_pc) {
 void harm_step(struct harmony* h) {
     int bass;
     const int f = next_function(h, &bass);
+    /* the same chord again: without the melody the bass walks on from the last one to the chord's
+       next tone up (root, third, fifth: the next inversion); with it, only when the melody gives
+       the same bass again. Not on a cadence (it stands on its roots). */
+    if (!h->fresh && !h->cad && f == h->func && (!h->melody_on || bass == h->bass_pc)) {
+        const int k = tone_of(h, f, h->bass_pc);
+        if (k >= 0 && tone(h, f, (k + 1) % 3) != h->bass_pc)
+            bass = tone(h, f, (k + 1) % 3), ++h->turns;
+    }
     voice_chord(h, f, bass);
     /* the offset: the root in the octave nearest the last offset, within one of the key's root */
     const int sn = sn_of(h);
@@ -407,7 +416,7 @@ static void put_offset(struct harmony* h, int when, uint32_t at) {
     struct smp_event* e = &f->ev[f->n++];
     const int o = 64 + harm_offset(h);
     e->type = EV_SYN_HOFS;
-    e->chan = 0;
+    e->chan = (uint8_t)(1 + h->bass_pc); /* the chord's bass (its inversion), a degree in the octave */
     e->a = (uint8_t)(o < 0 ? 0 : o > 127 ? 127 : o);
     e->b = (uint8_t)when;
     e->value = (int32_t)at;

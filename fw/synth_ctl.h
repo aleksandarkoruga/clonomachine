@@ -68,6 +68,7 @@ struct sy_state {
     uint32_t fs_q16, bpm_milli, rng;
     int32_t bend;                  /* -8192 .. 8191 */
     int harm_ofs;                  /* the harmony generator's offset (scale degrees) on MIDI notes */
+    int harm_bass;                 /* harmLead: the chord's bass, a degree in the octave (-1 none) */
     int16_t lead_last[128];        /* harmLead: each MIDI note's last degree (LEAD_NONE: none yet) */
     sy_write_fn wr;
     /* derived (sy_param_changed) */
@@ -108,8 +109,11 @@ void sy_bend(struct sy_state* s, int v14);
    notes that started in the last ticks (the same step as the trig) jump without a glide.
    With harmLead the offset stands for its chord (the root and every other degree above it):
    each MIDI note moves to the chord's nearest tone instead, the notes of one chord to different
-   ones, avoiding parallel fifths and octaves (fw/synth_ctl.c lead_solve). */
+   ones, avoiding parallel fifths and octaves (fw/synth_ctl.c lead_solve); the lowest note of a
+   chord (two or more sounding) takes the chord's bass when it has one (bass: a degree in the
+   octave, -1 none), so the generator's bass line picks the inversion. */
 void sy_set_harm_offset(struct sy_state* s, int degrees);
+void sy_set_harm_chord(struct sy_state* s, int degrees, int bass);
 void sy_tick(struct sy_state* s);                  /* one control tick */
 int sy_param_of(const char* name);                 /* -1 if unknown (case-insensitive) */
 const char* sy_param_name(int p);

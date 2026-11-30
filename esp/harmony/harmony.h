@@ -16,6 +16,8 @@
  *               last bass note), the upper voices take the other chord tones, each in the octave
  *               that moves least, above the bass and in order, avoiding parallel (and contrary)
  *               fifths and octaves between any two voices and resolving the leading tone
+ *   inversions  a chord that stays on the same bass moves its bass to its next tone up (root,
+ *               third, fifth: the next inversion), except on a cadence
  *   cadences    the last steps of a phrase lead to a cadence: authentic (5 or 7 -> 1), deceptive
  *               (5 -> 6) or half (ending on 5), the bass on the roots; never preparation straight
  *               to the tonic
@@ -26,7 +28,8 @@
  * and tuning) for the voices whose note changes; 2 offset, the chord's root (in degrees, in the
  * octave nearest the last offset and within one of the key's root, + harmOctave) goes to the
  * synth as EV_SYN_HOFS and is added to its MIDI notes like noteOffset (with the synth's harmLead
- * the FPGA moves each note to the nearest tone of the chord on that root instead). The next chord's offset is sent a step ahead and the FPGA
+ * the FPGA moves each note to the nearest tone of the chord on that root instead, the lowest of a
+ * chord to the bass, sent with it: EV_SYN_HOFS chan = 1 + the bass, a degree in the octave). The next chord's offset is sent a step ahead and the FPGA
  * applies it on the step itself, so the notes of that step already get it.
  *
  * Time: harmTrig 0, the FPGA's 32nd ticks (EV_TICK, while the transport plays), a chord step
@@ -69,6 +72,8 @@ struct harmony {
     int root;                       /* the chord's root, a degree within the octave */
     int bass_pc;                    /* the bass note, a degree within the octave */
     int bent;                       /* the bass left the melody for a chord tone (tests) */
+    int cad;                        /* this step is a cadence's (on its roots) */
+    uint32_t turns;                 /* a repeated chord moved to its next inversion (tests) */
     int ofs;                        /* offset mode: the last chord's offset (before harmOctave) */
     int ahead;                      /* offset mode: the next chord's offset is out */
     uint32_t last_trig, trig_len;   /* trig mode: the last trig's step, the interval (32nds) */

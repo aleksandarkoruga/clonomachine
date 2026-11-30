@@ -293,6 +293,37 @@ int main(void) {
         check(out_of_key == 0 && wrong == 0, "MIDI notes in the key move by degrees and stay in the key");
         check(cs == (65 << 16), "a note between degrees stays between them (C# + 2 degrees = F)");
     }
+    {
+        /* a chord that stays moves to its next inversion: never the same function on the same bass
+           twice in a row (except a cadence on its roots); without the melody the bass walks root,
+           third, fifth */
+        for (int mel = 0; mel < 2; ++mel) {
+            static struct harmony g;
+            harm_init(&g, 777);
+            param(&g, SP_HARMPHRASE, 11);
+            param(&g, SP_HARMMELODY, mel);
+            g.fresh = 1;
+            harm_step(&g);
+            int same = 0, stays = 0, walk_bad = 0;
+            for (int i = 0; i < 3000; ++i) {
+                const int pf = g.func, pb = g.bass_pc;
+                harm_step(&g);
+                if (g.func == pf && !g.cad) {
+                    ++stays;
+                    same += g.bass_pc == pb;
+                    if (!mel) {
+                        const int k = (pb - (g.func - 1) % 7 + 7) % 7; /* 0 root, 2 third, 4 fifth */
+                        walk_bad += g.bass_pc != (g.func - 1 + (k + 2) % 6) % 7;
+                    }
+                }
+            }
+            printf("  %s: the chord stays %d times, %lu turned to the next inversion\n", mel ? "melody" : "no melody", stays,
+                   (unsigned long)g.turns);
+            check(stays > 100 && same == 0, mel ? "melody: a staying chord never keeps its bass" : "no melody: a staying chord never keeps its bass");
+            if (!mel)
+                check(walk_bad == 0, "no melody: the bass walks root, third, fifth, root");
+        }
+    }
     printf(fails ? "%d FAILED\n" : "ALL PASS\n", fails);
     return fails ? 1 : 0;
 }
