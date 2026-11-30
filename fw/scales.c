@@ -281,16 +281,27 @@ int32_t scale_pitch_q16(int scale, int tuning, int root, int degree) {
     return ((60 + root) << 16) + semis + oct * rep;
 }
 
-int32_t scale_shift_q16(int scale, int tuning, int root, int32_t pitch, int degrees) {
-    if (!degrees)
-        return pitch;
+/* the degree at or below a pitch: a guess from the octave, then a step either way */
+static int degree_below(int scale, int tuning, int root, int32_t pitch) {
     const int size = scale_size(scale);
     const int32_t rep = scale_pitch_q16(scale, tuning, root, size) - scale_pitch_q16(scale, tuning, root, 0);
-    /* the degree at or below the pitch: a guess from the octave, then a step either way */
     int d = rep > 0 ? (int)(((int64_t)(pitch - scale_pitch_q16(scale, tuning, root, 0)) * size) / rep) : 0;
     for (int k = 0; k < 4 * size && scale_pitch_q16(scale, tuning, root, d) > pitch; ++k)
         --d;
     for (int k = 0; k < 4 * size && scale_pitch_q16(scale, tuning, root, d + 1) <= pitch; ++k)
         ++d;
+    return d;
+}
+
+int32_t scale_shift_q16(int scale, int tuning, int root, int32_t pitch, int degrees) {
+    if (!degrees)
+        return pitch;
+    const int d = degree_below(scale, tuning, root, pitch);
     return scale_pitch_q16(scale, tuning, root, d + degrees) + (pitch - scale_pitch_q16(scale, tuning, root, d));
+}
+
+int32_t scale_degree_q16(int scale, int tuning, int root, int32_t pitch) {
+    const int d = degree_below(scale, tuning, root, pitch);
+    const int32_t lo = scale_pitch_q16(scale, tuning, root, d), hi = scale_pitch_q16(scale, tuning, root, d + 1);
+    return (int32_t)((uint32_t)d << 16) + (hi > lo ? (int32_t)(((int64_t)(pitch - lo) << 16) / (hi - lo)) : 0);
 }

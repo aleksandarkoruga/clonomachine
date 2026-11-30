@@ -178,7 +178,9 @@ enum { SK_LIN, SK_EXP, SK_CUBE, SK_INT };
     SY(MOD8AMT,     mod8Amt,     SK_LIN,  -1,    1,     0,      0)                               \
     /* the harmony generator on the ESP32 (esp/harmony): 1 play, it plays the voices (MIDI notes \
        on the synth channel are ignored then); 2 offset, the chord's root is added to the MIDI   \
-       notes (in scale degrees, like noteOffset); chords in scale degrees, through scale / tuning */ \
+       notes (in scale degrees, like noteOffset), or with harmLead each note moves to the nearest  \
+       tone of the chord (the board's side, fw/synth_ctl.c); chords in scale degrees, through   \
+       scale / tuning */ \
     SY(HARMONY,     harmony,     SK_INT,  0,     2,     2,      0)  /* 0 off, 1 play, 2 offset */ \
     SY(HARMBEATS,   harmBeats,   SK_INT,  1,     16,    4,      0)  /* beats (harmTrig: trigs) per chord step */ \
     SY(HARMPHRASE,  harmPhrase,  SK_INT,  1,     32,    8,      0)  /* steps per phrase (its cadence at the end) */ \
@@ -189,6 +191,7 @@ enum { SK_LIN, SK_EXP, SK_CUBE, SK_INT };
     SY(HARMMELODY,  harmMelody,  SK_INT,  0,     1,     1,      0)  /* the melody moves the chords */ \
     SY(HARMSEED,    harmSeed,    SK_INT,  0,     127,   0,      0)  /* a new melody from this seed */ \
     SY(HARMTRIG,    harmTrig,    SK_INT,  0,     1,     0,      0)  /* 0 the beat, 1 the synth channel's note-ons step it */ \
+    SY(HARMLEAD,    harmLead,    SK_INT,  0,     1,     0,      0)  /* offset mode: each MIDI note to the chord's nearest tone */ \
     /* live controls (a drum machine's few knobs): offsets on the patch, kept out of presets */ \
     SY(LIVEATTACK,  liveAttack,  SK_LIN,  -1,    1,     0,      0)  /* every envelope's attack shorter / longer */ \
     SY(LIVELENGTH,  liveLength,  SK_LIN,  -1,    1,     0,      0)  /* every decay and release shorter / longer */ \

@@ -26,6 +26,9 @@ int32_t scale_pitch_q16(int scale, int tuning, int root, int degree);
 /* a pitch moved by whole scale degrees, its distance above the degree at or below it kept (a note
    between two degrees stays between the moved ones): diatonic transposition of MIDI notes */
 int32_t scale_shift_q16(int scale, int tuning, int root, int32_t pitch_q16, int degrees);
+/* where a pitch sits among the degrees, Q16 (a pitch between two degrees: the fraction of the
+   way from the lower one): the inverse of scale_pitch_q16 */
+int32_t scale_degree_q16(int scale, int tuning, int root, int32_t pitch_q16);
 /* degree d in 12-TET semitones from the root (the scale's steps as twelfths of its division;
    no tuning, no init needed): for interval tests (the harmony generator's parallels) */
 int scale_semis12(int scale, int degree);

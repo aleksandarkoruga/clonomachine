@@ -77,7 +77,7 @@ static const struct ctl E_ROUTES[E16_NCTL] = {
 static const struct ctl E_HARM[E16_NCTL] = {
     S(HARMONY), S(HARMTRIG), S(HARMBEATS), S(HARMPHRASE),
     S(HARMOCTAVE), S(HARMVOICES), S(HARMGATE), S(HARMVEL),
-    S(HARMMELODY), S(HARMSEED), __, __,
+    S(HARMMELODY), S(HARMSEED), S(HARMLEAD), __,
     S(SCALE), S(TUNING), S(ROOT), S(SCALEMAP),
 };
 /* the cutter (on the ESP: its channel's CCs), and voice 0 handed to it */

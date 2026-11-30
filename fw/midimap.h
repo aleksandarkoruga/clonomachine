@@ -60,7 +60,7 @@ struct mm_reverb {
 };
 
 /* the wavetable synth's page (fw/synth.c): knobs are synth parameters (include/synth_params.h) */
-#define MM_SYN_KNOBS 64
+#define MM_SYN_KNOBS 72              /* CC 16.. : up to 87                     */
 #define MM_SYN_NONE  0xFF
 #define MM_SYN_BEND  0xFE           /* pb: pitch bend (bendRange)               */
 struct mm_synth {

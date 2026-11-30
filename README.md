@@ -382,7 +382,13 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
   meanwhile); 2 adds the chord's root to the MIDI notes instead, like `noteOffset`, in the octave
   nearest the last one (IV -> V a step up, not six down): in degrees with `scaleMap`, else the
   MIDI note moves by that many degrees of the scale, so a line in the key stays in it (held
-  notes follow). `host/test_harmony.c` checks the rules, the voicing and the offsets on the PC. `harmTrig` 0 steps the chords every
+  notes follow). With `harmLead` on (CC 80 on channel 9) the chord replaces the shift: each
+  MIDI note moves to the chord's nearest tone (root, third, fifth: every other degree), the
+  notes of one chord to different ones, a held tone stays, and no two voices move in parallel
+  fifths or octaves where a note or two further avoids them (from C E G, I -> IV gives C F A,
+  -> V B D G, -> ii A D F, not D F A). The FPGA places the notes (`fw/synth_ctl.c` lead_solve,
+  checked by `host/test_harmlead.c`); the ESP sends the root as before. A six-note scale has
+  only two such chords (every other degree of six). `host/test_harmony.c` checks the rules, the voicing and the offsets on the PC. `harmTrig` 0 steps the chords every
   `harmBeats` beats, 1 on every `harmBeats`-th chord on channel 9, note-ons within 20 ms of the
   first counting as one chord that all gets the same step (in play mode too, where the notes
   don't sound themselves). The ESP sends the next chord's offset ahead and the FPGA

@@ -25,7 +25,8 @@
  * Modes (harmony): 1 play, EV_SYN_NOTE (scale degrees: the synth maps them through its scale
  * and tuning) for the voices whose note changes; 2 offset, the chord's root (in degrees, in the
  * octave nearest the last offset and within one of the key's root, + harmOctave) goes to the
- * synth as EV_SYN_HOFS and is added to its MIDI notes like noteOffset. The next chord's offset is sent a step ahead and the FPGA
+ * synth as EV_SYN_HOFS and is added to its MIDI notes like noteOffset (with the synth's harmLead
+ * the FPGA moves each note to the nearest tone of the chord on that root instead). The next chord's offset is sent a step ahead and the FPGA
  * applies it on the step itself, so the notes of that step already get it.
  *
  * Time: harmTrig 0, the FPGA's 32nd ticks (EV_TICK, while the transport plays), a chord step

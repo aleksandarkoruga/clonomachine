@@ -183,6 +183,148 @@ static void porta_derive(struct sy_state* s) {
     s->porta_k = t > 0.0005 ? (int32_t)(d_exp(-4.6 * dt / t) * 1073741824.0) : 0;
 }
 
+/* ---- harmLead: offset mode's notes to the nearest tones of the chord ------------------------ */
+#define HARM_SNAP_TICKS 3 /* ~4 ms: a note this young came with the trig, it takes the new chord */
+#define LEAD_NONE INT16_MIN
+static int lead_on(const struct sy_state* s) { return ival(s, SP_HARMONY) == 2 && ival(s, SP_HARMLEAD); }
+static int imod(int a, int n) { return n > 0 ? ((a % n) + n) % n : 0; }
+static int32_t iabs32(int32_t a) { return a < 0 ? -a : a; }
+/* an interval in tempered semitones: 1 a fifth (or compound), 2 a unison or octave, 0 neither */
+static int perfect_q16(int32_t a, int32_t b) {
+    const int d = (int)((iabs32(a - b) + 32768) >> 16) % 12;
+    return d == 7 ? 1 : d == 0 ? 2 : 0;
+}
+
+struct lead_note {
+    struct sy_voice* v;
+    int32_t d8, pin;  /* where the played note sits: degrees Q8, its pitch Q16 */
+    int nc, c[6];     /* the chord's tones just below and above it (degrees) */
+    int32_t cp[6];    /* their pitches */
+    int prev, has_prev;
+    int32_t pp;       /* the degree it had in the chord before, its pitch */
+};
+
+/* The notes to place (newvi's and those of its chord, the young ones; all: every held note, a new
+   chord or the notes' inputs changed) take the chord's tones nearest to them. Every combination
+   is priced: the motion from the played note (8 a degree; semitones break ties), from the
+   note's last degree (2 a degree: a held tone stays), two notes on one degree 100, crossed 24,
+   a tone of the chord missing 12, a parallel fifth or octave from the notes' last degrees 48
+   (contrary 16), a held note's degree 40; the cheapest wins (3 notes of 3 or 4 tones each: 27..64 tries). */
+static void lead_solve(struct sy_state* s, int newvi, int all) {
+    if (!lead_on(s))
+        return;
+    const int sc = ival(s, SP_SCALE), tu = ival(s, SP_TUNING), root = ival(s, SP_ROOT);
+    const int sn = scale_size(sc), off = ival(s, SP_NOTEOFFSET), map = ival(s, SP_SCALEMAP);
+    if (sn < 1)
+        return;
+    int pcs[3], np = 0; /* the chord: the root (the offset's degree) and every other degree */
+    for (int k = 0; k < 3; ++k) {
+        const int pc = imod(s->harm_ofs + 2 * k, sn);
+        int dup = 0;
+        for (int j = 0; j < np; ++j)
+            dup |= pcs[j] == pc;
+        if (!dup)
+            pcs[np++] = pc;
+    }
+    struct lead_note in[SY_VOICES];
+    int n = 0, held[SY_VOICES], nh = 0;
+    for (int i = 0; i < SY_VOICES; ++i) {
+        struct sy_voice* v = &s->v[i];
+        if (v->degree)
+            continue;
+        const int sounding = v->active && v->gate;
+        if (i != newvi && !(sounding && (all || v->age <= HARM_SNAP_TICKS))) {
+            if (sounding && v->lead_ok)
+                held[nh++] = v->lead;
+            continue;
+        }
+        struct lead_note* x = &in[n++];
+        x->v = v;
+        const int note = v->note + off;
+        if (map) {
+            x->d8 = (note - 60) * 256;
+            x->pin = scale_pitch_q16(sc, tu, root, note - 60);
+        } else {
+            x->pin = note << 16;
+            x->d8 = scale_degree_q16(sc, tu, root, x->pin) >> 8;
+        }
+        if (i != newvi && all && v->age > HARM_SNAP_TICKS && v->lead_ok)
+            x->prev = v->lead, x->has_prev = 1; /* held from the chord before */
+        else
+            x->prev = v->lead_prev, x->has_prev = v->prev_ok;
+        x->pp = x->has_prev ? scale_pitch_q16(sc, tu, root, x->prev) : 0;
+        /* the tones just below and above it, those more than 2 degrees further than the nearest
+           left out (never the cheapest; fewer tries at 45 MHz) */
+        const int fl = x->d8 >> 8; /* the degree at or below */
+        int cand[6], nc = 0;
+        int32_t near = INT32_MAX;
+        for (int k = 0; k < np; ++k)
+            for (int o = 0; o < 2; ++o) {
+                const int t = fl - imod(fl - pcs[k], sn) + o * sn;
+                const int32_t d = iabs32(t * 256 - x->d8);
+                cand[nc++] = t;
+                if (d < near)
+                    near = d;
+            }
+        x->nc = 0;
+        for (int k = 0; k < nc; ++k)
+            if (iabs32(cand[k] * 256 - x->d8) <= near + 2 * 256) {
+                x->c[x->nc] = cand[k];
+                x->cp[x->nc++] = scale_pitch_q16(sc, tu, root, cand[k]);
+            }
+    }
+    if (!n)
+        return;
+    int idx[SY_VOICES] = {0}, best[SY_VOICES] = {0};
+    int32_t bc = INT32_MAX;
+    for (;;) {
+        int32_t c = 0;
+        int seen = 0, tones = 0;
+        for (int i = 0; i < n; ++i) {
+            const struct lead_note* x = &in[i];
+            const int t = x->c[idx[i]];
+            c += 8 * iabs32(t * 256 - x->d8) + (iabs32(x->cp[idx[i]] - x->pin) >> 10);
+            if (x->has_prev)
+                c += 512 * iabs32(t - x->prev);
+            for (int h = 0; h < nh; ++h)
+                if (held[h] == t)
+                    c += 40 * 256;
+            for (int j = 0; j < i; ++j) {
+                const struct lead_note* y = &in[j];
+                const int u = y->c[idx[j]];
+                if (u == t)
+                    c += 100 * 256;
+                if ((x->d8 < y->d8 && t > u) || (x->d8 > y->d8 && t < u))
+                    c += 24 * 256;
+                if (x->has_prev && y->has_prev && t != x->prev && u != y->prev) {
+                    const int pf = perfect_q16(x->pp, y->pp);
+                    if (pf && pf == perfect_q16(x->cp[idx[i]], y->cp[idx[j]]))
+                        c += ((t > x->prev) == (u > y->prev) ? 48 : 16) * 256;
+                }
+            }
+            for (int k = 0; k < np; ++k)
+                if (pcs[k] == imod(t, sn) && !(seen >> k & 1))
+                    seen |= 1 << k, ++tones;
+        }
+        c += ((n < np ? n : np) - tones) * 12 * 256;
+        if (c < bc) {
+            bc = c;
+            memcpy(best, idx, sizeof(best));
+        }
+        int i = 0;
+        while (i < n && ++idx[i] == in[i].nc)
+            idx[i++] = 0;
+        if (i == n)
+            break;
+    }
+    for (int i = 0; i < n; ++i) {
+        struct sy_voice* v = in[i].v;
+        v->lead = in[i].c[best[i]];
+        v->lead_ok = 1;
+        s->lead_last[v->note & 127] = (int16_t)v->lead;
+    }
+}
+
 /* the pitch a voice's note stands for (semitones Q16): MIDI as is, or through the scale; the
    harmony offset on MIDI notes in degrees: with scaleMap added to the degree, without it the
    MIDI note moved by that many degrees of the scale (diatonic: a line in the key stays in it,
@@ -192,6 +334,8 @@ static int32_t note_pitch(const struct sy_state* s, const struct sy_voice* v) {
     const int sc = ival(s, SP_SCALE), tu = ival(s, SP_TUNING), root = ival(s, SP_ROOT);
     if (v->degree)
         return scale_pitch_q16(sc, tu, root, v->note - 64 + off);
+    if (v->lead_ok && lead_on(s))
+        return scale_pitch_q16(sc, tu, root, v->lead + ival(s, SP_HARMOCTAVE) * scale_size(sc));
     const int n = v->note + off;
     if (ival(s, SP_SCALEMAP))
         return scale_pitch_q16(sc, tu, root, n - 60 + s->harm_ofs);
@@ -206,6 +350,7 @@ static void env_off(struct sy_env* e) {
 }
 
 static void retarget(struct sy_state* s, int retrig) {
+    lead_solve(s, -1, 1);
     for (int i = 0; i < SY_VOICES; ++i) {
         struct sy_voice* v = &s->v[i];
         if (!v->active || !v->gate)
@@ -231,7 +376,8 @@ static void param_changed(struct sy_state* s, int p) {
         lfo_derive(s, (p - SP_LFO1SHAPE) / 7);
     else if (p == SP_PORTA)
         porta_derive(s);
-    else if (p == SP_SCALE || p == SP_TUNING || p == SP_ROOT || p == SP_SCALEMAP)
+    else if (p == SP_SCALE || p == SP_TUNING || p == SP_ROOT || p == SP_SCALEMAP || p == SP_HARMONY || p == SP_HARMLEAD ||
+             p == SP_HARMOCTAVE)
         retarget(s, 0);
     else if (p == SP_NOTEOFFSET)
         retarget(s, ival(s, SP_ARPRETRIG));
@@ -339,6 +485,8 @@ void sy_init(struct sy_state* s, uint32_t fs_q16, sy_write_fn wr) {
     s->wr = wr;
     s->rng = 0x9E3779B9u;
     s->bpm_milli = 120000;
+    for (int i = 0; i < 128; ++i)
+        s->lead_last[i] = LEAD_NONE;
     for (int i = 0; i <= 256; ++i) {
         g_exp2[i] = (uint32_t)(d_exp(0.69314718055994530942 * i / 256.0) * 1073741824.0 + 0.5);
         g_sinq[i] = (int32_t)(d_sin(1.5707963267948966 * i / 256.0) * 65536.0 + 0.5);
@@ -421,6 +569,18 @@ void sy_note_on(struct sy_state* s, int note, int vel, int degree) {
     v->note = note;
     v->degree = (uint8_t)(degree != 0);
     v->vel = vel * 65536 / 127;
+    v->lead_ok = 0;
+    if (!degree && lead_on(s)) { /* among the chord's tones, with the notes that came with it */
+        const int16_t last = s->lead_last[note & 127];
+        v->lead_prev = last;
+        v->prev_ok = last != LEAD_NONE;
+        lead_solve(s, vi, 0);
+        for (int i = 0; i < SY_VOICES; ++i) {
+            struct sy_voice* w = &s->v[i];
+            if (i != vi && w->active && w->gate && !w->degree && w->age <= HARM_SNAP_TICKS)
+                w->pitch = w->target = note_pitch(s, w);
+        }
+    }
     v->target = note_pitch(s, v);
     if (!glide)
         v->pitch = v->target;
@@ -459,11 +619,11 @@ void sy_note_off(struct sy_state* s, int note, int degree) {
         }
     }
 }
-#define HARM_SNAP_TICKS 3 /* ~4 ms: a note this young came with the trig, it takes the new chord */
 void sy_set_harm_offset(struct sy_state* s, int degrees) {
     if (degrees == s->harm_ofs)
         return;
     s->harm_ofs = degrees;
+    lead_solve(s, -1, 1);
     const int retrig = ival(s, SP_ARPRETRIG);
     for (int i = 0; i < SY_VOICES; ++i) {
         struct sy_voice* v = &s->v[i];

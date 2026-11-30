@@ -662,7 +662,7 @@ static void apply_send(void) {
 }
 static int harm_param(int p) { return (p >= SP_HARMONY && p <= SP_HARMTRIG) || p == SP_SCALE; }
 static int harm_int(int p) { return (sy_natural_q16(&g_sy, p) + 32768) >> 16; }
-static int harmony_mode(void) { return harm_int(SP_HARMONY); } /* 0 off, 1 play, 2 offset */
+static int harmony_mode(void) { return harm_int(SP_HARMONY); } /* 0 off, 1 play, 2 offset (harmLead: fw/synth_ctl.c) */
 
 /* offset mode: the ESP sends the next chord's offset ahead, applied here on its step (the 32nd
    tick or the trig) so the notes of that step already get it */
@@ -1030,7 +1030,8 @@ static void status(void) {
                harm_int(SP_HARMBEATS), HARM_CHORD_MS);
     else
         printf("the beat (every %d)", harm_int(SP_HARMBEATS));
-    printf(", offset %d degrees%s\n", g_sy.harm_ofs, g_hm.pending ? ", the next one waiting" : "");
+    printf(", offset %d degrees%s%s\n", g_sy.harm_ofs, g_hm.pending ? ", the next one waiting" : "",
+           m == 2 && harm_int(SP_HARMLEAD) ? "; harmLead: each note to the chord's nearest tone" : "");
 }
 
 void synth_console(int argc, char** argv) {

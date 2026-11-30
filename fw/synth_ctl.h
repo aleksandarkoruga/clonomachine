@@ -44,6 +44,9 @@ struct sy_voice {
     int note;
     int32_t vel, rnd;              /* Q16 */
     uint32_t age;                  /* ticks since the note started (stealing) */
+    int lead, lead_prev;           /* harmLead: the degree the note moved to (before harmOctave), and
+                                      the one its MIDI note had in the chord before (parallels) */
+    uint8_t lead_ok, prev_ok;
     int32_t pitch, target;         /* semitones Q16 */
     struct sy_env env[3];
     struct sy_lfo lfo[4];
@@ -65,6 +68,7 @@ struct sy_state {
     uint32_t fs_q16, bpm_milli, rng;
     int32_t bend;                  /* -8192 .. 8191 */
     int harm_ofs;                  /* the harmony generator's offset (scale degrees) on MIDI notes */
+    int16_t lead_last[128];        /* harmLead: each MIDI note's last degree (LEAD_NONE: none yet) */
     sy_write_fn wr;
     /* derived (sy_param_changed) */
     struct sy_envp envp[3];
@@ -101,7 +105,10 @@ void sy_all_off(struct sy_state* s);
 void sy_bend(struct sy_state* s, int v14);
 /* harmony offset mode: added to the MIDI notes (not the degree notes) like noteOffset, in scale
    degrees (with scaleMap off: the interval of that degree above the root). Held notes follow;
-   notes that started in the last ticks (the same step as the trig) jump without a glide. */
+   notes that started in the last ticks (the same step as the trig) jump without a glide.
+   With harmLead the offset stands for its chord (the root and every other degree above it):
+   each MIDI note moves to the chord's nearest tone instead, the notes of one chord to different
+   ones, avoiding parallel fifths and octaves (fw/synth_ctl.c lead_solve). */
 void sy_set_harm_offset(struct sy_state* s, int degrees);
 void sy_tick(struct sy_state* s);                  /* one control tick */
 int sy_param_of(const char* name);                 /* -1 if unknown (case-insensitive) */

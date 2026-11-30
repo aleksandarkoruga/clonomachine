@@ -12,7 +12,7 @@ int spr_saved(int p) {
         return 0;
     if (p == SP_MODWHEEL || p == SP_AFTERTOUCH || p == SP_A_TABLE || p == SP_B_TABLE || p == SP_A_BANK || p == SP_B_BANK)
         return 0;
-    if (p >= SP_HARMONY && p <= SP_HARMTRIG)
+    if (p >= SP_HARMONY && p <= SP_HARMLEAD)
         return 0;
     if (p >= SP_LIVEATTACK && p <= SP_PRESETMORPH)
         return 0;
