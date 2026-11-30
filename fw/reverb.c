@@ -102,6 +102,7 @@ void reverb_knob_q16(int k, int32_t q) {
         g_dirty = 1;
 }
 
+int32_t reverb_knob_default_q16(int k) { return k >= 0 && k < RK_NUM ? q_of7(k_default[k]) : 0; }
 int32_t reverb_knob_q16_value(int k) {
     if (k >= RK_SEND0 && k <= RK_SEND2) /* the voice's own send */
         return k - RK_SEND0 < NUM_SLOTS ? g_slots[k - RK_SEND0].fxsend_q16 : 0;

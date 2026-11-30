@@ -202,14 +202,21 @@ needs its own power supply); console `usb` shows the tree. A **Midi Fighter Twis
 port of its own (`fw/twister.c`, never the MIDI pages: its channels would collide with them), with
 MIDI out to it. Its encoders set to relative (Enc 3FH/41H in its configuration, `host/mft_web.sh`
 serves a browser editor for it), the board owns every value: the left side buttons step through
-the instruments (drums, melody 1, melody 2, synth osc / filter / mod, harmony, cutter, reverb),
-its four banks are their pages (related controls in one row, never split over two banks), the
-rings follow the parameters whatever moves them, controls without one are dark. Turning acts on
-the parameter itself, finer than 128 steps (the synth's knobs, the voices' curves interpolated;
-the reverb's knobs and the cutter's CCs keep 128); turning a pressed encoder takes coarse steps;
-centred parameters (a voice's rate, pitch, amp and volume at 1, the synth's bipolar ones at 0)
-hold at the centre for a few steps. After a bank or instrument change the encoder with the
-bank's number blinks. The right top button keeps the synth's patch (`synth keep`, below), the
+the instruments (drums, melody 1, melody 2, synth osc / filter / mod / routes, harmony, cutter,
+reverb), its four banks are their pages (related controls in one row, never split over two
+banks), the rings follow the parameters whatever moves them, controls without one are dark.
+Turning acts on the parameter itself, finer than 128 steps (the synth's and the reverb's knobs,
+the voices' curves interpolated; the cutter's continuous CCs keep 128); turning a pressed encoder
+takes coarse steps. Values stop at the same detents as on the E16 (`fw/param_rules.h`, generated
+from `include/param_info.txt` by `host/param_rules_gen.py`: centres, 0 and the octaves for
+semitones, 1 for ratios, 0 dB, powers of two for bar lengths, note lengths at the tempo for the
+stutter interval, the LFO's shapes). Choices step (the reverb's glide mode too, and the cutter's
+phrase bars, phrases per section, silences, sample switch and preset, sent as the values the ESP
+reads as those states). A tap on an encoder flips an on / off, a double tap sets the default. On
+synth mod, bank n is LFO n with four destination slots (the routes from that LFO: turning an
+empty one up makes a route, down to none frees it); the eight routes are synth routes. After a
+bank or instrument change the encoder with the bank's number blinks; `host/twister_layout.py`
+prints the layout (`host/test_twister.c` checks the controls on the PC). The right top button keeps the synth's patch (`synth keep`, below), the
 right bottom one undoes it. Console `twister` (status, `fine` / `coarse` ticks
 for a whole range, `in` to feed it a message). The **OXI E16** takes over from it with our own
 firmware ([e16/](e16/README.md), in progress: the E16's side and a PC simulator so far). MIDI pages from **`/midimap.json`** on the card (written with the

@@ -778,6 +778,15 @@ def choices_in_the_firmwares_order():
 
 
 @test
+def board_detents_current():
+    """fw/param_rules.h (the board's detents, the Twister's now) is generated from the current
+    include/param_info.txt"""
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "host", "param_rules_gen.py"), "--check"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@test
 def cutter_cc_values_read_back():
     """each stepped cutter CC: the value the board sends is read by the ESP as the state meant"""
     t = Bench()

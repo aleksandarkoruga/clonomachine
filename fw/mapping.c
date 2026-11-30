@@ -682,6 +682,25 @@ static const int32_t* rate_lut(int s) {
     return pi >= 0 ? g_pg[pi].lut_rate : lut_rate;
 }
 
+/* the knob position of a natural value (the detents, fw/param_rules.h): rate, amp, overlap as
+   ratios, pitch in semitones, gate in bars, interval in seconds, volume in dB, random pitch -1..1
+   (all x 65536); -1 for a control without a curve here */
+int32_t mapping_slot_pos(int s, int t, int32_t x) {
+    if (s < 0 || s >= NUM_SLOTS)
+        return -1;
+    switch (t) {
+    case MT_RATE: return lut_pos(rate_lut(s), 128, x);
+    case MT_PITCH: return lut_pos(lut_pitch, 128, q16(d_exp(0.057762265046662105 * x / 65536.0))); /* 2^(st/12) */
+    case MT_GATE: return lut_pos(lut_gate, 128, x);
+    case MT_INTERVAL: return lut_pos(lut_interval, 129, x);
+    case MT_AMP: return lut_pos(lut_amp, 128, x);
+    case MT_OVERLAP: return lut_pos(lut_overlap, 128, x);
+    case MT_RANDOMPITCH: return lut_pos(lut_randpitch, 128, 2 * x);
+    case MT_VOLUME: return lut_pos(lut_vol, 128, q16(d_exp(0.11512925464970229 * x / 65536.0))); /* 10^(dB/20) */
+    default: return -1;
+    }
+}
+
 int32_t mapping_slot_get(int s, int t) {
     if (s < 0 || s >= NUM_SLOTS)
         return 0;

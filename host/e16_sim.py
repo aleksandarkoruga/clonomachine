@@ -119,21 +119,7 @@ def build_core():
 
 def expand_macros(src):
     """the header's one-parameter E_* macros (E_LFO_PAGE(n), E_ROUTE(n)) expanded in its tables"""
-    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-    defs = {}
-    for m in re.finditer(r"#define (E_\w+)\((\w+)\)((?:[^\n]*\\\n)*[^\n]*)", src):
-        defs[m.group(1)] = (m.group(2), m.group(3).replace("\\\n", " "))
-    src = re.sub(r"#define E_\w+\(\w+\)(?:[^\n]*\\\n)*[^\n]*", "", src)
-
-    def one(m):
-        param, body = defs[m.group(1)]
-        arg = m.group(2).strip()
-        body = re.sub(r"##\s*" + param + r"\s*##", arg, body)
-        body = re.sub(r"##\s*" + param + r"\b|\b" + param + r"\s*##", arg, body)
-        return re.sub(r"\b" + param + r"\b", arg, body)
-
-    names = "|".join(map(re.escape, defs)) or "(?!)"
-    return re.sub(r"\b(" + names + r")\(([^()]*)\)", one, src)
+    return tl.expand_macros(src, r"E_\w+")
 
 
 def e16_layouts():
@@ -241,6 +227,7 @@ def display_name(name):
 STANDIN_DEFAULTS = {"gate": 1.0, "overlap": 4.0, "grainDur": 0.08, "prob": 1.0, "interval": 0.125,
                     "size": 0.02, "decay": 2.4, "damp": 0.3, "diffusion": 0.6, "return": 1.0, "glide": 0.3,
                     "spread": 1.0}
+TEMPO_NOTES = (1 / 64, 1 / 48, 1 / 32, 1 / 24, 1 / 16, 1 / 12, 1 / 8, 1 / 4)  # "tempo" detents, of a bar
 STEP = 65536 / P.COARSE_STEPS  # a plain step of a continuous control, Q16
 FINE = STEP / 10                # push + turn
 HOLD = 3                        # plain steps that a detent holds
@@ -678,6 +665,11 @@ class Control:
 
     def detents(self):
         """the detents as Q16 positions (continuous controls)"""
+        return sorted({q for q in (int(round(self.k_of(x) * 65536)) for x in self.detent_points()) if 0 <= q <= 65536})
+
+    def detent_points(self):
+        """the detents in natural units within the range (continuous controls; also the board's,
+        host/param_rules_gen.py)"""
         if self.count:
             return []
         f, spec = self.fmt, self.det
@@ -686,7 +678,7 @@ class Control:
         pts = []
         if spec == "tempo":
             beat = 60.0 / self.X.bpm
-            pts = [4 * beat * d for d in (1 / 64, 1 / 48, 1 / 32, 1 / 24, 1 / 16, 1 / 12, 1 / 8, 1 / 4)]
+            pts = [4 * beat * d for d in TEMPO_NOTES]
         elif spec == "pow2" or (spec is None and f == "bars"):
             pts = [2.0 ** e for e in range(-6, 6)]
         elif isinstance(spec, list):
@@ -702,8 +694,7 @@ class Control:
         elif f == "dB":
             pts = [1.0] if self.kind == "S" else [0.0]  # the synth's volume is a gain
         lo, hi = sorted((self.nat_at(0), self.nat_at(1)))
-        out = sorted({int(round(self.k_of(x) * 65536)) for x in pts if lo - 1e-9 <= x <= hi + 1e-9})
-        return [q for q in out if 0 <= q <= 65536]
+        return sorted({x for x in pts if lo - 1e-9 <= x <= hi + 1e-9})
 
     def detent_name(self):
         """the name of the detent it sits on, when the detent has one (tempo, bars)"""

@@ -41,8 +41,29 @@ def names(var):
     return {n.upper(): n for n in re.findall(r'"(\w+)"', m.group(1))}
 
 
-def layouts(src):
+def expand_macros(src, names):
+    """one-parameter #define macros whose names match the regex names (twister.c's LFO(n) and
+    ROUTE(n), e16_layout.h's E_*), expanded in the tables"""
     src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    defs = {}
+    pat = r"#define (" + names + r")\((\w+)\)((?:[^\n]*\\\n)*[^\n]*)"
+    for m in re.finditer(pat, src):
+        defs[m.group(1)] = (m.group(2), m.group(3).replace("\\\n", " "))
+    src = re.sub(r"#define (?:" + names + r")\(\w+\)(?:[^\n]*\\\n)*[^\n]*", "", src)
+
+    def one(m):
+        param, body = defs[m.group(1)]
+        arg = m.group(2).strip()
+        body = re.sub(r"##\s*" + param + r"\s*##", arg, body)
+        body = re.sub(r"##\s*" + param + r"\b|\b" + param + r"\s*##", arg, body)
+        return re.sub(r"\b" + param + r"\b", arg, body)
+
+    alt = "|".join(map(re.escape, defs)) or "(?!)"
+    return re.sub(r"\b(" + alt + r")\(([^()]*)\)", one, src)
+
+
+def layouts(src):
+    src = expand_macros(src, r"LFO|ROUTE")
     out = {}
     for m in re.finditer(r"static const struct ctl (L_\w+)\[NENC\]\s*=\s*\{(.*?)\};", src, re.S):
         body, items = m.group(2), []
@@ -96,20 +117,43 @@ def hue_rgb(v):
     return f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
 
 
+def detent_rules():
+    """fw/param_rules.h: {(kind S | V | R, ID): note} for the controls with detents"""
+    out = {}
+    for kind, ident, rule, vals in re.findall(r"\{PR_(SYN|VOICE|REV), (?:SP_|MT_|RK_)(\w+), PR_(\w+), \d+, \{([^}]*)\}\}",
+                                              read("fw/param_rules.h")):
+        k = {"SYN": "S", "VOICE": "V", "REV": "R"}[kind]
+        if rule == "TEMPO":
+            out[(k, ident)] = "detents: notes at the tempo"
+        elif rule == "POSITIONS":
+            out[(k, ident)] = "detent"
+        else:
+            xs = [int(v) / 65536 for v in vals.split(",") if v.strip()]
+            out[(k, ident)] = "detents " + " ".join(f"{x:g}" for x in xs) if len(xs) > 1 else f"detent {xs[0]:g}"
+    return out
+
+
+DETENTS = None
+CUT_STEPS = {25: "1..127 bars", 26: "8 steps", 27: "0..127", 28: "switch", 30: "7 presets"}
+
+
 def label(c, voice, sp, mt, rk):
     """(name, note) of a control for the instrument's voice; None: dark"""
+    global DETENTS
+    if DETENTS is None:
+        DETENTS = detent_rules()
     if c is None:
         return None
     k = c[0]
+    if k in ("MD", "MA"):  # an LFO's destination slot (fw/twister.c, fw/e16_layout.h)
+        return ("dest" if k == "MD" else "amount") + f" {c[2] + 1}", "slot" if k == "MD" else "detent 0"
     if k == "S":
         name, kind, lo, hi = sp[c[1]]
         if c[1] == "FXSEND" and voice == "reverb":
             return "synth send", ""
-        if c[1] == "LIVEMOD":
-            return name, "detent 1"
-        if kind != "SK_INT" and lo < 0 < hi:
-            return name, "detent 0"
-        return name, "steps" if kind == "SK_INT" else ""
+        if kind == "SK_INT":
+            return name, "switch" if hi - lo == 1 else "steps"
+        return name, DETENTS.get(("S", c[1]), "")
     if k in ("V", "VS"):
         t = c[1]
         v = c[2] if k == "VS" else voice
@@ -117,16 +161,16 @@ def label(c, voice, sp, mt, rk):
             return ("cutter on drums", "switch") if v in (0, "drums") else None
         if t == "FXSEND" and k == "VS":
             return f"{VOICES[v]} send", ""
-        note = {"RATE": "detent 1", "PITCH": "detent 1", "AMP": "detent 1", "VOLUME": "detent 1",
-                "RANDOMPITCH": "detent 0"}.get(t, "")
-        if t in ("BUFNUM", "BANK", "REPEATS", "MAXGRAINS", "NOTEMODE", "OUT", "TEMPOLOCK", "BGADVANCE",
-                 "ENVHOLD", "PVTRANSIENT", "ALGO"):
+        note = DETENTS.get(("V", t), "")
+        if t in ("TEMPOLOCK", "BGADVANCE", "ENVHOLD", "PVTRANSIENT", "ALGO"):
+            note = "switch"
+        elif t in ("BUFNUM", "BANK", "REPEATS", "MAXGRAINS", "NOTEMODE", "OUT"):
             note = "steps"
         return mt.get(t, t.lower()), note
     if k == "R":
-        return rk.get(c[1], c[1].lower()), "128 steps"
+        return rk.get(c[1], c[1].lower()), "switch" if c[1] == "GLIDEMODE" else DETENTS.get(("R", c[1]), "")
     if k == "C":
-        return CUTTER.get(c[1], f"CC {c[1]}"), f"CC {c[1]}"
+        return CUTTER.get(c[1], f"CC {c[1]}"), CUT_STEPS.get(c[1], f"CC {c[1]}")
     return None
 
 
@@ -218,8 +262,11 @@ def main():
         pages.append(f'<div class="page"><h1><span class="sw" style="background:{color}"></span>{html.escape(name)}'
                      f' <span style="font-size:10pt;color:#777;font-weight:normal">colour {hue}</span></h1>'
                      '<div class="legend">Encoders relative; turning = 1/512 of the range a tick, pressed and turned '
-                     '= coarse (1/64). <span style="color:#b00;font-weight:bold">detent</span>: holds at the centre '
-                     'for 12 ticks (3 pressed) before moving on, catches it from 6 ticks away. steps: one value at a time. After a bank or instrument change the '
+                     '= coarse (1/64). <span style="color:#b00;font-weight:bold">detent</span>: the value stops there '
+                     'for 12 ticks (3 pressed), caught from 6 ticks away. steps: one value per 4 ticks (2 for long '
+                     'lists). <b>Tap</b> (push and let go, not turned): flips a switch; <b>double tap</b>: the default '
+                     '(an LFO\'s dest slot: the route removed). Dest slots: turning an empty one up makes a route from '
+                     'this LFO, down to none frees it. After a bank or instrument change the '
                      'encoder with the bank\'s number blinks. Every encoder in the instrument\'s colour; '
                      '<b>volume</b> blinks (250 ms half bright, 125 ms at the least), <b>time</b> breathes slowly, '
                      '<b>pitch</b> is dim. A selector\'s ring shows its steps (two: half or full).</div>'
