@@ -2,7 +2,12 @@
  * records told apart, the text has the parts host/esp32/crash_decode.py reads, and the raw hex
  * gives the record back byte for byte. Writes the text to the file given (for the decoder).
  *
- *   gcc -O2 -Wall -Iinclude host/test_esplog.c fw/esplog.c -o build/test_esplog && \
+ * With the board's own minimal vsnprintf (fw/libc_extra.c, renamed): a format it doesn't know
+ * shifts the arguments after it, which glibc's would hide (a "%-2d" hung the board this way).
+ *
+ *   gcc -O2 -Wall -Iinclude -Dvsnprintf=fw_vsnprintf -Dsnprintf=fw_snprintf -Dmemcmp=fw_memcmp \
+ *       -Dstrrchr=fw_strrchr -Datoi=fw_atoi -Dstrtok=fw_strtok -fno-builtin \
+ *       host/test_esplog.c fw/esplog.c fw/libc_extra.c -o build/test_esplog && \
  *       build/test_esplog build/test_esplog.txt [pc ...] && host/esp32/crash_decode.py build/test_esplog.txt
  */
 #include <stdio.h>
@@ -33,7 +38,8 @@ int main(int argc, char** argv) {
         r.bt_pc[i] = argc > 2 ? (uint32_t)strtoul(argv[2 + i], 0, 16) : 0x400d1000 + 0x10 * i;
         r.bt_sp[i] = 0x3ffb1230 + 0x20 * i;
     }
-    r.stack_sp = 0x3ffb1230, r.nstack = ESP_CRASH_STACK;
+    r.stack_sp = 0x3ffb1230, r.nstack = ESP_CRASH_STACK, r.task_kind = 1, r.task_nbt = 2, r.stack_free = 5120;
+    r.task_pc[0] = 0x400d2000, r.task_pc[1] = 0x400d2010;
     for (int i = 0; i < ESP_CRASH_STACK; ++i)
         r.stack[i] = (uint8_t)(i * 7);
     for (int i = 0; i < 8; ++i)
@@ -50,6 +56,12 @@ int main(int argc, char** argv) {
     check(strstr(text, "task watchdog") && strstr(text, "taking the mutex"), "why and where in words");
     check(strstr(text, "the board up 1h 02m 03.000s") != 0, "the board's uptime");
     check(strstr(text, "Backtrace: 0x") != 0, "a backtrace line as ESP-IDF prints it");
+    check(strstr(text, "a1  0x3ffb1230  a2  0x00000000") != 0, "the registers, left-aligned names");
+    char t[32];
+    snprintf(t, sizeof(t), "[%-4d|%-5s|%5s|%03lu]", 7, "ab", "cd", 9ul);
+    check(!strcmp(t, "[7   |ab   |   cd|009]"), "the board's printf: '-' and '0' flags");
+    const int k = snprintf(t, 4, "%lu", 123456789ul);
+    check(k == 9 && !strcmp(t, "123"), "the board's printf: a truncated number ends (it looped)");
     const char* raw = strstr(text, "raw:");
     int same = raw != 0;
     if (raw) {

@@ -79,13 +79,23 @@ def summary(data):
             continue
         import crash_decode as cd
         raw = b"".join(got[i] for i in range(cnt))[:struct.calcsize(cd.FMT)]
+        keep = os.path.join(cd.ROOT, "build", f"esp32_crash_{raw.hex()[-8:]}.hex")  # crash_decode.py --hex "$(cat ..)"
+        with open(keep, "w") as fh:
+            fh.write(raw.hex())
+        out += f"\n  saved {os.path.relpath(keep, cd.ROOT)}"
         r = cd.parse(raw)
-        cands = glob.glob(os.path.join(cd.ROOT, "build/esp32_elfs", r["elf_sha"].hex() + "*.elf"))
+        cands = glob.glob(os.path.join(cd.ROOT, "build/esp32_elfs", r["elf_sha"].hex()[:8] + "*.elf"))
         names = cd.symbolize(cands[0] if cands else None, r["bt_pc"][:r["nbt"]])
+        tnames = cd.symbolize(cands[0] if cands else None, r["task_pc"][:r["task_nbt"]])
         out += (f"\n  crash record {seq}: {'ok' if r['sum_ok'] else 'BROKEN'}, "
-                f"{cd.REASONS.get(r['reason'], r['reason'])}, link task in {cd.WHERE[r['where']]}, core {r['core']}")
+                f"{cd.REASONS.get(r['reason'], r['reason'])}, link task in {cd.WHERE[r['where']]}, core {r['core']}, "
+                f"firmware {r['elf_sha'].hex()} ({'ELF found' if cands else 'no ELF in build/esp32_elfs'})")
+        out += "\n   what ran on that core:"
         for pc in r["bt_pc"][:r["nbt"]]:
-            out += f"\n    0x{pc:08x} {names.get(pc, '')}"
+            out += f"\n    0x{pc:08x} {names.get(pc, '').splitlines()[0] if names.get(pc) else ''}"
+        out += f"\n   the link task ({ {1: 'blocked', 2: 'interrupted'}.get(r['task_kind'], 'not seen') }):"
+        for pc in r["task_pc"][:r["task_nbt"]]:
+            out += f"\n    0x{pc:08x} {tnames.get(pc, '').splitlines()[0] if tnames.get(pc) else ''}"
     return out
 
 

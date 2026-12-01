@@ -70,8 +70,9 @@ pass-through at 115200, keeps the REPL). Its link task is on the ESP's task watc
 3 s, the ESP restarts and the board sends it everything again when the link comes back; its
 hellos say why it last started and, after a crash, where the task was stuck. Every crash (a
 panic, a watchdog, a brownout) also leaves a crash record: a hook in ESP-IDF's panic handler
-keeps the CPU state, a backtrace and the top of the stack in RTC memory over the restart (the
-ESP's own flash takes no writes at 1.8 V), the ESP sends it to the board until the board has
+keeps the CPU state, both backtraces (what ran on the core, and the link task's own, from its
+saved context), the link UART's registers and the top of the stack in RTC memory over the
+restart, the ESP sends it to the board until the board has
 written it to the card as `/logs/esp_crash_NNN.txt` (`esp crash` shows the last one, `esp log 0`
 keeps them off the card), and `host/esp32/crash_decode.py <log>` names the functions and lines
 from that build's ELF (`host/esp32/build.sh` keeps each one in `build/esp32_elfs/`), with a hint

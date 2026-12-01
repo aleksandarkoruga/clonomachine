@@ -8,6 +8,7 @@
  * from the flash cache itself). */
 #include "crash.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include "esp_attr.h"
@@ -17,18 +18,53 @@
 #include "esp_private/panic_internal.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "soc/soc.h"
 #include "soc/uart_reg.h"
 #include "xtensa_context.h"
 
-RTC_NOINIT_ATTR static struct esp_crash g_rec;
+/* packed, but every word sits at a multiple of 4 and the record is 4-aligned: the walks may write
+   its arrays through plain pointers */
+RTC_NOINIT_ATTR static struct esp_crash g_rec __attribute__((aligned(4)));
+_Static_assert(offsetof(struct esp_crash, bt_pc) % 4 == 0 && offsetof(struct esp_crash, bt_sp) % 4 == 0 &&
+                   offsetof(struct esp_crash, task_pc) % 4 == 0 && offsetof(struct esp_crash, task_sp) % 4 == 0 &&
+                   offsetof(struct esp_crash, bt_corrupt) % 4 == 0,
+               "the record's words aligned");
+#pragma GCC diagnostic ignored "-Waddress-of-packed-member"
 RTC_NOINIT_ATTR static uint32_t g_count_magic, g_count; /* crashes since the ESP's power-on */
 #define COUNT_MAGIC 0x434e5443u
 static volatile uint32_t g_alive_ms; /* set by the link task each time round (crash_alive) */
 volatile uint32_t crash_where;      /* the link task's place (modcutter.c W_*) */
 static int g_pending;
+static void* s_link; /* the link task (its TCB starts with pxTopOfStack) */
+void crash_set_task(void* tcb) { s_link = tcb; }
 
-void crash_alive(void) { g_alive_ms = (uint32_t)(esp_timer_get_time() / 1000); }
+/* a backtrace from a frame's pc / sp / a0; returns the entries */
+static int IRAM_ATTR walk(uint32_t pc, uint32_t sp, uint32_t a0, const void* exc, uint32_t* pcs, uint32_t* sps, int max,
+                          uint32_t* corrupt) {
+    esp_backtrace_frame_t fr = {.pc = pc, .sp = sp, .next_pc = a0, .exc_frame = exc};
+    int n = 0;
+    pcs[n] = esp_cpu_process_stack_pc(fr.pc), sps[n] = fr.sp, ++n;
+    int ok = esp_stack_ptr_is_sane(fr.sp);
+    while (ok && fr.next_pc && n < max) {
+        ok = esp_backtrace_get_next_frame(&fr);
+        pcs[n] = esp_cpu_process_stack_pc(fr.pc), sps[n] = fr.sp, ++n;
+    }
+    if (corrupt)
+        *corrupt = !ok;
+    return n;
+}
+
+static volatile uint32_t g_stack_free;
+void crash_alive(void) {
+    g_alive_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    static uint32_t checked;
+    if (g_alive_ms - checked >= 1000) { /* the link task's stack: what it never touched */
+        checked = g_alive_ms;
+        g_stack_free = (uint32_t)uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t);
+    }
+}
 
 extern void __real_esp_panic_handler(panic_info_t* info);
 
@@ -46,24 +82,31 @@ void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t* info) {
         r->core = (uint32_t)info->core;
         r->exception = (uint32_t)info->exception;
         r->alive_ms = g_alive_ms;
+        r->stack_free = g_stack_free;
         r->nbt = r->bt_corrupt = r->nstack = r->stack_sp = 0;
         if (f) {
             r->pc = f->pc, r->ps = f->ps, r->sar = f->sar, r->exccause = f->exccause, r->excvaddr = f->excvaddr;
             const long* a = &f->a0;
             for (int i = 0; i < 16; ++i)
                 r->a[i] = (uint32_t)a[i];
-            esp_backtrace_frame_t fr = {.pc = f->pc, .sp = f->a1, .next_pc = f->a0, .exc_frame = f};
-            r->bt_pc[0] = esp_cpu_process_stack_pc(fr.pc), r->bt_sp[0] = fr.sp, r->nbt = 1;
-            int ok = esp_stack_ptr_is_sane(fr.sp);
-            while (ok && fr.next_pc && r->nbt < ESP_CRASH_BT) {
-                ok = esp_backtrace_get_next_frame(&fr);
-                r->bt_pc[r->nbt] = esp_cpu_process_stack_pc(fr.pc), r->bt_sp[r->nbt] = fr.sp, ++r->nbt;
+            r->nbt = (uint32_t)walk(f->pc, f->a1, f->a0, f, r->bt_pc, r->bt_sp, ESP_CRASH_BT, &r->bt_corrupt);
+        }
+        r->task_kind = r->task_nbt = 0;
+        const uint32_t top = s_link ? *(const uint32_t*)s_link : 0; /* its pxTopOfStack */
+        if (top && esp_ptr_byte_accessible((const void*)top) && esp_ptr_byte_accessible((const void*)(top + 96))) {
+            const uint32_t* w = (const uint32_t*)top;
+            if (w[0] == 0) { /* exit 0: a solicited frame (it blocked) */
+                const XtSolFrame* s = (const XtSolFrame*)w;
+                r->task_kind = 1;
+                r->task_nbt = (uint32_t)walk(s->pc, s->a1, s->a0, 0, r->task_pc, r->task_sp, ESP_CRASH_TBT, 0);
+            } else { /* an interrupt's frame (it was running) */
+                const XtExcFrame* x = (const XtExcFrame*)w;
+                r->task_kind = 2;
+                r->task_nbt = (uint32_t)walk(x->pc, x->a1, x->a0, x, r->task_pc, r->task_sp, ESP_CRASH_TBT, 0);
             }
-            r->bt_corrupt = !ok;
-            const uint32_t sp = (uint32_t)f->a1;
-            if (esp_stack_ptr_is_sane(sp) && esp_ptr_byte_accessible((void*)(sp + ESP_CRASH_STACK - 1))) {
-                memcpy(r->stack, (const void*)sp, ESP_CRASH_STACK);
-                r->stack_sp = sp, r->nstack = ESP_CRASH_STACK;
+            if (esp_ptr_byte_accessible((const void*)(top + ESP_CRASH_STACK - 1))) {
+                memcpy(r->stack, (const void*)top, ESP_CRASH_STACK);
+                r->stack_sp = top, r->nstack = ESP_CRASH_STACK;
             }
         }
         static const uint32_t uregs[6] = {UART_STATUS_REG(1), UART_INT_RAW_REG(1), UART_INT_ENA_REG(1),

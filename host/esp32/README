@@ -24,3 +24,15 @@ Tools here:
 The MicroPython REPL works through the pass-through at 115200.
 The ESP32 firmware must never touch the SD pins (GPIO2/4/12/13/14/15) while the FPGA owns the
 card, nor GPIO16/17 (PSRAM) or drive GPIO5 (TMS) early after boot.
+
+Flash voltage: the module's flash (Fudan FM25Q128, a1/4018) and PSRAM are 3.3 V parts, but an SD
+card in the slot pulls GPIO12 (MTDI, sd_d2) high at reset, which made the ESP32 run them at 1.8 V:
+writes failed, and reads sometimes did (an IllegalInstruction at a valid instruction, a corrupted
+UART lock). The VDD_SDIO efuses are burned (2026-12-01: XPD_SDIO_FORCE, XPD_SDIO_REG,
+XPD_SDIO_TIEH = 3.3 V, as the ULX3S manual describes; espefuse_ftdi.py summary shows "Flash
+voltage (VDD_SDIO) set to 3.3V by efuse"), so GPIO12 no longer matters. Permanent.
+
+Tools for crashes: listen.py (no reset; --ticks plays the FPGA; crash records decoded and saved
+to build/esp32_crash_*.hex), wdt_test.py (a stalled link task restarts the ESP; the record is
+checked and acknowledged), crash_decode.py (a log or --hex: functions and lines from
+build/esp32_elfs/), crash_inject.py (the board's side over the console), espefuse_ftdi.py.

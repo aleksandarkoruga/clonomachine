@@ -23,8 +23,8 @@
  * After a crash (a panic, a watchdog, a brownout) the ESP restarts and sends its crash record
  * (include/esp_crash.h: why, where, the CPU state, a backtrace, the top of the stack) in
  * EV_ESP_CRASH pieces until it is told the record is on the card: it goes to
- * /logs/esp_crash_NNN.txt (written safely: a temporary file read back, then renamed), console
- * "esp crash" shows it, "esp log 0" keeps it off the card (tests).
+ * /logs/esp_crash_NNN.txt (written safely: a temporary file read back, then renamed); "esp crash"
+ * shows it, "esp log 0" keeps records off the card.
  */
 #include "esplink.h"
 #include "synth.h"
@@ -327,7 +327,7 @@ static int allowed(const struct smp_event* e, int path) {
 static void event_in(const struct smp_event* e, int path) {
     if (allowed(e, path))
         mapping_cutter_event(e);
-    else if (e->type != EV_HELLO)
+    else if (e->type != EV_HELLO && e->type != EV_ESP_CRASH)
         ++g.dropped;
 }
 

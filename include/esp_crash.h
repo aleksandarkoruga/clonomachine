@@ -13,7 +13,8 @@
 
 #define ESP_CRASH_MAGIC 0x31524345u /* "ECR1" */
 #define ESP_CRASH_BT 24             /* backtrace entries */
-#define ESP_CRASH_STACK 512         /* bytes of the crashed task's stack, from its SP up */
+#define ESP_CRASH_STACK 448         /* bytes of the link task's stack, from its saved context up */
+#define ESP_CRASH_TBT 16            /* the link task's own backtrace */
 
 struct __attribute__((packed)) esp_crash {
     uint32_t magic;     /* ESP_CRASH_MAGIC */
@@ -35,10 +36,17 @@ struct __attribute__((packed)) esp_crash {
     uint32_t bt_corrupt; /* the walk stopped on a frame that made no sense */
     uint32_t uart1[6];  /* the link's UART then: status (TX FIFO count in bits 16-23), int raw,
                            int enabled, int status, conf0, conf1 (TX empty threshold bits 8-14) */
-    uint32_t stack_sp;  /* the address stack[0] came from */
+    /* the link task's own context, saved when it last stopped running (blocked: where it waits;
+       interrupted: where it was), whatever ran on the panicking core (a blocked task isn't) */
+    uint32_t task_kind; /* 0 none, 1 blocked (a solicited frame), 2 interrupted (an exception frame) */
+    uint32_t task_nbt;
+    uint32_t task_pc[ESP_CRASH_TBT], task_sp[ESP_CRASH_TBT];
+    uint32_t stack_free; /* the link task's stack never used (bytes, checked each second; 0 unknown) */
+    uint32_t stack_sp;  /* the address stack[0] came from (the link task's saved context) */
     uint32_t nstack;    /* bytes in stack[] */
     uint8_t stack[ESP_CRASH_STACK];
-    uint8_t elf_sha[8]; /* the firmware's ELF SHA-256 (its first 8 bytes): which build crashed */
+    uint8_t elf_sha[8]; /* the firmware's ELF SHA-256: which build crashed (its first 4 bytes, all
+                           ESP-IDF keeps at run time; the rest 0) */
     uint32_t sum;       /* esp_crash_sum() of everything before it */
 };
 

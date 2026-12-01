@@ -75,7 +75,7 @@ static void hms(struct out* o, uint32_t ms) {
 }
 
 int esplog_valid(const struct esp_crash* r) {
-    return r->magic == ESP_CRASH_MAGIC && r->size == sizeof(*r) && r->nbt <= ESP_CRASH_BT &&
+    return r->magic == ESP_CRASH_MAGIC && r->size == sizeof(*r) && r->nbt <= ESP_CRASH_BT && r->task_nbt <= ESP_CRASH_TBT &&
            r->nstack <= ESP_CRASH_STACK &&
            r->sum == esp_crash_sum(r, (unsigned)((const uint8_t*)&r->sum - (const uint8_t*)r));
 }
@@ -103,7 +103,11 @@ int esplog_format(const struct esp_crash* r, uint32_t board_ms, char* buf, int m
         for (uint32_t i = 0; i < r->nbt; ++i)
             put(&o, " 0x%08lx:0x%08lx", (unsigned long)r->bt_pc[i], (unsigned long)r->bt_sp[i]);
         put(&o, "%s\n", r->bt_corrupt ? " |<-CORRUPTED" : "");
-        put(&o, "stack:      %lu bytes from 0x%08lx (in raw)\n", (unsigned long)r->nstack, (unsigned long)r->stack_sp);
+        put(&o, "link task:  %s; its backtrace:", r->task_kind == 1 ? "blocked (waiting)" : r->task_kind == 2 ? "interrupted (running)" : "not seen");
+        for (uint32_t i = 0; i < r->task_nbt && i < ESP_CRASH_TBT; ++i)
+            put(&o, " 0x%08lx:0x%08lx", (unsigned long)r->task_pc[i], (unsigned long)r->task_sp[i]);
+        put(&o, "\nstack:      %lu bytes from 0x%08lx, the link task's (in raw); %lu of its bytes never used\n",
+            (unsigned long)r->nstack, (unsigned long)r->stack_sp, (unsigned long)r->stack_free);
         put(&o, "link UART:  TX FIFO %lu of 128 bytes, TX-empty interrupt %s (raw %lu, threshold %lu); "
                 "int raw 0x%08lx ena 0x%08lx st 0x%08lx conf0 0x%08lx conf1 0x%08lx\n",
             (unsigned long)(r->uart1[0] >> 16 & 0xFF), (r->uart1[2] & 2) ? "on" : "off", (unsigned long)(r->uart1[1] >> 1 & 1),
@@ -111,7 +115,7 @@ int esplog_format(const struct esp_crash* r, uint32_t board_ms, char* buf, int m
             (unsigned long)r->uart1[3], (unsigned long)r->uart1[4], (unsigned long)r->uart1[5]);
     }
     put(&o, "firmware:   ELF sha256 ");
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 4; ++i) /* the 4 bytes ESP-IDF keeps */
         put(&o, "%02x", r->elf_sha[i]);
     put(&o, "\ndecode:     host/esp32/crash_decode.py <this file> (names and lines from that build's ELF)\nraw:        ");
     const uint8_t* b = (const uint8_t*)r;

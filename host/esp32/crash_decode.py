@@ -16,8 +16,8 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BT, STACK = 24, 512
-FMT = "<8I5I16I2I%dI%dI1I6I2I%ds8sI" % (BT, BT, STACK)
+BT, TBT, STACK = 24, 16, 448
+FMT = "<8I5I16I2I%dI%dI1I6I2I%dI%dI3I%ds8sI" % (BT, BT, TBT, TBT, STACK)
 REASONS = {4: "panic", 5: "interrupt watchdog", 6: "task watchdog", 7: "other watchdog", 9: "brownout"}
 WHERE = ["-", "waiting", "mutex", "uart read", "cut_rx", "harm_rx", "harmony out", "cut due", "uart write", "hello"]
 CAUSES = {0: "IllegalInstruction", 2: "InstructionFetchError", 3: "LoadStoreError", 4: "Level1Interrupt",
@@ -35,8 +35,14 @@ def parse(raw):
     r["alive_ms"], r["nbt"] = v[29:31]
     r["bt_pc"], r["bt_sp"] = v[31:31 + BT], v[31 + BT:31 + 2 * BT]
     i = 31 + 2 * BT
-    r["bt_corrupt"], r["uart1"], (r["stack_sp"], r["nstack"]) = v[i], v[i + 1:i + 7], v[i + 7:i + 9]
-    r["stack"], r["elf_sha"], r["sum"] = v[i + 9:]
+    r["bt_corrupt"], r["uart1"], (r["task_kind"], r["task_nbt"]) = v[i], v[i + 1:i + 7], v[i + 7:i + 9]
+    i += 9
+    r["task_pc"], r["task_sp"] = v[i:i + TBT], v[i + TBT:i + 2 * TBT]
+    i += 2 * TBT
+    r["stack_free"] = v[i]
+    i += 1
+    r["stack_sp"], r["nstack"] = v[i:i + 2]
+    r["stack"], r["elf_sha"], r["sum"] = v[i + 2:]
     h = 2166136261
     for b in raw[:-4]:
         h = ((h ^ b) * 16777619) & 0xFFFFFFFF
@@ -102,7 +108,7 @@ def main():
     r = parse(raw)
     sha = r["elf_sha"].hex()
     if not elf:
-        cands = glob.glob(os.path.join(ROOT, "build/esp32_elfs", sha + "*.elf"))
+        cands = glob.glob(os.path.join(ROOT, "build/esp32_elfs", sha[:8] + "*.elf"))  # 4 bytes known
         elf = cands[0] if cands else None
     print(f"record: {'ok' if r['sum_ok'] else 'BROKEN (sum or magic)'}, the ESP's crash {r['seq']} since its power-on")
     print(f"why: {REASONS.get(r['reason'], r['reason'])}; the link task was in: {WHERE[r['where']] if r['where'] < len(WHERE) else r['where']}")
@@ -113,10 +119,16 @@ def main():
     print(f"the ESP up {r['alive_ms'] / 1000:.3f} s at the link task's last loop; core {r['core']}")
     print(f"exccause {r['exccause']} ({CAUSES.get(r['exccause'], '?')}), excvaddr 0x{r['excvaddr']:08x}, pc 0x{r['pc']:08x}")
     pcs = r["bt_pc"][:r["nbt"]]
-    names = symbolize(elf, pcs)
-    print("backtrace" + (" (stopped on a frame that made no sense)" if r["bt_corrupt"] else "") + ":")
+    tpcs = r["task_pc"][:r["task_nbt"]]
+    names = symbolize(elf, pcs + tpcs)
+    print("backtrace of what ran on that core" + (" (stopped on a frame that made no sense)" if r["bt_corrupt"] else "") + ":")
     for pc, sp in zip(pcs, r["bt_sp"][:r["nbt"]]):
         print(f"  0x{pc:08x} sp 0x{sp:08x}  {names.get(pc, '')}")
+    kind = {1: "blocked: where it waited", 2: "interrupted: where it ran"}.get(r["task_kind"], "not seen")
+    print(f"the link task ({kind}; {r['stack_free']} bytes of its stack never used):")
+    for pc, sp in zip(tpcs, r["task_sp"][:r["task_nbt"]]):
+        print(f"  0x{pc:08x} sp 0x{sp:08x}  {names.get(pc, '')}")
+    pcs = pcs + tpcs
     u = r["uart1"]
     fifo, ena, raw_e = u[0] >> 16 & 0xFF, u[2] >> 1 & 1, u[1] >> 1 & 1
     print(f"link UART: TX FIFO {fifo}/128, TX-empty interrupt {'on' if ena else 'off'} (pending {raw_e}), "
@@ -131,7 +143,15 @@ def main():
             print("  the FIFO has room and the interrupt is on and pending: it wasn't served (interrupts "
                   "blocked or the handler lost)")
     rng = code_ranges(elf)
-    if rng:
+    if rng and r["reason"] == 6:  # the task watchdog: the core's frame is a snapshot, its exccause means nothing
+        inside = [any(a <= pc < b for a, b in rng) or pc < 0x40060000 for pc in tpcs]  # (low: the ROM)
+        print()
+        if tpcs and all(inside):
+            print("hint: the link task's backtrace is all real code: it waited or looped there (a code path, "
+                  "not garbage); its last frames say on what")
+        else:
+            print("hint: the link task's backtrace leaves the code: its stack or saved context was corrupted")
+    elif rng:
         inside = [any(a <= pc < b for a, b in rng) for pc in pcs]
         print()
         if all(inside) and not r["bt_corrupt"] and r["exccause"] in (4, 6, 9, 28, 29):

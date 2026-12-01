@@ -54,15 +54,22 @@ char* strtok(char* s, const char* delim) {
     return t;
 }
 
-/* Minimal snprintf: %s %c %d %i %u %x %ld %lu %lx %%, optional width/zero-pad. */
+/* Minimal snprintf: %s %c %d %i %u %x %ld %lu %lx %%, optional width, zero-pad or '-' (left).
+   Anything else is printed as it stands without taking an argument, so the ones after it would
+   read the wrong arguments: host/test_esplog.c runs this one on the PC. */
 int vsnprintf(char* out, size_t size, const char* fmt, va_list ap) {
     size_t n = 0;
-#define PUT(ch) do { if (n + 1 < size) out[n] = (ch); ++n; } while (0)
+/* the argument is evaluated always: PUT(buf[--len]) must count down even when the output is full
+   (it didn't: a truncated number looped for ever) */
+#define PUT(ch) do { const char c_ = (char)(ch); if (n + 1 < size) out[n] = c_; ++n; } while (0)
     for (; *fmt; ++fmt) {
         if (*fmt != '%') { PUT(*fmt); continue; }
         ++fmt;
-        int zero = 0, width = 0, lng = 0;
-        if (*fmt == '0') { zero = 1; ++fmt; }
+        int zero = 0, width = 0, lng = 0, left = 0;
+        for (; *fmt == '0' || *fmt == '-'; ++fmt)
+            *fmt == '-' ? (left = 1) : (zero = 1);
+        if (left)
+            zero = 0;
         while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
         while (*fmt == 'l') { lng = 1; ++fmt; }
         char buf[24];
@@ -73,8 +80,9 @@ int vsnprintf(char* out, size_t size, const char* fmt, va_list ap) {
             const char* s = va_arg(ap, const char*);
             if (!s) s = "(null)";
             int l = (int)strlen(s);
-            for (int i = l; i < width; ++i) PUT(' ');
+            for (int i = l; i < width && !left; ++i) PUT(' ');
             while (*s) PUT(*s++);
+            for (int i = l; i < width && left; ++i) PUT(' ');
             continue;
         }
         case 'c': PUT((char)va_arg(ap, int)); continue;
@@ -92,10 +100,12 @@ int vsnprintf(char* out, size_t size, const char* fmt, va_list ap) {
         const unsigned base = (*fmt == 'x' || *fmt == 'X') ? 16 : 10;
         do { buf[len++] = "0123456789abcdef"[u % base]; u /= base; } while (u);
         if (neg) width--;
+        const int digits = len;
         if (neg && zero) PUT('-');
-        for (int i = len; i < width; ++i) PUT(zero ? '0' : ' ');
+        for (int i = len; i < width && !left; ++i) PUT(zero ? '0' : ' ');
         if (neg && !zero) PUT('-');
         while (len) PUT(buf[--len]);
+        for (int i = digits; i < width && left; ++i) PUT(' ');
     }
     if (size) out[n < size ? n : size - 1] = 0;
 #undef PUT

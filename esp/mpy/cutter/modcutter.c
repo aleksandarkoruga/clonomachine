@@ -283,7 +283,7 @@ static mp_obj_t cutter_start(void) {
         char hex[17] = {0};
         uint8_t sha[8] = {0};
         esp_app_get_elf_sha256(hex, sizeof(hex));
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < 8 && hex[2 * i] && hex[2 * i + 1]; ++i) { /* ESP-IDF keeps 8 digits (4 bytes) */
             unsigned v = 0;
             for (int k = 0; k < 2; ++k) {
                 const char c = hex[2 * i + k];
@@ -311,7 +311,9 @@ static mp_obj_t cutter_start(void) {
     esp_rom_gpio_connect_in_signal(CONST_HIGH_IN, U0RXD_IN_IDX, false); /* the REPL hears nothing */
     memset(&g_rx, 0, sizeof(g_rx));
     g_running = 1;
-    xTaskCreatePinnedToCore(link_task, "cutter", 4096, NULL, ESP_TASK_PRIO_MIN + 5, &g_task, 1);
+    xTaskCreatePinnedToCore(link_task, "cutter", 8192, NULL, ESP_TASK_PRIO_MIN + 5, &g_task, 1); /* 4 KB was
+        tight enough to suspect after a corrupted UART lock; the crash record says how much it uses */
+    crash_set_task(g_task);
     esp_timer_start_periodic(g_hello, 500000);
     return mp_const_none;
 }
