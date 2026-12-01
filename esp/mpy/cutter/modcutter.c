@@ -10,14 +10,22 @@
  * A task on core 1 (above MicroPython's) does all the cutting: it wakes on received bytes, on a
  * one-shot esp_timer when a delayed frame (ratchet, tape stop) is due, and twice a second to send
  * the hello. The Python calls take the same mutex.
+ *
+ * The task is on the task watchdog: stuck for 3 s, the ESP restarts (the panic handler's reboot),
+ * MicroPython starts the cutter again and the FPGA sends it everything when the link comes back.
+ * Where it was (W_*) is kept in RTC memory over that restart, and the hellos tell the FPGA why
+ * the ESP last started and where it was stuck (EV_HELLO's chan, include/sampler_events.h).
  */
 #include <string.h>
 
 #include "py/runtime.h"
 
 #include "driver/uart.h"
+#include "esp_attr.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_task.h"
+#include "esp_task_wdt.h"
 #include "esp_rom_gpio.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -37,6 +45,15 @@
 #define CONST_HIGH_IN 0x38 /* GPIO matrix: constant 1 as an input */
 #define MARK_TIMER 1       /* our events in the UART event queue (type UART_EVENT_MAX) */
 #define MARK_HELLO 2
+#define WDT_MS 3000        /* the link task stuck this long: the ESP restarts */
+
+/* where the link task is, for the hello after a watchdog restart */
+enum { W_NONE, W_WAIT, W_MUTEX, W_READ, W_CUT_RX, W_HARM_RX, W_HARM_OUT, W_DUE, W_SEND, W_HELLO, W_NUM };
+static const char* const k_where[W_NUM] = {"", "waiting", "mutex", "uart read", "cut_rx", "harm_rx",
+                                           "harmony out", "cut due", "uart write", "hello"};
+RTC_NOINIT_ATTR static uint32_t g_where;
+#define AT(w) (g_where = (w))
+static int g_boot_reason = -1, g_boot_where; /* esp_reset_reason() at the first start, W_* */
 
 static struct cutter g_c;
 static struct harmony g_h;
@@ -59,6 +76,8 @@ static double now_s(void) { return (double)esp_timer_get_time() / 1e6; }
 
 /* ---- link ---------------------------------------------------------------------------------- */
 static void send(const struct smp_event* ev, int n) {
+    const uint32_t was = g_where;
+    AT(W_SEND);
     uint8_t raw[8 * CUT_MAX_EV + 1], out[2 * sizeof(raw) + 2];
     memcpy(raw, ev, (size_t)n * 8);
     raw[8 * n] = smp_crc8(raw, (unsigned)(8 * n));
@@ -78,10 +97,14 @@ static void send(const struct smp_event* ev, int n) {
     out[k++] = 0xC0;
     uart_write_bytes(LINK_UART, out, k);
     ++g_st.tx_frames;
+    AT(was);
 }
 
+/* chan: why the ESP last started (esp_reset_reason, 4 bits) and, after a watchdog, where the
+   task was stuck (W_*, 4 bits) */
 static void hello(void) {
-    const struct smp_event e = {EV_HELLO, 0, 'E', 'S', 1};
+    const uint8_t why = (uint8_t)((g_boot_reason & 15) | (g_boot_where & 15) << 4);
+    const struct smp_event e = {EV_HELLO, why, 'E', 'S', 1};
     send(&e, 1);
 }
 
@@ -99,9 +122,12 @@ static void frame_in(void) {
         memcpy(&e, g_rx.buf + i, 8);
         if (e.type == EV_TICK)
             ++g_st.ticks;
+        AT(W_CUT_RX);
         cut_rx(&g_c, &e);
+        AT(W_HARM_RX);
         harm_rx(&g_h, &e);
     }
+    AT(W_HARM_OUT);
     struct harm_frame hf; /* the harmony generator answers on the tick itself */
     while (harm_pop(&g_h, &hf))
         if (hf.n)
@@ -134,6 +160,7 @@ static void byte_in(uint8_t c) {
 
 /* send what is due, arm the timer for the next one */
 static void flush_due(void) {
+    AT(W_DUE);
     struct cut_frame f;
     const double t = now_s();
     while (cut_pop(&g_c, t, &f))
@@ -155,13 +182,18 @@ static void link_task(void* arg) {
     (void)arg;
     uint8_t buf[256];
     uart_event_t ev;
+    esp_task_wdt_add(NULL);
     while (g_running) {
+        esp_task_wdt_reset(); /* at least every 100 ms */
+        AT(W_WAIT);
         if (!xQueueReceive(g_q, &ev, pdMS_TO_TICKS(100)))
             continue;
+        AT(W_MUTEX);
         xSemaphoreTake(g_mutex, portMAX_DELAY);
         switch (ev.type) {
         case UART_DATA:
             for (;;) {
+                AT(W_READ);
                 const int n = uart_read_bytes(LINK_UART, buf, sizeof(buf), 0);
                 if (n <= 0)
                     break;
@@ -175,8 +207,10 @@ static void link_task(void* arg) {
             g_rx.in_frame = 0;
             break;
         case UART_EVENT_MAX:
-            if (ev.size == MARK_HELLO)
+            if (ev.size == MARK_HELLO) {
+                AT(W_HELLO);
                 hello();
+            }
             break;
         default:
             break;
@@ -184,6 +218,8 @@ static void link_task(void* arg) {
         flush_due();
         xSemaphoreGive(g_mutex);
     }
+    esp_task_wdt_delete(NULL);
+    AT(W_NONE);
     g_task = NULL;
     vTaskDelete(NULL);
 }
@@ -206,6 +242,15 @@ static mp_obj_t cutter_start(void) {
     ensure_init();
     if (g_running)
         return mp_const_none;
+    if (g_boot_reason < 0) { /* the first start since the ESP started: why it did, where it hung */
+        g_boot_reason = (int)esp_reset_reason();
+        const int crash = g_boot_reason == ESP_RST_PANIC || g_boot_reason == ESP_RST_INT_WDT ||
+                          g_boot_reason == ESP_RST_TASK_WDT || g_boot_reason == ESP_RST_WDT;
+        g_boot_where = crash && g_where < W_NUM ? (int)g_where : 0;
+    }
+    AT(W_NONE);
+    const esp_task_wdt_config_t wdt = {.timeout_ms = WDT_MS, .idle_core_mask = 0, .trigger_panic = true};
+    esp_task_wdt_reconfigure(&wdt);
     const uart_config_t cfg = {
         .baud_rate = LINK_BAUD,
         .data_bits = UART_DATA_8_BITS,
@@ -334,11 +379,23 @@ static mp_obj_t cutter_status(void) {
     PUT("harm_offset", mp_obj_new_int(g_h.mode == 2 ? harm_offset(&g_h) : 0));
     PUT("chords", mp_obj_new_int(g_h.chords));
     PUT("cadences", mp_obj_new_int(g_h.cadences));
+    PUT("reset_reason", mp_obj_new_int(g_boot_reason));
+    PUT("stuck_in", mp_obj_new_str(k_where[g_boot_where], strlen(k_where[g_boot_where])));
 #undef PUT
     unlock();
     return d;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(cutter_status_obj, cutter_status);
+
+/* stall(ms): holds the link task's mutex that long, a test of the watchdog (over 3 s: the ESP
+   restarts, its hellos then say task watchdog, stuck in mutex; host/esp32/wdt_test.py) */
+static mp_obj_t cutter_stall(mp_obj_t ms) {
+    lock();
+    vTaskDelay(pdMS_TO_TICKS(mp_obj_get_int(ms)));
+    unlock();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(cutter_stall_obj, cutter_stall);
 
 static mp_obj_t cutter_knobs(void) {
     mp_obj_t l = mp_obj_new_list(0, NULL);
@@ -358,6 +415,7 @@ static const mp_rom_map_elem_t cutter_globals[] = {
     {MP_ROM_QSTR(MP_QSTR_conductor), MP_ROM_PTR(&cutter_conductor_obj)},
     {MP_ROM_QSTR(MP_QSTR_phrase), MP_ROM_PTR(&cutter_phrase_obj)},
     {MP_ROM_QSTR(MP_QSTR_status), MP_ROM_PTR(&cutter_status_obj)},
+    {MP_ROM_QSTR(MP_QSTR_stall), MP_ROM_PTR(&cutter_stall_obj)},
 };
 static MP_DEFINE_CONST_DICT(cutter_globals_dict, cutter_globals);
 

@@ -64,6 +64,8 @@ static struct {
     uint32_t hello_at[NPATHS], refresh_at, midi_at, version;
     uint32_t step, last_x;
     uint32_t tx_frames, tx_drops, dropped, ring_drops, ticks;
+    uint32_t ups, downs;  /* the ESP's link came up / went down (a restarted or stuck ESP) */
+    int why;              /* its hello's chan: why it last started, where it was stuck */
 } g;
 
 static uint32_t now(void) { return eng_status(SMP_SG_SAMPLES); }
@@ -132,6 +134,19 @@ static void tick(uint32_t step, int source) {
 }
 
 /* ---- receive ----------------------------------------------------------------------------- */
+/* the hello's chan (include/sampler_events.h): ESP-IDF's reset reasons, the link task's W_* */
+static const char* reset_name(int r) {
+    static const char* const n[] = {"unknown", "power on", "reset pin", "restart", "a crash (panic)",
+                                    "interrupt watchdog", "task watchdog (stuck)", "watchdog", "deep sleep",
+                                    "brownout (low supply)", "SDIO"};
+    return r >= 0 && r < (int)(sizeof(n) / sizeof(n[0])) ? n[r] : "other";
+}
+static const char* where_name(int w) {
+    static const char* const n[] = {"", "waiting", "mutex", "uart read", "cut_rx", "harm_rx",
+                                    "harmony out", "cut due", "uart write", "hello"};
+    return w >= 0 && w < (int)(sizeof(n) / sizeof(n[0])) ? n[w] : "?";
+}
+
 static int allowed(const struct smp_event* e, int path) {
     switch (e->type) {
     case EV_HELLO:
@@ -142,6 +157,13 @@ static int allowed(const struct smp_event* e, int path) {
             g.path_up[path] = 1;
             g.up = 1;
             g.version = (uint32_t)e->value;
+            if (path == ESP) {
+                ++g.ups;
+                g.why = e->chan;
+                if (g.ups > 1) /* not the first: it restarted (or came back) */
+                    printf("esp: link up again (%lu), the ESP started after: %s%s%s\n", (unsigned long)g.ups,
+                           reset_name(e->chan & 15), (e->chan >> 4) ? ", stuck in " : "", where_name(e->chan >> 4));
+            }
             send_state();
             for (int cc = 0; cc < 128; ++cc) /* the cutter's knobs as they were */
                 if (g_cutcc[cc])
@@ -199,8 +221,13 @@ void esplink_poll(void) {
         byte_in(g_ring[g_ring_r++ & (sizeof(g_ring) - 1)]);
     const uint32_t t = now();
     for (int p = 0; p < NPATHS; ++p)
-        if (g.path_up[p] && t - g.hello_at[p] > LINK_TIMEOUT)
+        if (g.path_up[p] && t - g.hello_at[p] > LINK_TIMEOUT) {
             g.path_up[p] = 0;
+            if (p == ESP) {
+                ++g.downs;
+                printf("esp: link down (no hello for 2 s)\n");
+            }
+        }
     g.up = g.path_up[ESP] || g.path_up[SIM];
     if (!g.up)
         return;
@@ -269,7 +296,10 @@ void esplink_status(void) {
         printf(", PC stand-in on the console %s", g.path_up[SIM] ? "up" : "waiting for its hello");
     if (g.up)
         printf(" (protocol %lu)", (unsigned long)g.version);
-    printf("  rx %lu frames / %lu bad, %lu events dropped (voice 0 is MIDI's or transport)\n",
+    if (g.ups)
+        printf(", up %lu times, down %lu; the ESP started after: %s%s%s", (unsigned long)g.ups, (unsigned long)g.downs,
+               reset_name(g.why & 15), (g.why >> 4) ? ", stuck in " : "", where_name(g.why >> 4));
+    printf("\n     rx %lu frames / %lu bad, %lu events dropped (voice 0 is MIDI's or transport)\n",
            (unsigned long)g_rx.frames, (unsigned long)g_rx.crc_errors, (unsigned long)g.dropped);
     printf("     tx %lu frames / %lu cut short, ticks %lu (step %lu, %s, %s)  ring drops %lu  voice 0: %s\n",
            (unsigned long)g.tx_frames, (unsigned long)g.tx_drops, (unsigned long)g.ticks, (unsigned long)g.step,

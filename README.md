@@ -66,8 +66,13 @@ host/esp32/flash_esp.sh                         # pass-through, esptool, sampler
 ```
 
 The ESP starts the cutter one second after boot (Ctrl-C on its REPL before that, through the
-pass-through at 115200, keeps the REPL). `esp` on the board's console shows the link. The PC
-can still stand in for it over the console with the same protocol (`esp sim 1`):
+pass-through at 115200, keeps the REPL). Its link task is on the ESP's task watchdog: stuck for
+3 s, the ESP restarts and the board sends it everything again when the link comes back; its
+hellos say why it last started and, after a crash, where the task was stuck. `esp` on the
+board's console shows the link, how often it came up and went down, and that reason;
+`host/esp32/listen.py` listens to the ESP through the pass-through without resetting it,
+`host/esp32/wdt_test.py` stalls the task to check the restart. The PC can still stand in for it
+over the console with the same protocol (`esp sim 1`):
 
 ```bash
 python host/cutter_live.py --preset 2           # p N, k energy 0.7, c 1, own 1, s, q
