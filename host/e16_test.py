@@ -740,12 +740,15 @@ def stepped_controls_named_listed_distinct():
         dup = {x for x in texts if texts.count(x) > 1}
         assert not dup, f"{where}: states read the same: {sorted(dup)[:4]}"
     # what the E16 is told: lists and switches
-    t.goto("synth filter+env")
-    ctrl = [m for m in t.sent if m[4] == P.CTRL and m[5] == 0]
-    flags = {m[6]: m[7] for m in ctrl[-16:]}
+    def flags_here():
+        ctrl = [m for m in t.sent if m[4] == P.CTRL and m[5] == 0]
+        return {m[6]: m[7] for m in ctrl[-16:]}
+    t.goto("synth filter+env", 3)  # the filter slots
+    flags = flags_here()
     eq(bool(flags[t.enc("slot1")] & P.F_LIST), True, "slot1 shows its list")
-    eq(bool(flags[t.enc("filtOn")] & P.F_SWITCH), True, "filtOn is a switch")
-    eq(bool(flags[t.enc("slot1")] & P.F_SWITCH), False, "slot1 isn't")
+    eq(bool(flags[t.enc("slot1")] & P.F_SWITCH), False, "slot1 isn't a switch")
+    t.goto("synth filter+env")
+    eq(bool(flags_here()[t.enc("filtOn")] & P.F_SWITCH), True, "filtOn is a switch")
 
 
 # the firmware's own meaning of each named choice (fw/slot.h, fw/slot.c, fw/esplink.c, fw/reverb_ctl.c,

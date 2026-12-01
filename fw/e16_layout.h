@@ -45,19 +45,20 @@ static const struct ctl E_OSC[E16_NCTL] = {
     S(MONO), S(LEGATO), S(PORTA), S(PORTAALWAYS),
     S(BENDRANGE), S(ARPRETRIG), __, __,
 };
-/* the synth: filter, envelopes, macros */
+/* the synth: filter, envelopes */
 static const struct ctl E_FILTER[E16_NCTL] = {
     S(CUTOFF), S(RES), S(DRIVE), S(FILTKEY),            /* page 1: the filter */
     S(MORPHX), S(MORPHY), S(FILT_ON), __,
-    S(SLOT1), S(SLOT1TYPE), S(SLOT1OCT), __,
-    S(SLOT2), S(SLOT2TYPE), S(SLOT2OCT), __,
+    __, __, __, __,
+    __, __, __, __,
     S(ENV1A), S(ENV1D), S(ENV1S), S(ENV1R),             /* page 2: the envelopes, one a row */
     S(ENV2A), S(ENV2D), S(ENV2S), S(ENV2R),
     S(ENV3A), S(ENV3D), S(ENV3S), S(ENV3R),
     S(ENV1H), S(ENV2H), S(ENV3H), __,
-    S(SLOT3), S(SLOT3TYPE), S(SLOT3OCT), __,            /* page 3 */
+    S(SLOT3), S(SLOT3TYPE), S(SLOT3OCT), __,            /* page 3: the morph's four filter slots */
     S(SLOT4), S(SLOT4TYPE), S(SLOT4OCT), __,
-    S(MACRO1), S(MACRO2), S(MACRO3), S(MACRO4),
+    S(SLOT1), S(SLOT1TYPE), S(SLOT1OCT), __,
+    S(SLOT2), S(SLOT2TYPE), S(SLOT2OCT), __,
 };
 /* the synth's LFOs: page n is LFO n, its controls in two rows, then its destinations: MD(n, j)
  * and MA(n, j) are the destination and the amount of the j-th route whose source is LFO n (of
@@ -69,10 +70,12 @@ static const struct ctl E_FILTER[E16_NCTL] = {
 static const struct ctl E_MOD[E16_NCTL] = {
     E_LFO_PAGE(1), E_LFO_PAGE(2), E_LFO_PAGE(3), E_LFO_PAGE(4),
 };
-/* the synth's eight mod routes, one a row: any source (envelopes, macros, wheel ... too) */
+/* the synth's eight mod routes, one a row: any source (envelopes, macros, wheel ... too); page 3
+   the four macros, knobs that do nothing but be a route's source */
 #define E_ROUTE(n) S(MOD##n##SRC), S(MOD##n##DST), S(MOD##n##AMT), __
 static const struct ctl E_ROUTES[E16_NCTL] = {
     E_ROUTE(1), E_ROUTE(2), E_ROUTE(3), E_ROUTE(4), E_ROUTE(5), E_ROUTE(6), E_ROUTE(7), E_ROUTE(8),
+    S(MACRO1), S(MACRO2), S(MACRO3), S(MACRO4),
 };
 /* the harmony generator and the scale the synth plays in */
 static const struct ctl E_HARM[E16_NCTL] = {

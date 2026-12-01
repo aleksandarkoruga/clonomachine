@@ -224,7 +224,8 @@ stutter interval, the LFO's shapes). Choices step (the reverb's glide mode too, 
 phrase bars, phrases per section, silences, sample switch and preset, sent as the values the ESP
 reads as those states). A tap on an encoder flips an on / off, a double tap sets the default. On
 synth mod, bank n is LFO n with four destination slots (the routes from that LFO: turning an
-empty one up makes a route, down to none frees it); the eight routes are synth routes. After a
+empty one up makes a route, down to none frees it); the eight routes are synth routes, with the
+four macros (knobs that act only as a route's source) on its bank 3. After a
 bank or instrument change the encoder with the bank's number blinks; `host/twister_layout.py`
 prints the layout (`host/test_twister.c` checks the controls on the PC). The right top button keeps the synth's patch (`synth keep`, below), the
 right bottom one undoes it. Console `twister` (status, `fine` / `coarse` ticks
