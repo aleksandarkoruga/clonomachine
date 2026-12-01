@@ -17,6 +17,8 @@
 #include "esp_private/panic_internal.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "soc/soc.h"
+#include "soc/uart_reg.h"
 #include "xtensa_context.h"
 
 RTC_NOINIT_ATTR static struct esp_crash g_rec;
@@ -64,6 +66,10 @@ void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t* info) {
                 r->stack_sp = sp, r->nstack = ESP_CRASH_STACK;
             }
         }
+        static const uint32_t uregs[6] = {UART_STATUS_REG(1), UART_INT_RAW_REG(1), UART_INT_ENA_REG(1),
+                                          UART_INT_ST_REG(1), UART_CONF0_REG(1), UART_CONF1_REG(1)};
+        for (int i = 0; i < 6; ++i) /* the link's UART: a TX stuck full, or an interrupt never served */
+            r->uart1[i] = REG_READ(uregs[i]);
         r->where = crash_where;
         r->captured = 1;
         r->magic = ESP_CRASH_MAGIC;

@@ -104,6 +104,11 @@ int esplog_format(const struct esp_crash* r, uint32_t board_ms, char* buf, int m
             put(&o, " 0x%08lx:0x%08lx", (unsigned long)r->bt_pc[i], (unsigned long)r->bt_sp[i]);
         put(&o, "%s\n", r->bt_corrupt ? " |<-CORRUPTED" : "");
         put(&o, "stack:      %lu bytes from 0x%08lx (in raw)\n", (unsigned long)r->nstack, (unsigned long)r->stack_sp);
+        put(&o, "link UART:  TX FIFO %lu of 128 bytes, TX-empty interrupt %s (raw %lu, threshold %lu); "
+                "int raw 0x%08lx ena 0x%08lx st 0x%08lx conf0 0x%08lx conf1 0x%08lx\n",
+            (unsigned long)(r->uart1[0] >> 16 & 0xFF), (r->uart1[2] & 2) ? "on" : "off", (unsigned long)(r->uart1[1] >> 1 & 1),
+            (unsigned long)(r->uart1[5] >> 8 & 0x7F), (unsigned long)r->uart1[1], (unsigned long)r->uart1[2],
+            (unsigned long)r->uart1[3], (unsigned long)r->uart1[4], (unsigned long)r->uart1[5]);
     }
     put(&o, "firmware:   ELF sha256 ");
     for (int i = 0; i < 8; ++i)

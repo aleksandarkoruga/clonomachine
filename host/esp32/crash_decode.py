@@ -17,7 +17,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BT, STACK = 24, 512
-FMT = "<8I5I16I2I%dI%dI3I%ds8sI" % (BT, BT, STACK)
+FMT = "<8I5I16I2I%dI%dI1I6I2I%ds8sI" % (BT, BT, STACK)
 REASONS = {4: "panic", 5: "interrupt watchdog", 6: "task watchdog", 7: "other watchdog", 9: "brownout"}
 WHERE = ["-", "waiting", "mutex", "uart read", "cut_rx", "harm_rx", "harmony out", "cut due", "uart write", "hello"]
 CAUSES = {0: "IllegalInstruction", 2: "InstructionFetchError", 3: "LoadStoreError", 4: "Level1Interrupt",
@@ -34,8 +34,9 @@ def parse(raw):
     r["a"] = v[13:29]
     r["alive_ms"], r["nbt"] = v[29:31]
     r["bt_pc"], r["bt_sp"] = v[31:31 + BT], v[31 + BT:31 + 2 * BT]
-    r["bt_corrupt"], r["stack_sp"], r["nstack"] = v[31 + 2 * BT:34 + 2 * BT]
-    r["stack"], r["elf_sha"], r["sum"] = v[34 + 2 * BT:]
+    i = 31 + 2 * BT
+    r["bt_corrupt"], r["uart1"], (r["stack_sp"], r["nstack"]) = v[i], v[i + 1:i + 7], v[i + 7:i + 9]
+    r["stack"], r["elf_sha"], r["sum"] = v[i + 9:]
     h = 2166136261
     for b in raw[:-4]:
         h = ((h ^ b) * 16777619) & 0xFFFFFFFF
@@ -116,6 +117,19 @@ def main():
     print("backtrace" + (" (stopped on a frame that made no sense)" if r["bt_corrupt"] else "") + ":")
     for pc, sp in zip(pcs, r["bt_sp"][:r["nbt"]]):
         print(f"  0x{pc:08x} sp 0x{sp:08x}  {names.get(pc, '')}")
+    u = r["uart1"]
+    fifo, ena, raw_e = u[0] >> 16 & 0xFF, u[2] >> 1 & 1, u[1] >> 1 & 1
+    print(f"link UART: TX FIFO {fifo}/128, TX-empty interrupt {'on' if ena else 'off'} (pending {raw_e}), "
+          f"threshold {u[5] >> 8 & 0x7F}; int raw 0x{u[1]:08x} ena 0x{u[2]:08x} st 0x{u[3]:08x}")
+    if r["where"] == 8:  # stuck writing the UART
+        if fifo >= 120:
+            print("  the FIFO is full and not emptying: the UART stopped sending (hardware side)")
+        elif not ena:
+            print("  the FIFO has room but the driver's TX-empty interrupt is off: the driver lost track of "
+                  "its buffer (a software bug: ESP-IDF's driver or how it is used)")
+        else:
+            print("  the FIFO has room and the interrupt is on and pending: it wasn't served (interrupts "
+                  "blocked or the handler lost)")
     rng = code_ranges(elf)
     if rng:
         inside = [any(a <= pc < b for a, b in rng) for pc in pcs]

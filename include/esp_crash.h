@@ -33,6 +33,8 @@ struct __attribute__((packed)) esp_crash {
     uint32_t nbt;       /* backtrace entries */
     uint32_t bt_pc[ESP_CRASH_BT], bt_sp[ESP_CRASH_BT];
     uint32_t bt_corrupt; /* the walk stopped on a frame that made no sense */
+    uint32_t uart1[6];  /* the link's UART then: status (TX FIFO count in bits 16-23), int raw,
+                           int enabled, int status, conf0, conf1 (TX empty threshold bits 8-14) */
     uint32_t stack_sp;  /* the address stack[0] came from */
     uint32_t nstack;    /* bytes in stack[] */
     uint8_t stack[ESP_CRASH_STACK];
