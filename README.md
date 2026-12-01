@@ -68,10 +68,18 @@ host/esp32/flash_esp.sh                         # pass-through, esptool, sampler
 The ESP starts the cutter one second after boot (Ctrl-C on its REPL before that, through the
 pass-through at 115200, keeps the REPL). Its link task is on the ESP's task watchdog: stuck for
 3 s, the ESP restarts and the board sends it everything again when the link comes back; its
-hellos say why it last started and, after a crash, where the task was stuck. `esp` on the
+hellos say why it last started and, after a crash, where the task was stuck. Every crash (a
+panic, a watchdog, a brownout) also leaves a crash record: a hook in ESP-IDF's panic handler
+keeps the CPU state, a backtrace and the top of the stack in RTC memory over the restart (the
+ESP's own flash takes no writes at 1.8 V), the ESP sends it to the board until the board has
+written it to the card as `/logs/esp_crash_NNN.txt` (`esp crash` shows the last one, `esp log 0`
+keeps them off the card), and `host/esp32/crash_decode.py <log>` names the functions and lines
+from that build's ELF (`host/esp32/build.sh` keeps each one in `build/esp32_elfs/`), with a hint
+whether it was a code path or garbage. `esp` on the
 board's console shows the link, how often it came up and went down, and that reason;
 `host/esp32/listen.py` listens to the ESP through the pass-through without resetting it,
-`host/esp32/wdt_test.py` stalls the task to check the restart. The PC can still stand in for it
+`host/esp32/wdt_test.py` stalls the task to check the restart and the crash record,
+`host/esp32/crash_inject.py` checks the board's side without a crash or the card. The PC can still stand in for it
 over the console with the same protocol (`esp sim 1`):
 
 ```bash

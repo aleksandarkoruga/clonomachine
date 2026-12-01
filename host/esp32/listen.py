@@ -11,6 +11,8 @@ With --ticks=N (3 Mbaud) it plays the FPGA: the cutter on voice 0, the bpm, then
 
   host/esp32/listen.py [--baud=3000000|115200] [--time=3] [--ticks=N] [--poke "line" ...]
 """
+import glob
+import os
 import struct
 import sys
 import time
@@ -19,7 +21,7 @@ import pyftdi.serialext
 
 URL = "ftdi://ftdi:0x6015/1"
 TYPES = {0: "note on", 1: "note off", 2: "cc", 9: "raw param", 10: "load buf", 13: "hello", 14: "syn note",
-         16: "harmony offset"}
+         16: "harmony offset", 18: "crash piece"}
 
 
 def opt(name, default):
@@ -57,17 +59,33 @@ def why(chan):
 
 
 def summary(data):
-    fr = [f for f in frames(data) if len(f) >= 9 and (len(f) - 1) % 8 == 0]
-    kinds, hellos = {}, {}
+    fr = [f for f in frames(data) if len(f) >= 9 and (len(f) - 1) % 8 == 0 and crc8(f[:-1]) == f[-1]]
+    kinds, hellos, pieces = {}, {}, {}
     for f in fr:
         for i in range(0, len(f) - 1, 8):
             k = TYPES.get(f[i], f"type {f[i]}")
             kinds[k] = kinds.get(k, 0) + 1
             if f[i] == 13:
                 hellos[why(f[i + 1])] = hellos.get(why(f[i + 1]), 0) + 1
+            if f[i] == 18:  # a crash record piece: chan seq, a index, b count, value 4 bytes
+                seq, idx, cnt = f[i + 1], f[i + 2], f[i + 3]
+                pieces.setdefault((seq, cnt), {})[idx] = f[i + 4:i + 8]
     out = f"{len(fr)} link frames: " + (", ".join(f"{k} {n}" for k, n in sorted(kinds.items())) or "none")
     for w, n in hellos.items():
         out += f"\n  {n} hellos say the ESP started after: {w}"
+    for (seq, cnt), got in pieces.items():
+        if len(got) < cnt:
+            out += f"\n  crash record {seq}: {len(got)} of {cnt} pieces"
+            continue
+        import crash_decode as cd
+        raw = b"".join(got[i] for i in range(cnt))[:struct.calcsize(cd.FMT)]
+        r = cd.parse(raw)
+        cands = glob.glob(os.path.join(cd.ROOT, "build/esp32_elfs", r["elf_sha"].hex() + "*.elf"))
+        names = cd.symbolize(cands[0] if cands else None, r["bt_pc"][:r["nbt"]])
+        out += (f"\n  crash record {seq}: {'ok' if r['sum_ok'] else 'BROKEN'}, "
+                f"{cd.REASONS.get(r['reason'], r['reason'])}, link task in {cd.WHERE[r['where']]}, core {r['core']}")
+        for pc in r["bt_pc"][:r["nbt"]]:
+            out += f"\n    0x{pc:08x} {names.get(pc, '')}"
     return out
 
 

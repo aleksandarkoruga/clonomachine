@@ -116,7 +116,7 @@ static void help(void) {
          "usb | usbdesc | twister [mon <0|1> | inst <n> | cc <ch> <cc> <v>] | midimon <0|1|2 raw|3 raw+clocks> | usbpull <0 pull-downs|1 released> | clock <0|1> (follow MIDI clock)\n"
          "rev [<control> <0..127>] (plate reverb: size decay damp diffusion wander return glide spread glideMode send0..2)\n"
          "revq <control> <0..65536> (the same in 16 bits)\n"
-         "esp [sim <0|1>] (link to the ESP32 cutter; sim: the PC stands in on this console) | cutter <0|1> (voice 0 played by the cutter / MIDI)\n"
+         "esp [sim <0|1> | crash | log <0|1>] (link to the ESP32 cutter; sim: the PC stands in on this console; crash: its last crash record; log: crash records to /logs on the card) | cutter <0|1> (voice 0 played by the cutter / MIDI)\n"
          "midimap [reload|defaults] (MIDI pages from /midimap.json) | midiin <status> <d1> <d2> (hex, as from USB)"
          "\nsynth [tables|params|scales|note <n>|deg <d>|off|<param> <value>] (the wavetable synth, MIDI channel 9)"
          "\nstate [save|defaults|on|off|dump|erase|unprotect] (the playing state kept in flash; UP held 2 s: defaults)");
@@ -190,8 +190,7 @@ static void shell_line(char* line) {
     }
     else if (!strcmp(c, "rev")) reverb_status();
     else if (!strcmp(c, "revbench")) { void reverb_bench(void); reverb_bench(); }
-    else if (!strcmp(c, "esp") && argc > 2 && !strcmp(argv[1], "sim")) esplink_set_sim(atoi(argv[2]));
-    else if (!strcmp(c, "esp")) esplink_status();
+    else if (!strcmp(c, "esp")) esplink_console(argc, argv);
     else if (!strcmp(c, "cutter") && argc > 1) mapping_set_cutter(atoi(argv[1]));
     else if (!strcmp(c, "synth")) synth_console(argc, argv);
     else if (!strcmp(c, "midimap")) {

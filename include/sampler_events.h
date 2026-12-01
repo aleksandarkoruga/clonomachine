@@ -42,8 +42,12 @@ enum {
                            the synth channel's notes; b = 0 now, 1 at the next chord step: the
                            32nd tick value (harmTrig 0) or the next step trig (harmTrig 1);
                            chan = 1 + the chord's bass (a degree in the octave), 0 none */
-    EV_SYN_TRIG  = 17   /* FPGA -> ESP: a chord step trig (every harmBeats-th note-on on the
+    EV_SYN_TRIG  = 17,  /* FPGA -> ESP: a chord step trig (every harmBeats-th note-on on the
                            synth's channel, harmTrig 1); the pending offset has just been applied */
+    EV_ESP_CRASH = 18   /* ESP -> FPGA: a piece of the ESP's crash record (include/esp_crash.h):
+                           chan = its seq & 255, a = the piece, b = how many, value = 4 bytes of it
+                           (little-endian), sent again every few seconds until FPGA -> ESP
+                           a = 255, chan = seq: written to the card                            */
 };
 
 struct __attribute__((packed)) smp_event {

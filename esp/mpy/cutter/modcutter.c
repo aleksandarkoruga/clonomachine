@@ -15,12 +15,16 @@
  * MicroPython starts the cutter again and the FPGA sends it everything when the link comes back.
  * Where it was (W_*) is kept in RTC memory over that restart, and the hellos tell the FPGA why
  * the ESP last started and where it was stuck (EV_HELLO's chan, include/sampler_events.h).
+ * Any crash (a panic, a watchdog, a brownout) leaves a crash record (crash.c: the CPU state, a
+ * backtrace, the top of the stack) that goes to the FPGA in EV_ESP_CRASH pieces every 3 s until
+ * the FPGA says it has written it to the card.
  */
 #include <string.h>
 
 #include "py/runtime.h"
 
 #include "driver/uart.h"
+#include "esp_app_desc.h"
 #include "esp_attr.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -35,6 +39,7 @@
 #include "freertos/task.h"
 #include "soc/gpio_sig_map.h"
 
+#include "crash.h"
 #include "cutter.h"
 #include "harmony.h"
 
@@ -52,7 +57,7 @@ enum { W_NONE, W_WAIT, W_MUTEX, W_READ, W_CUT_RX, W_HARM_RX, W_HARM_OUT, W_DUE, 
 static const char* const k_where[W_NUM] = {"", "waiting", "mutex", "uart read", "cut_rx", "harm_rx",
                                            "harmony out", "cut due", "uart write", "hello"};
 RTC_NOINIT_ATTR static uint32_t g_where;
-#define AT(w) (g_where = (w))
+#define AT(w) (g_where = crash_where = (w))
 static int g_boot_reason = -1, g_boot_where; /* esp_reset_reason() at the first start, W_* */
 
 static struct cutter g_c;
@@ -108,6 +113,30 @@ static void hello(void) {
     send(&e, 1);
 }
 
+/* the crash record to the FPGA, in pieces, while it is listening (every 3 s until it's written) */
+static int64_t g_crash_sent_us;
+static void crash_send(void) {
+    const struct esp_crash* r = crash_pending();
+    const int64_t t = esp_timer_get_time();
+    if (!r || !g_st.last_rx_us || t - g_st.last_rx_us > 1000000 || (g_crash_sent_us && t - g_crash_sent_us < 3000000))
+        return;
+    g_crash_sent_us = t;
+    const uint8_t* b = (const uint8_t*)r;
+    struct smp_event ev[CUT_MAX_EV];
+    int n = 0;
+    for (unsigned i = 0; i < ESP_CRASH_CHUNKS; ++i) {
+        uint8_t q[4] = {0};
+        for (unsigned k = 0; k < 4 && 4 * i + k < sizeof(*r); ++k)
+            q[k] = b[4 * i + k];
+        ev[n].type = EV_ESP_CRASH, ev[n].chan = (uint8_t)r->seq, ev[n].a = (uint8_t)i, ev[n].b = (uint8_t)ESP_CRASH_CHUNKS;
+        ev[n].value = (int32_t)((uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24);
+        if (++n == CUT_MAX_EV || i + 1 == ESP_CRASH_CHUNKS) {
+            send(ev, n);
+            n = 0;
+        }
+    }
+}
+
 static void frame_in(void) {
     const unsigned n = g_rx.len;
     if (n < 9 || (n - 1) % 8 || smp_crc8(g_rx.buf, n - 1) != g_rx.buf[n - 1]) {
@@ -122,6 +151,8 @@ static void frame_in(void) {
         memcpy(&e, g_rx.buf + i, 8);
         if (e.type == EV_TICK)
             ++g_st.ticks;
+        else if (e.type == EV_ESP_CRASH && e.a == 255) /* written to the card */
+            crash_done(e.chan);
         AT(W_CUT_RX);
         cut_rx(&g_c, &e);
         AT(W_HARM_RX);
@@ -185,6 +216,7 @@ static void link_task(void* arg) {
     esp_task_wdt_add(NULL);
     while (g_running) {
         esp_task_wdt_reset(); /* at least every 100 ms */
+        crash_alive();
         AT(W_WAIT);
         if (!xQueueReceive(g_q, &ev, pdMS_TO_TICKS(100)))
             continue;
@@ -210,6 +242,7 @@ static void link_task(void* arg) {
             if (ev.size == MARK_HELLO) {
                 AT(W_HELLO);
                 hello();
+                crash_send();
             }
             break;
         default:
@@ -247,6 +280,18 @@ static mp_obj_t cutter_start(void) {
         const int crash = g_boot_reason == ESP_RST_PANIC || g_boot_reason == ESP_RST_INT_WDT ||
                           g_boot_reason == ESP_RST_TASK_WDT || g_boot_reason == ESP_RST_WDT;
         g_boot_where = crash && g_where < W_NUM ? (int)g_where : 0;
+        char hex[17] = {0};
+        uint8_t sha[8] = {0};
+        esp_app_get_elf_sha256(hex, sizeof(hex));
+        for (int i = 0; i < 8; ++i) {
+            unsigned v = 0;
+            for (int k = 0; k < 2; ++k) {
+                const char c = hex[2 * i + k];
+                v = v * 16 + (unsigned)(c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 10 : c - '0');
+            }
+            sha[i] = (uint8_t)v;
+        }
+        crash_boot(sha);
     }
     AT(W_NONE);
     const esp_task_wdt_config_t wdt = {.timeout_ms = WDT_MS, .idle_core_mask = 0, .trigger_panic = true};
@@ -381,6 +426,7 @@ static mp_obj_t cutter_status(void) {
     PUT("cadences", mp_obj_new_int(g_h.cadences));
     PUT("reset_reason", mp_obj_new_int(g_boot_reason));
     PUT("stuck_in", mp_obj_new_str(k_where[g_boot_where], strlen(k_where[g_boot_where])));
+    PUT("crash_pending", crash_pending() ? mp_obj_new_int(crash_pending()->seq) : mp_const_none);
 #undef PUT
     unlock();
     return d;

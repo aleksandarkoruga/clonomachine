@@ -19,11 +19,18 @@
  * the MIDI messages of the cutter channel (midimap.json "cutterChannel"), EV_LOAD_BUF with the
  * drum page's sample knob (the cutter's base sample); bpm, owner and base sample again once a
  * second so a restarted ESP catches up.
+ *
+ * After a crash (a panic, a watchdog, a brownout) the ESP restarts and sends its crash record
+ * (include/esp_crash.h: why, where, the CPU state, a backtrace, the top of the stack) in
+ * EV_ESP_CRASH pieces until it is told the record is on the card: it goes to
+ * /logs/esp_crash_NNN.txt (written safely: a temporary file read back, then renamed), console
+ * "esp crash" shows it, "esp log 0" keeps it off the card (tests).
  */
 #include "esplink.h"
 #include "synth.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <generated/csr.h>
@@ -32,7 +39,10 @@
 #include "../include/sampler_events.h"
 #include "../include/sampler_regs.h"
 #include "engine.h"
+#include "esplog.h"
+#include "fatfs/ff.h"
 #include "mapping.h"
+#include "samples.h"
 #include "slip.h"
 #include "slot.h"
 
@@ -67,6 +77,23 @@ static struct {
     uint32_t ups, downs;  /* the ESP's link came up / went down (a restarted or stuck ESP) */
     int why;              /* its hello's chan: why it last started, where it was stuck */
 } g;
+
+/* the ESP's crash records */
+static struct {
+    union {
+        struct esp_crash r;
+        uint8_t b[ESP_CRASH_CHUNKS * 4];
+    } u;
+    uint8_t got[ESP_CRASH_CHUNKS];
+    int seq, n;            /* the record being collected (its seq & 255, -1 none), pieces got */
+    int ready;             /* a whole one waiting to be written */
+    uint32_t written_sum;  /* the last one written (or kept off the card): its resends are only acked */
+    uint32_t fail_at;      /* a failed write: not again for a minute */
+    uint32_t records, bad; /* records received, broken ones */
+    int log_on;            /* "esp log 0": not to the card */
+    char file[40];         /* the last log written */
+} g_cr = {.seq = -1, .log_on = 1};
+static char g_crash_text[ESPLOG_MAX];
 
 static uint32_t now(void) { return eng_status(SMP_SG_SAMPLES); }
 
@@ -147,6 +174,121 @@ static const char* where_name(int w) {
     return w >= 0 && w < (int)(sizeof(n) / sizeof(n[0])) ? n[w] : "?";
 }
 
+/* ---- the ESP's crash records ------------------------------------------------------------------ */
+static void crash_ack(void) { send1(EV_ESP_CRASH, (uint8_t)(g_cr.u.r.seq & 255), 255, 0, 0); }
+
+static void crash_piece(const struct smp_event* e) {
+    if (g_cr.ready || e->a >= ESP_CRASH_CHUNKS || e->b != ESP_CRASH_CHUNKS)
+        return; /* one waiting to be written: its resends wait too */
+    if (e->chan != g_cr.seq) {
+        g_cr.seq = e->chan;
+        g_cr.n = 0;
+        memset(g_cr.got, 0, sizeof(g_cr.got));
+    }
+    for (int k = 0; k < 4; ++k)
+        g_cr.u.b[4 * e->a + k] = (uint8_t)((uint32_t)e->value >> (8 * k));
+    if (!g_cr.got[e->a]) {
+        g_cr.got[e->a] = 1;
+        ++g_cr.n;
+    }
+    if (g_cr.n < (int)ESP_CRASH_CHUNKS)
+        return;
+    g_cr.n = 0;
+    memset(g_cr.got, 0, sizeof(g_cr.got));
+    if (!esplog_valid(&g_cr.u.r)) {
+        ++g_cr.bad;
+        return;
+    }
+    if (g_cr.written_sum && g_cr.u.r.sum == g_cr.written_sum)
+        crash_ack(); /* written already: our ack was lost */
+    else
+        g_cr.ready = 1;
+}
+
+/* a new log file, safely: a temporary one read back, then renamed to the first free number */
+#define LOG_DIR "/logs"
+#define LOG_TMP LOG_DIR "/_writing.tmp"
+static void card_break(void) { /* MIDI, OSC and the synth go on between the steps */
+    if (samples_idle_hook)
+        samples_idle_hook();
+}
+static int log_write(const char* text, int len) {
+    static char chk[256];
+    char path[40];
+    FILINFO fi;
+    f_mkdir(LOG_DIR); /* fails harmlessly when it exists */
+    int k = 1;
+    for (; k < 1000; ++k) {
+        snprintf(path, sizeof(path), LOG_DIR "/esp_crash_%03d.txt", k);
+        if (f_stat(path, &fi) != FR_OK)
+            break;
+    }
+    if (k >= 1000)
+        return 0;
+    card_break();
+    f_unlink(LOG_TMP);
+    FIL f;
+    UINT w = 0;
+    FRESULT r = f_open(&f, LOG_TMP, FA_CREATE_ALWAYS | FA_WRITE);
+    if (r == FR_OK) {
+        r = f_write(&f, text, (UINT)len, &w);
+        const FRESULT rc = f_close(&f);
+        if (r == FR_OK)
+            r = rc;
+    }
+    if (r != FR_OK || w != (UINT)len) {
+        printf("esp: crash log not written (%d)\n", (int)r);
+        samples_sd_recover();
+        f_unlink(LOG_TMP);
+        return 0;
+    }
+    card_break();
+    int same = f_open(&f, LOG_TMP, FA_READ) == FR_OK;
+    if (same) {
+        for (int off = 0; same && off < len;) {
+            const int n = len - off > (int)sizeof(chk) ? (int)sizeof(chk) : len - off;
+            UINT got = 0;
+            same = f_read(&f, chk, (UINT)n, &got) == FR_OK && got == (UINT)n && !memcmp(chk, text + off, (size_t)n);
+            off += n;
+        }
+        f_close(&f);
+    }
+    if (!same) {
+        printf("esp: crash log read back different: not kept\n");
+        f_unlink(LOG_TMP);
+        return 0;
+    }
+    card_break();
+    r = f_rename(LOG_TMP, path);
+    if (r != FR_OK) {
+        printf("esp: crash log not renamed (%d): it stays in " LOG_TMP "\n", (int)r);
+        return 0;
+    }
+    strcpy(g_cr.file, path);
+    return 1;
+}
+
+static void crash_write(void) {
+    const int len = esplog_format(&g_cr.u.r, now() / 48, g_crash_text, sizeof(g_crash_text));
+    if (!g_cr.fail_at)
+        printf("esp: the ESP restarted after %s (its crash %lu): crash record received\n",
+               reset_name((int)g_cr.u.r.reason), (unsigned long)g_cr.u.r.seq);
+    if (!g_cr.log_on)
+        printf("esp: not written (esp log 0); esp crash shows it\n");
+    else if (!samples_card_ok() || !log_write(g_crash_text, len)) {
+        if (!samples_card_ok())
+            printf("esp: no card: the crash log waits (esp crash shows it)\n");
+        g_cr.fail_at = now() | 1; /* again in a minute; the ESP keeps sending it */
+        return;
+    } else
+        printf("esp: crash log %s\n", g_cr.file);
+    ++g_cr.records;
+    g_cr.fail_at = 0;
+    g_cr.written_sum = g_cr.u.r.sum;
+    g_cr.ready = 0;
+    crash_ack();
+}
+
 static int allowed(const struct smp_event* e, int path) {
     switch (e->type) {
     case EV_HELLO:
@@ -169,6 +311,9 @@ static int allowed(const struct smp_event* e, int path) {
                 if (g_cutcc[cc])
                     send1(EV_CC, g_cutch, (uint8_t)cc, (uint8_t)(g_cutcc[cc] - 1), 0);
         }
+        return 0;
+    case EV_ESP_CRASH:
+        crash_piece(e);
         return 0;
     case EV_BPM: case EV_START: case EV_STOP: case EV_CLOCK: case EV_TICK: case EV_OWNER:
         return 0; /* the transport is the FPGA's */
@@ -229,6 +374,8 @@ void esplink_poll(void) {
             }
         }
     g.up = g.path_up[ESP] || g.path_up[SIM];
+    if (g_cr.ready && (!g_cr.fail_at || t - g_cr.fail_at > 60u * 48000u))
+        crash_write();
     if (!g.up)
         return;
     if (t - g.refresh_at > 48000 || (int)slot_sixteenths(0) != g.n16) {
@@ -290,6 +437,21 @@ void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2) {
     }
 }
 
+void esplink_console(int argc, char** argv) {
+    const char* c = argc > 1 ? argv[1] : "";
+    if (!strcmp(c, "sim") && argc > 2)
+        esplink_set_sim(atoi(argv[2]));
+    else if (!strcmp(c, "crash"))
+        printf("%s", g_crash_text[0] ? g_crash_text : "esp: no crash record since the board started\n");
+    else if (!strcmp(c, "log") && argc > 2) {
+        g_cr.log_on = atoi(argv[2]) != 0;
+        printf("esp: crash records %s\n", g_cr.log_on ? "go to the card (/logs)" : "stay off the card");
+    } else if (*c)
+        printf("esp | sim <0|1> | crash (the last crash record) | log <0|1> (crash records to the card)\n");
+    else
+        esplink_status();
+}
+
 void esplink_status(void) {
     printf("esp: link %s", g.path_up[ESP] ? "up" : "down (no hello from the ESP)");
     if (g.sim)
@@ -299,6 +461,9 @@ void esplink_status(void) {
     if (g.ups)
         printf(", up %lu times, down %lu; the ESP started after: %s%s%s", (unsigned long)g.ups, (unsigned long)g.downs,
                reset_name(g.why & 15), (g.why >> 4) ? ", stuck in " : "", where_name(g.why >> 4));
+    if (g_cr.records || g_cr.bad || g_cr.ready)
+        printf("\n     crash records: %lu (%lu broken)%s%s%s", (unsigned long)g_cr.records, (unsigned long)g_cr.bad,
+               g_cr.file[0] ? ", last log " : "", g_cr.file, g_cr.ready ? ", one waiting to be written" : "");
     printf("\n     rx %lu frames / %lu bad, %lu events dropped (voice 0 is MIDI's or transport)\n",
            (unsigned long)g_rx.frames, (unsigned long)g_rx.crc_errors, (unsigned long)g.dropped);
     printf("     tx %lu frames / %lu cut short, ticks %lu (step %lu, %s, %s)  ring drops %lu  voice 0: %s\n",
@@ -318,6 +483,7 @@ void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2) { cut_note(st, d1,
 void esplink_syn_param(int p, int32_t v) { (void)p; (void)v; }
 void esplink_syn_trig(void) {}
 void esplink_status(void) { printf("esp: no ESP UART in this gateware\n"); }
+void esplink_console(int argc, char** argv) { (void)argc, (void)argv, esplink_status(); }
 int esplink_sim(void) { return 0; }
 void esplink_sim_event(const struct smp_event* e) { mapping_cutter_event(e); }
 void esplink_set_sim(int on) { (void)on; }
