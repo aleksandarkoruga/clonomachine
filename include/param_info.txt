@@ -49,6 +49,8 @@ V maxGrains    n          [1 .. 32 lin]        Grains: the most grains at once f
 V out          {left,right,both} []            The voice's output.
 V cutter       {MIDI,cutter} []                Drums: MIDI plays the voice, or the ESP32 break cutter does.
 V fxSend       %          [0 .. 1 lin]         Send into the plate reverb, which comes back on the right output.
+V attack       s          [0.001 .. 10 cube]   How long the voice takes to fade in when a note starts; at least 1 ms (no click).
+V release      s          [0.001 .. 10 cube]   How long it takes to fade out once the gate ends (gate length, note-off with envHold); a new note rises from where it is.
 
 R size         s          [0.0001 .. 0.04 lin] Plate size: the length of its 16 waveguide rails.
 R decay        s          [0.1 .. 30 exp]      Decay time of the lows (T60).

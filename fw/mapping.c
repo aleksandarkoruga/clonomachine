@@ -30,6 +30,7 @@ static int32_t lut_rate[128], lut_pitch[128], lut_grain[128], lut_overlap[128], 
 static int32_t lut_interval[129]; /* bend: lincurve(0..1 -> 1e-6..0.25 s, curve 5), 128 steps */
 static int32_t lut_rate_bi[128], lut_amp[128], lut_graindur_at[128], lut_gate[128]; /* Machinedrum pages */
 static int32_t lut_vol[128]; /* 0 .. 1 at 63 linear, then equal dB steps to 4 (+12 dB) at 127 */
+static int32_t lut_ar[128];  /* attack / release, s: 10 (v / 127)^3 (the synth envelopes' curve), 1 ms at least */
 
 void mapping_init(void) {
     for (int v = 0; v < 128; ++v) {
@@ -43,6 +44,10 @@ void mapping_init(void) {
         lut_amp[v] = q16(bilin(v, 63, 0, 127, 1, 0, 2));
         lut_vol[v] = q16(v <= 63 ? v / 63.0 : d_exp(d_log(4.0) * (v - 63) / 64.0));
         lut_gate[v] = q16(linexp(v, 1.0 / 32, 16.0)); /* bars: 1/32 .. 16, exponential */
+        {
+            const double u = v / 127.0, t = 10.0 * u * u * u;
+            lut_ar[v] = q16(t < 0.001 ? 0.001 : t);
+        }
         lut_graindur_at[v] = q16(linexp(v, 0.005, 0.5));
     }
     const double grow = d_exp(5.0), a = (0.25 - 1e-6) / (1.0 - grow), b = 1e-6 + a;
@@ -133,6 +138,8 @@ static void raw_param(int s, int p, int32_t v) {
     case P_ENABLE: sl->enabled = !!v; slot_apply_flags(s); break;
     case P_OUT: sl->out = v < 0 ? 0 : v > 2 ? 2 : v; slot_apply_output(s); break;
     case P_FXSEND: sl->fxsend_q16 = v; slot_apply_output(s); break;
+    case P_ATTACK: sl->attack_q16 = v; slot_apply_output(s); break;
+    case P_RELEASE: sl->release_q16 = v; slot_apply_output(s); break;
     default: break;
     }
 }
@@ -434,6 +441,8 @@ static void apply(int pi, int t, int v) {
     case MT_REPEATS: raw_param(s, P_REPEATS, v > 126 ? 126 : v); break;
     case MT_FXSEND: raw_param(s, P_FXSEND, v * 65536 / 127); break; /* 0 .. 1 */
     case MT_VOLUME: g_slots[s].vol_q16 = lut_vol[v]; slot_apply_output(s); break;
+    case MT_ATTACK: raw_param(s, P_ATTACK, lut_ar[v]); break;
+    case MT_RELEASE: raw_param(s, P_RELEASE, lut_ar[v]); break;
     default: break;
     }
 }
@@ -734,6 +743,7 @@ int32_t mapping_slot_pos(int s, int t, int32_t x) {
     case MT_OVERLAP: return lut_pos(lut_overlap, 128, x);
     case MT_RANDOMPITCH: return lut_pos(lut_randpitch, 128, 2 * x);
     case MT_VOLUME: return lut_pos(lut_vol, 128, q16(d_exp(0.11512925464970229 * x / 65536.0))); /* 10^(dB/20) */
+    case MT_ATTACK: case MT_RELEASE: return lut_pos(lut_ar, 128, x);
     default: return -1;
     }
 }
@@ -768,6 +778,8 @@ int32_t mapping_slot_get(int s, int t) {
     case MT_GRAINDUR: return lut_pos(lut_graindur_at, 128, sl->graindur_q16);
     case MT_FXSEND: return sl->fxsend_q16;
     case MT_VOLUME: return lut_pos(lut_vol, 128, sl->vol_q16);
+    case MT_ATTACK: return lut_pos(lut_ar, 128, sl->attack_q16);
+    case MT_RELEASE: return lut_pos(lut_ar, 128, sl->release_q16);
     default: return 0;
     }
 }
@@ -808,6 +820,8 @@ void mapping_slot_set(int s, int t, int32_t x) {
     case MT_GRAINDUR: raw_param(s, P_GRAINDUR, lut_at(lut_graindur_at, 128, pos)); break;
     case MT_FXSEND: raw_param(s, P_FXSEND, pos); break;
     case MT_VOLUME: g_slots[s].vol_q16 = lut_at(lut_vol, 128, pos); slot_apply_output(s); break;
+    case MT_ATTACK: raw_param(s, P_ATTACK, lut_at(lut_ar, 128, pos)); break;
+    case MT_RELEASE: raw_param(s, P_RELEASE, lut_at(lut_ar, 128, pos)); break;
     default: break;
     }
 }

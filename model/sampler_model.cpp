@@ -30,7 +30,7 @@ static inline int32_t sat(int64_t v, int bits) {
     return static_cast<int32_t>(v > hi ? hi : (v < lo ? lo : v));
 }
 
-static const uint32_t kRampStep = 1366; // 65536/48 rounded up: 1 ms ramp at 48 kHz
+static const uint32_t kRampStep = 1366u << 8; // the reset attack / release: 65536/48 rounded up, 1 ms at 48 kHz (level Q24)
 
 void Slot::reset(int idx) {
     *this = Slot();
@@ -49,6 +49,8 @@ void Slot::reset(int idx) {
     r[SMP_R_AMP] = 4096;
     r[SMP_R_ALGO_AMP] = 32768;
     r[SMP_R_OUT] = 3;
+    r[SMP_R_ATTACK] = kRampStep;
+    r[SMP_R_RELEASE] = kRampStep;
     rng = 0x9E3779B9u + static_cast<uint32_t>(idx);
 }
 
@@ -238,18 +240,19 @@ int32_t Slot::step(const std::vector<int16_t>& mem, const Tables& t) {
         if (!envLeft)
             gate = false;
     }
+    const uint32_t att = r[SMP_R_ATTACK] & 0xFFFFFF, rel = r[SMP_R_RELEASE] & 0xFFFFFF;
     if (gate)
-        level = level + kRampStep > 65536 ? 65536 : level + kRampStep;
+        level = level + att > (1u << 24) ? 1u << 24 : level + att;
     else
-        level = level > kRampStep ? level - kRampStep : 0;
+        level = level > rel ? level - rel : 0;
 
-    // 9. output gain chain
+    // 9. output gain chain (the level's top 17 bits)
     int64_t o = (static_cast<int64_t>(z) * (r[SMP_R_AMP] & 0xFFFF)) >> 12;
-    o = (o * level) >> 16;
+    o = (o * (level >> 8)) >> 16;
     o = (o * (r[SMP_R_ALGO_AMP] & 0xFFFF)) >> 15;
     gOut = sat(o, 24);
 
-    gateState = stutActive ? 4 : gate ? (level < 65536 ? 1 : 2) : (level ? 3 : 0);
+    gateState = stutActive ? 4 : gate ? (level < (1u << 24) ? 1 : 2) : (level ? 3 : 0);
     return gOut;
 }
 
@@ -404,7 +407,7 @@ int32_t Engine::mixSlot(int s) {
     const int32_t gD = p.dlOut[di];
     const uint32_t levelD = p.dlLevel[di];
     p.dlOut[di] = sl.gOut;
-    p.dlLevel[di] = enabled ? sl.level : 0;
+    p.dlLevel[di] = enabled ? sl.level >> 8 : 0;
 
     if (static_cast<int32_t>(e - p.xfStart) >= 0) {
         constexpr uint32_t step = 65536 / SMP_ALGO_XF;

@@ -41,6 +41,7 @@ struct slot {
     int32_t amp_q16, algo_q16;
     int32_t vol_q16;            /* MIDI volume (note velocity) on top of amp, which the cutter owns */
     int32_t fxsend_q16;         /* send into the plate reverb                                     */
+    int32_t attack_q16, release_q16; /* the gate's rise and fall, seconds (0.001: the 1 ms ramp)      */
 };
 
 extern struct slot g_slots[NUM_SLOTS];

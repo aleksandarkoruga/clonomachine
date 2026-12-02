@@ -57,7 +57,10 @@ enum {
     SMP_R_BG_INC      = 23, /* s8.24 background phasor per sample; the firmware writes
                                bufSR/engineSR: the file's own speed in real time (bgAdvance) */
     SMP_R_FX_SEND     = 24, /* u4.12 the voice's send into the plate reverb (reset 0)           */
-    SMP_NUM_SLOT_REGS = 25
+    SMP_R_ATTACK      = 25, /* u24  the gate level's rise per sample (full = 2^24; reset 349696:
+                               the 1 ms ramp of before, 1366 << 8)                             */
+    SMP_R_RELEASE     = 26, /* u24  its fall per sample after the gate ends (reset 349696)       */
+    SMP_NUM_SLOT_REGS = 27
 };
 
 #define SMP_CTRL_ENABLE    (1u << 0)

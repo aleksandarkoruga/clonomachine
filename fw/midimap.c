@@ -9,7 +9,8 @@
 const char* const mm_target_names[MT_NUM] = {
     "none",   "bufNum", "bank",      "rate",        "pitch",    "gate",     "interval",  "amp",
     "overlap", "randPos", "randomPitch", "prob",    "separation", "maxGrains", "tempoLock", "bgAdvance",
-    "envHold", "pvTransient", "algo",     "grainDur", "noteMode", "out",      "cutter", "repeats", "fxSend", "volume"};
+    "envHold", "pvTransient", "algo",     "grainDur", "noteMode", "out",      "cutter", "repeats", "fxSend", "volume",
+    "attack", "release"};
 
 static int name_eq(const char* a, const char* b) { /* case-insensitive */
     for (; *a && *b; ++a, ++b)

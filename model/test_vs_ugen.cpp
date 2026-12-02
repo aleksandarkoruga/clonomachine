@@ -149,7 +149,7 @@ int main(int argc, char** argv) {
         W(SMP_R_ENV_DUR, 0xFFFFFF);
         W(SMP_R_CTRL, SMP_CTRL_ENABLE | SMP_CTRL_ENV_HOLD);
         e.slots[0].gate = true; // reference has no gate: start fully open
-        e.slots[0].level = 65536;
+        e.slots[0].level = 1u << 24;
 
         ref::BufGrainPlay u;
         double errE = 0, sigE = 0, maxErr = 0;

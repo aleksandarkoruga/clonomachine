@@ -89,7 +89,9 @@ struct __attribute__((packed)) smp_event {
     X(KILL,        kill,        0)  /* strobe: silence all grains                         */ \
     X(ENABLE,      enable,      0)  /* 0/1                                                */ \
     X(OUT,         out,         0)  /* output: 0 left, 1 right, 2 both (default: slot 0 left, others right) */ \
-    X(FXSEND,      fxSend,      16) /* send into the plate reverb, 0..2 (default 0)       */
+    X(FXSEND,      fxSend,      16) /* send into the plate reverb, 0..2 (default 0)       */ \
+    X(ATTACK,      attack,      16) /* gate rise, seconds 0.001..10 (default 0.001)       */ \
+    X(RELEASE,     release,     16) /* gate fall after it ends, seconds 0.001..10         */
 
 #define SMP_PARAM_ENUM(id, name, frac) P_##id,
 enum { SMP_PARAMS(SMP_PARAM_ENUM) P_NUM_PARAMS };

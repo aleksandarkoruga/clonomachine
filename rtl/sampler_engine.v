@@ -151,6 +151,8 @@ module sampler_engine #(
     reg [2:0]  r_algosel  [0:N_SLOTS-1];   // ALGO: [1:0] algorithm, [2] PV no transient
     reg [1:0]  r_out      [0:N_SLOTS-1];   // OUT: [0] left, [1] right
     reg [15:0] r_fxsend   [0:N_SLOTS-1];   // FX_SEND: u4.12 into the plate reverb
+    reg [23:0] r_att      [0:N_SLOTS-1];   // ATTACK / RELEASE: the gate level's step per sample
+    reg [23:0] r_rel      [0:N_SLOTS-1];   //   (full 2^24; reset 1366 << 8: the 1 ms ramp)
     reg [4:0]  pend_stb   [0:N_SLOTS-1];
     reg [15:0] g_master;
     reg [15:0] g_revret;                   // REV_RETURN: u4.12, the plate into the right output
@@ -172,7 +174,7 @@ module sampler_engine #(
     reg [31:0] s_active   [0:N_SLOTS-1];
     reg        s_gate     [0:N_SLOTS-1];
     reg [23:0] s_envleft  [0:N_SLOTS-1];
-    reg [16:0] s_level    [0:N_SLOTS-1];
+    reg [24:0] s_level    [0:N_SLOTS-1];   // the gate level, 0..2^24 (its top 17 bits scale the output)
     reg [55:0] s_poslat   [0:N_SLOTS-1];   // effective position latched on TRIG (Q32)
     reg [55:0] s_bgph     [0:N_SLOTS-1];   // background phasor (always advances)
     reg [6:0]  s_stutleft [0:N_SLOTS-1];   // stutter retrigger pulses left
@@ -653,6 +655,8 @@ module sampler_engine #(
                     5'd21: r_algo[sl]     <= cmd_data[15:0];
                     5'd22: r_out[sl]      <= cmd_data[1:0];
                     5'd24: r_fxsend[sl]   <= cmd_data[15:0];
+                    5'd25: r_att[sl]      <= cmd_data[23:0];
+                    5'd26: r_rel[sl]      <= cmd_data[23:0];
                     default: ;
                     endcase
                 end
@@ -1089,10 +1093,12 @@ module sampler_engine #(
         ST_ENV: begin : env
             // written side by side for timing: the gate's end test reads the count before
             // the decrement (it ends when the count is at most 1), both level steps are
-            // formed, and the state code tests the level before the step
-            reg g0, g;
+            // formed, and the state code shares their compares (full after the rise, above
+            // the fall's step)
+            reg g0, g, lv_full, lv_some;
             reg [23:0] el;
-            reg [17:0] lv_up, lv_dn;
+            reg [25:0] lv_up;
+            reg [24:0] lv_dn;
             g0 = s_gate[cs] && !stb[1];
             el = s_envleft[cs];
             if (stb[0]) begin
@@ -1103,14 +1109,14 @@ module sampler_engine #(
                 if (el != 0) el = el - 1'b1;
             end else
                 g  = g0;
-            lv_up = {1'b0, s_level[cs]} + 18'd1366;
-            if (lv_up > 18'd65536) lv_up = 18'd65536;
-            lv_dn = (s_level[cs] > 17'd1366) ? {1'b0, s_level[cs]} - 18'd1366 : 18'd0;
+            lv_up   = {1'b0, s_level[cs]} + {2'b00, r_att[cs]};
+            lv_full = lv_up >= 26'h1000000;
+            lv_some = s_level[cs] > {1'b0, r_rel[cs]};
+            lv_dn   = lv_some ? s_level[cs] - {1'b0, r_rel[cs]} : 25'd0;
             s_gate[cs]    <= g;
             s_envleft[cs] <= el;
-            s_level[cs]   <= g ? lv_up[16:0] : lv_dn[16:0];
-            s_gst[cs]     <= (s_stutleft[cs] != 0) ? 3'd4 : g ? ((s_level[cs] < 17'd64170) ? 3'd1 : 3'd2)
-                                                  : ((s_level[cs] > 17'd1366) ? 3'd3 : 3'd0);
+            s_level[cs]   <= g ? (lv_full ? 25'h1000000 : lv_up[24:0]) : lv_dn;
+            s_gst[cs]     <= (s_stutleft[cs] != 0) ? 3'd4 : g ? (lv_full ? 3'd2 : 3'd1) : (lv_some ? 3'd3 : 3'd0);
             ma    <= {{26{y[23]}}, y};
             mb    <= $signed({2'b00, r_amp[cs]});
             mret  <= ST_OUT0;
@@ -1119,7 +1125,7 @@ module sampler_engine #(
         ST_OUT0: begin
             o1    <= mp >>> 12;
             ma    <= $signed(mp >>> 12);
-            mb    <= $signed({1'b0, s_level[cs]});
+            mb    <= $signed({1'b0, s_level[cs][24:8]});
             mret  <= ST_OUT1;
             state <= ST_MULW;
         end
@@ -1229,7 +1235,7 @@ module sampler_engine #(
                 x_lvd  <= dl_q[16:0];
                 dl_we  <= 1'b1;
                 dl_wa  <= {cs, samples[6:0]};
-                dl_wd  <= {gq, x_en ? s_level[cs] : 17'd0};
+                dl_wd  <= {gq, x_en ? s_level[cs][24:8] : 17'd0};
                 // crossfade position (from SMP_LATENCY after the switch)
                 if ($signed(samples - pv_xfs[cs]) >= 0) begin
                     if (x_alg == 2'd1)
@@ -1441,6 +1447,8 @@ module sampler_engine #(
                 r_algosel[i]  <= 3'd0;
                 r_out[i]      <= 2'b11;
                 r_fxsend[i]   <= 16'd0;
+                r_att[i]      <= 24'd349696;
+                r_rel[i]      <= 24'd349696;
                 pv_act[i]     <= 1'b0;
                 pv_alg[i]     <= 2'd0;
                 pv_xfs[i]     <= 32'd0;
@@ -1455,7 +1463,7 @@ module sampler_engine #(
                 s_active[i]   <= 32'd0;
                 s_gate[i]     <= 1'b0;
                 s_envleft[i]  <= 24'd0;
-                s_level[i]    <= 17'd0;
+                s_level[i]    <= 25'd0;
                 s_stutph[i]   <= 14'd0;
                 s_stutleft[i] <= 7'd0;
                 s_poslat[i]   <= 56'd0;

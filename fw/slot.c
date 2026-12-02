@@ -136,6 +136,7 @@ void slots_init(void) {
         sl->amp_q16 = 65536;
         sl->vol_q16 = 65536;
         sl->fxsend_q16 = 0;
+        sl->attack_q16 = sl->release_q16 = 66; /* 1 ms */
         sl->algo_q16 = 65536;
         g_last_base[s] = NOT_RESIDENT;
     }
@@ -197,6 +198,16 @@ void slot_apply_grain(int s) {
                        (uint32_t)(((uint64_t)clampi(sl->randpos_q16, 0, 65536) * smp->frames) >> 16));
 }
 
+/* the gate level's step per sample (full = 2^24) for a ramp of t seconds (Q16); up to 1 ms the
+   engine's own 1 ms step (1366 << 8, as before attack / release) */
+static uint32_t gate_step(int32_t t_q16) {
+    if (t_q16 <= 66)
+        return 1366u << 8;
+    const uint64_t d = (uint64_t)(t_q16 > 10 * 65536 ? 10 * 65536 : t_q16) * eng_fs_q16(); /* samples, Q32 */
+    const uint64_t st = ((1ull << 56) + d - 1) / d;
+    return (uint32_t)(st < 1 ? 1 : st > (1366u << 8) ? (1366u << 8) : st);
+}
+
 void slot_apply_output(int s) {
     const struct slot* sl = &g_slots[s];
     const int64_t gain = ((int64_t)sl->amp_q16 * sl->vol_q16) >> 16; /* amp x MIDI volume */
@@ -204,6 +215,8 @@ void slot_apply_output(int s) {
     eng_slot_write(s, SMP_R_ALGO_AMP, (uint32_t)clampi(sl->algo_q16 >> 1, 0, 32768));
     eng_slot_write(s, SMP_R_OUT, sl->out == 0 ? 1u : sl->out == 1 ? 2u : 3u);
     eng_slot_write(s, SMP_R_FX_SEND, (uint32_t)clampi(sl->fxsend_q16 >> 4, 0, 8192)); /* u4.12, <= 2 */
+    eng_slot_write(s, SMP_R_ATTACK, gate_step(sl->attack_q16));
+    eng_slot_write(s, SMP_R_RELEASE, gate_step(sl->release_q16));
 }
 
 void slot_apply_tempo(int s) {

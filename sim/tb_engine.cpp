@@ -257,6 +257,32 @@ int main(int argc, char** argv) {
         }
     }});
 
+    scs.push_back({"attack_release", 40000, 40, true, [](int n, std::vector<Write>& w) {
+        // per-voice attack / release: slot 0 a 120 ms rise and a 300 ms fall around a 6000-sample
+        // gate, retriggered while still falling (it rises from where it is); slot 1 held, a long
+        // attack cut by gate off, then the quickest steps (a whole level in one sample)
+        if (n == 0) {
+            slotSetup(w, 0, gBufA, 0.04, 4, 1.0, 1.0);
+            w.push_back({SMP_ADDR(0, SMP_R_ENV_DUR), 6000});
+            w.push_back({SMP_ADDR(0, SMP_R_ATTACK), (1u << 24) / 5760 + 1});    // 120 ms
+            w.push_back({SMP_ADDR(0, SMP_R_RELEASE), (1u << 24) / 14400 + 1});  // 300 ms
+            w.push_back({SMP_ADDR(0, SMP_R_STROBE), SMP_STROBE_TRIG});
+            slotSetup(w, 1, gBufB, 0.04, 4, 1.0, 1.0);
+            w.push_back({SMP_ADDR(1, SMP_R_CTRL), SMP_CTRL_ENABLE | SMP_CTRL_ENV_HOLD});
+            w.push_back({SMP_ADDR(1, SMP_R_ATTACK), 35});                       // 10 s
+            w.push_back({SMP_ADDR(1, SMP_R_RELEASE), 1000});
+            w.push_back({SMP_ADDR(1, SMP_R_STROBE), SMP_STROBE_TRIG});
+        }
+        if (n == 15000) w.push_back({SMP_ADDR(0, SMP_R_STROBE), SMP_STROBE_TRIG});  // in its release
+        if (n == 12000) w.push_back({SMP_ADDR(1, SMP_R_STROBE), SMP_STROBE_GATE_OFF});
+        if (n == 30000) {
+            w.push_back({SMP_ADDR(1, SMP_R_ATTACK), 0xFFFFFF});
+            w.push_back({SMP_ADDR(1, SMP_R_RELEASE), 0xFFFFFF});
+            w.push_back({SMP_ADDR(1, SMP_R_STROBE), SMP_STROBE_TRIG});
+        }
+        if (n == 36000) w.push_back({SMP_ADDR(1, SMP_R_STROBE), SMP_STROBE_GATE_OFF});
+    }});
+
     scs.push_back({"pin_kill_bufswitch", 30000, 40, true, [](int n, std::vector<Write>& w) {
         if (n == 0) {
             slotSetup(w, 0, gBufA, 0.08, 4, 1.0, 1.0);

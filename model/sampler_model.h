@@ -46,7 +46,7 @@ struct Slot {
     // gate env
     bool gate = false;
     uint32_t envLeft = 0;
-    uint32_t level = 0; // 0..65536
+    uint32_t level = 0; // 0..2^24 (its top 17 bits scale the output)
 
     // stutter: counted retrigger pulses
     int64_t posLatchQ = 0;  // effective trig position, Q32 samples

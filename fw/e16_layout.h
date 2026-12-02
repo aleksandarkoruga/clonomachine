@@ -26,6 +26,7 @@ static const struct ctl E_VOICE[E16_NCTL] = {
     V(OVERLAP), V(GRAINDUR), V(RANDPOS), V(RANDOMPITCH),
     V(PVTRANSIENT), V(TEMPOLOCK), V(BGADVANCE), __,    /* page 2 */
     V(ENVHOLD), V(NOTEMODE), V(MAXGRAINS), V(OUT),
+    V(ATTACK), V(RELEASE), __, __,                     /* the gate's rise and fall */
 };
 /* the synth: oscillators and the voice */
 static const struct ctl E_OSC[E16_NCTL] = {
