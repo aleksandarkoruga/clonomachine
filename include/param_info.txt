@@ -119,8 +119,8 @@ S filtKey      %          <1>                        Key tracking: at 100 the cu
 S morphX       %          <0.5>                      Morph between the four filter slots, left to right.
 S morphY       %          <0.5>                      Morph between the four filter slots, bottom to top.
 S filtOn       on/off                          The filter on.
-S slot#        {SVF,Moog,TB-303}               Model of filter slot #: a clean SVF, the Moog ladder or the TB-303's.
-S slot#Type    {LP,BP,HP,notch}                Response of filter slot # when it's the SVF.
+S slot#        {SVF,Moog,TB-303,LPG}           Model of filter slot #: a clean SVF, the Moog ladder, the TB-303's or a low-pass gate (a vactrol's lag on the cutoff: quick to open, slow to close; it gets quieter as it closes).
+S slot#Type    {LP / both,BP / VCA,HP / lowpass,notch / lowpass+} Response of filter slot # when it's the SVF; the low-pass gate's mode: filter and level together, mostly level, a steeper low-pass with resonance, that with a limiter in its resonance.
 S slot#Oct     oct                             Slot #'s cutoff offset from the cutoff.
 S env1A        s                               Amplitude envelope: attack.
 S env1H        s                               Amplitude envelope: hold at the top before the decay.

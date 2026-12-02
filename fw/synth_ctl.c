@@ -121,6 +121,7 @@ static uint32_t rnd32(struct sy_state* s) {
 #define POS_SLEW 65536   /* frames per tick, Q16 */
 #define LIVE_ENV 22938   /* the live attack / length range on the envelope knobs: +-0.35 */
 #define POLY_GAIN 37837  /* 1/sqrt(SY_VOICES), Q16 */
+#define VAC_DARK (-6 * 65536) /* the vactrol's darkest: 6 octaves under 20 Hz */
 
 static void W(struct sy_state* s, uint32_t a, uint32_t d) {
     a &= 8191;
@@ -413,7 +414,7 @@ static void param_changed(struct sy_state* s, int p) {
         retarget(s, 0);
     else if (p == SP_NOTEOFFSET)
         retarget(s, ival(s, SP_ARPRETRIG));
-    else if (p >= SP_SLOT1 && p <= SP_SLOT4)
+    else if (p >= SP_SLOT1 && p <= SP_SLOT4TYPE) /* the models, and the types (the LPG's programs) */
         slot_models(s);
     else if ((p == SP_A_TABLE || p == SP_B_TABLE) && s->ntab) /* all resident: by index */
         s->osc_tab[p == SP_B_TABLE] = &s->tab[clampi(ival(s, p), 0, s->ntab - 1)];
@@ -496,18 +497,44 @@ static void lane_reset(struct sy_state* s, int lane) {
         }
         for (int i = 0; i < 4; ++i)
             s->v[lane].fkey[t][i] = -1;
+        s->v[lane].vac[t] = VAC_DARK;
     }
 }
 static void slot_models(struct sy_state* s) {
     for (int t = 0; t < 4; ++t) {
-        const int m = ival(s, SP_SLOT1 + t);
+        const int m = ival(s, SP_SLOT1 + t), prog = sy_filt_start(m, ival(s, SP_SLOT1TYPE + t));
+        if (prog != s->slot_prog[t]) { /* the low-pass gate's two programs share their registers */
+            s->slot_prog[t] = prog;
+            W(s, A_FPROG(t), (uint32_t)prog);
+        }
         if (m == s->slot_model[t])
             continue;
         s->slot_model[t] = m;
-        W(s, A_FPROG(t), (uint32_t)sy_filt_start(m));
         for (int l = 0; l < SY_VOICES; ++l) /* the other program's registers mean other things */
             lane_reset(s, l);
     }
+}
+
+/* The low-pass gate's vactrol: its light (here the cutoff it gives, in octaves above 20 Hz) follows
+   the cutoff at a rate, quickly when it brightens and slowly when it darkens, slower still the
+   darker it is (DAFx-13: a fast rise, a slow fall that quickens with the light). A rate, not an
+   exponential approach: in the circuit the control voltage falls far below the LED's threshold,
+   so the light runs through its range in a finite time and the gate closes instead of creeping
+   shut. One step per control tick; the engine smooths between them. */
+/* its light as fc / 20 kHz (Q16) from the octaves above 20 Hz, stretched by 1.1: the vactrol's
+   range from open to dark (~34 M) is 11 octaves, the cutoff knob's ten, so its bottom is dark */
+static uint32_t lpg_light(int32_t oct) { return exp2_q16((int32_t)(((int64_t)(oct - 653118) * 72090) >> 16)); }
+#define VAC_RISE 3000       /* octaves per second */
+#define VAC_FALL_DARK 12    /* at 20 Hz and below */
+#define VAC_FALL_BRIGHT 40  /* at 20 kHz and above */
+static int32_t vactrol(const struct sy_state* s, int32_t L, int32_t target) {
+    const int64_t sx = clampi(L / 10, 0, 65536); /* the light over the ten octaves, Q16 */
+    const int64_t rate = target > L ? (int64_t)VAC_RISE << 16
+                                    : ((int64_t)VAC_FALL_DARK << 16) + (VAC_FALL_BRIGHT - VAC_FALL_DARK) * sx;
+    const int32_t step = (int32_t)((rate * SY_TICK << 16) / s->fs_q16); /* octaves per tick, Q16 */
+    const int32_t d = target - L;
+    L = d > step ? L + step : d < -step ? L - step : target;
+    return L < VAC_DARK ? VAC_DARK : L;
 }
 
 /* ---- init ------------------------------------------------------------------------------------ */
@@ -543,7 +570,7 @@ void sy_init(struct sy_state* s, uint32_t fs_q16, sy_write_fn wr) {
         lfo_derive(s, l);
     porta_derive(s);
     for (int t = 0; t < 4; ++t)
-        s->slot_model[t] = -1;
+        s->slot_model[t] = s->slot_prog[t] = -1;
 }
 
 void sy_hw_reset(struct sy_state* s) {
@@ -551,11 +578,11 @@ void sy_hw_reset(struct sy_state* s) {
     uint8_t reg[16];
     int32_t val[16];
     int n;
-    sy_filt_constants(2 * s->fs_q16, reg, val, &n);
+    sy_filt_constants(s->fs_q16, reg, val, &n);
     for (int i = 0; i < n; ++i)
         W(s, A_FCON(reg[i]), (uint32_t)val[i]);
     for (int t = 0; t < 4; ++t)
-        s->slot_model[t] = -1;
+        s->slot_model[t] = s->slot_prog[t] = -1;
     slot_models(s);
     for (int v = 0; v < SY_VOICES; ++v) {
         s->v[v].idle_written = 0;
@@ -1047,16 +1074,22 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
         const int32_t res = mul16(6554, (int32_t)exp2_q16((int32_t)(((int64_t)K[SP_RES] * 435412) >> 16))); /* 0.1 x 100^k */
         const int32_t drive = 65536 + 7 * K[SP_DRIVE];
         for (int t = 0; t < 4; ++t) {
-            const int32_t oct = oct0 + lin_q16(SP_SLOT1OCT + t, s->knob[SP_SLOT1OCT + t]);
+            int32_t oct = oct0 + lin_q16(SP_SLOT1OCT + t, s->knob[SP_SLOT1OCT + t]);
+            if (s->slot_model[t] == 3) { /* the low-pass gate: its vactrol between the cutoff and the filter */
+                if (!note_on)
+                    v->vac[t] = vactrol(s, v->vac[t], oct);
+                oct = v->vac[t];
+            }
             const int32_t key0 = s->slot_model[t] | ival(s, SP_SLOT1TYPE + t) << 4;
             int32_t* fk = v->fkey[t];
             if (fk[0] == key0 && fk[1] == oct && fk[2] == res && fk[3] == drive)
                 continue;
             fk[0] = key0, fk[1] = oct, fk[2] = res, fk[3] = drive;
-            struct sy_fslot f = {s->slot_model[t], ival(s, SP_SLOT1TYPE + t), gtab(oct), res, drive};
+            struct sy_fslot f = {s->slot_model[t], ival(s, SP_SLOT1TYPE + t), gtab(oct), res, drive,
+                                 s->slot_model[t] == 3 ? lpg_light(oct) : 0};
             uint8_t reg[16];
             int32_t val[16];
-            const int n = sy_filt_coefs(&f, 2 * s->fs_q16, reg, val);
+            const int n = sy_filt_coefs(&f, s->fs_q16, reg, val);
             for (int i = 0; i < n; ++i)
                 W(s, A_FIN(t, vi, reg[i]), (uint32_t)val[i]);
         }

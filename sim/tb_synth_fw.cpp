@@ -771,6 +771,55 @@ int main(int argc, char** argv) {
         check(tail3 > tail0 * 2, "liveLength +1: a longer release");
     });
 
+    run("lpg", [&] {  // the low-pass gate struck by a short envelope: opens at once, closes slowly, darkens
+        set(s, "aTable", 1);
+        set(s, "mono", 1);
+        set(s, "slot1", 3);
+        set(s, "cutoff", 40);            // closed at rest
+        set(s, "mod1Amt", 1);            // env 2 -> cutoff, all the way
+        set(s, "env2A", 0.0005), set(s, "env2D", 0.04), set(s, "env2S", 0), set(s, "env2R", 0.04);
+        auto strike = [&](int type, double res) {
+            set(s, "slot1Type", type);
+            set(s, "res", res);
+            const size_t a = out.size();
+            sy_note_on(&s, 45, 120, 0);
+            samples(s, 72000);
+            sy_note_off(&s, 45, 0);
+            samples(s, 4800);
+            return a;
+        };
+        const char* names[4] = {"both", "vca", "lowpass", "lowpass+"};
+        double lv[4][4], hf[4][2], pk[4], t20[4];
+        for (int type = 0; type < 4; ++type) {
+            const size_t a = strike(type, type >= 2 ? 6 : 0.707);
+            save((std::string("lpg_") + (type == 3 ? "lowpass_limiter" : names[type])).c_str(), a);
+            const int at[4] = {480, 4800, 14400, 57600};  // 10, 100, 300, 1200 ms
+            for (int k = 0; k < 4; ++k)
+                lv[type][k] = rms(out, a + at[k], 960);
+            t20[type] = 0;  // the pluck: when it has fallen 20 dB from 10 ms
+            for (int w = 1; w < 120 && !t20[type]; ++w)
+                if (rms(out, a + 480 + 480 * w, 480) < 0.1 * lv[type][0])
+                    t20[type] = 10 + 10 * w;
+            hf[type][0] = hf_ratio(out, a + 240, 512, 1000);   // 5..16 ms
+            hf[type][1] = hf_ratio(out, a + 2880, 512, 1000);  // 60..71 ms
+            pk[type] = 0;
+            for (size_t i = a; i < out.size(); ++i)
+                pk[type] = std::max(pk[type], double(std::fabs(out[i])));
+            std::printf("  %-9s rms at 10 / 100 / 300 / 1200 ms %.4f %.4f %.4f %.5f, -20 dB at %.0f ms; above 1 kHz at 5 / 60 ms"
+                        " %.3f %.3f; peak %.3f\n", names[type], lv[type][0], lv[type][1], lv[type][2], lv[type][3], t20[type],
+                        hf[type][0], hf[type][1], pk[type]);
+        }
+        for (int type = 0; type < 4; ++type) {
+            const std::string n = names[type];
+            check(lv[type][0] > 0.02 && pk[type] < 0.98, (n + ": opens at once, no clipping").c_str());
+            check(t20[type] >= 80 && t20[type] <= 600,
+                  (n + ": a pluck of 80..600 ms from a 40 ms envelope (alone it closes in ~15 ms: the vactrol)").c_str());
+            check(lv[type][1] > lv[type][2] && lv[type][3] < 0.05 * lv[type][0], (n + ": closes to near silence").c_str());
+        }
+        check(hf[0][1] < hf[0][0] * 0.5, "both: darker as it closes");
+        check(lv[1][2] < lv[0][2], "VCA: quieter than both as it closes (its gate is the level)");
+    });
+
     run("reese", [&] {  // the power-up patch: a bass line (legato, glide), level without clipping
         sy_patch_reese(&s);
         set(s, "aTable", 1);  // saw

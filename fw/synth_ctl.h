@@ -56,6 +56,7 @@ struct sy_voice {
     const void* ptab[2];           /* the table it was for (a new table jumps) */
     int idle_written;
     int32_t fkey[4][4];            /* each filter slot's last inputs (coefficients only when they move) */
+    int32_t vac[4];                /* a low-pass gate slot's vactrol: its light, octaves above 20 Hz (Q16) */
 };
 
 struct sy_envp { int32_t atk_step, sus; uint32_t hold, dec_ticks, rel_ticks; int32_t dec_k, rel_k; };
@@ -79,6 +80,7 @@ struct sy_state {
     uint8_t dst_param[24];         /* mod destination index -> parameter */
     int ndst;
     int slot_model[4];             /* what the filter threads run */
+    int slot_prog[4];              /* their programs (the low-pass gate's type picks one of two) */
     uint32_t inc_a4;               /* phase increment of 440 Hz per sub-sample */
     uint32_t limit_inc;            /* the mip level limit (43.2 kHz) as an increment */
     int32_t ticks;
@@ -125,11 +127,15 @@ int sy_active_voices(const struct sy_state* s);
 void sy_patch_reese(struct sy_state* s);
 
 /* fw/synth_filt_ctl.c (AGPL: the coefficient formulas of the quad morph filter's models) */
-struct sy_fslot { int model, type; int32_t g_q24, res_q16, drive_q16; };
-int sy_filt_coefs(const struct sy_fslot* f, uint32_t fs2_q16, uint8_t* reg, int32_t* val); /* -> count */
+struct sy_fslot {
+    int model, type;
+    int32_t g_q24, res_q16, drive_q16;
+    uint32_t light_q16; /* the low-pass gate: its vactrol's light as fc / 20 kHz (Q16) */
+};
+int sy_filt_coefs(const struct sy_fslot* f, uint32_t fs_q16, uint8_t* reg, int32_t* val); /* -> count; fs: the sample rate */
 int sy_filt_state_regs(int model, uint8_t* reg, int32_t* val);                             /* reset values */
-int sy_filt_start(int model);
-void sy_filt_constants(uint32_t fs2_q16, uint8_t* reg, int32_t* val, int* n);
+int sy_filt_start(int model, int type);
+void sy_filt_constants(uint32_t fs_q16, uint8_t* reg, int32_t* val, int* n);
 
 #ifdef __cplusplus
 }

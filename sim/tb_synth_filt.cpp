@@ -74,9 +74,17 @@ struct Interp {  // one instance per (thread, lane)
 };
 
 struct Slot {
-    int model;  // 0 svf, 1 moog, 2 tb303, 8 tanh test (x * 16 in), 9 1/x test (|x| * 4 + 0.05)
+    int model;  // 0 svf, 1 moog, 2 tb303, 3 lpg, 8 tanh test (x * 16 in), 9 1/x test (|x| * 4 + 0.05)
     double fc, res;
+    int type = 0;  // lpg: 0 both, 1 vca, 2 lowpass, 3 lowpass with the limiter
+    bool osc = false;  // self-oscillating: the phase drifts between the two, compare the level
 };
+// the LPG's coefficients as fw/synth_filt_ctl.c forms them (host/lpg_ref.py: the circuit's values)
+const double kC1 = 1e-9, kC2 = 220e-12, kC3 = 4.7e-9;
+double lpg_rf(int type, double fc) {  // the vactrol's resistance for a cutoff, per mode
+    const double r20k = type == 1 ? 1500.0 : 1 / (2 * M_PI * 20000 * std::sqrt(kC1 * (kC2 + (type >= 2 ? kC3 : 0))));
+    return std::fmax(1450.0, r20k * 20000 / fc);
+}
 
 // the instance coefficients (per program register map), from cutoff and resonance like synth_qmf.h
 std::vector<std::pair<int, double>> coefs(const Slot& s) {
@@ -87,6 +95,13 @@ std::vector<std::pair<int, double>> coefs(const Slot& s) {
         return {{T_TANH_sc, 16.0}};
     if (s.model == 9)
         return {{T_RECIP_sc, 4.0}, {T_RECIP_of, 2.05}};
+    if (s.model == 3) {
+        const double f = 0.5 / fsP, ra = s.type == 1 ? 5e3 : 5e6, lp = s.type >= 2;
+        const double amax = (2 * kC1 + kC2 + kC3) / kC3;  // eq. 11 as Rf -> 0
+        const double an = std::clamp((s.res - 0.1) / 9.9, 0.0, 1.0) * (s.type == 3 ? 1.1 : 0.98);
+        return {{LPG_a1t, f / (kC1 * lpg_rf(s.type, s.fc))}, {LPG_aal, f / (kC1 * ra)},
+                {LPG_b4, lp ? kC3 / kC2 : 0.0}, {LPG_ka, lp ? an * amax : 0.0}, {LPG_gin, s.type == 1 ? 1.7 : 1.0}};
+    }
     if (s.model == 0) {
         const double R = 1 / (2 * s.res), h = 1 / (1 + 2 * R * g + g * g);
         v = {{SVF_comp, 1 + 0.1 * s.res}, {SVF_k1, 2 * R + g}, {SVF_g, g}, {SVF_h, h},
@@ -110,6 +125,7 @@ std::vector<std::pair<int, double>> coefs(const Slot& s) {
 int start_of(int m) {
     return m == 0 ? SVF_START : m == 1 ? MOOG_START : m == 8 ? T_TANH_START : m == 9 ? T_RECIP_START : TB303_START;
 }
+int start_of(const Slot& s) { return s.model == 3 ? (s.type == 3 ? LPGNL_START : LPG_START) : start_of(s.model); }
 
 struct Scenario {
     const char* name;
@@ -126,8 +142,10 @@ static int run(const Scenario& sc) {
     top->rst = 0;
     // constants
     const double cm = 1 - std::exp(-1 / (0.0045 * fsP)), ca = 1 - std::exp(-1 / (0.045 * fsP));
+    const double lks = 1 - std::exp(-1 / (0.0004 * fsP));
     const std::pair<int, double> cst[] = {{C_ZERO, 0}, {C_ONE, 1}, {C_TWO, 2}, {C_HALF, 0.5}, {C_EPS, 1e-6},
-                                          {C_GMIN, 0.1}, {C_GMAX, 15}, {C_CM, cm}, {C_CA, ca}, {C_C95, 0.95}};
+                                          {C_GMIN, 0.1}, {C_GMAX, 15}, {C_CM, cm}, {C_CA, ca}, {C_C95, 0.95},
+                                          {C_C12, kC1 / kC2}, {C_LKS, lks}};
     Interp ip[4][3];
     for (auto& [r, v] : cst) {
         wr(1 << 9 | (r - 32), uint32_t(q24(v)));
@@ -136,7 +154,7 @@ static int run(const Scenario& sc) {
                 l.r[r] = v;
     }
     for (int t = 0; t < 4; ++t) {
-        wr(2 << 9 | t, start_of(sc.slot[t].model));
+        wr(2 << 9 | t, start_of(sc.slot[t]));
         for (int l = 0; l < 3; ++l)
             for (auto& [r, v] : coefs(sc.slot[t])) {
                 wr(t << 7 | l << 5 | r, uint32_t(q24(v)));
@@ -163,7 +181,7 @@ static int run(const Scenario& sc) {
                 top->in_we = 0;
                 for (int t = 0; t < 4; ++t) {
                     double y = 0;
-                    ip[t][l].run(start_of(sc.slot[t].model), x, y);
+                    ip[t][l].run(start_of(sc.slot[t]), x, y);
                     r[sub * 12 + t * 3 + l] = y;
                 }
             }
@@ -208,16 +226,24 @@ static int run(const Scenario& sc) {
     double worst = 1e9;
     std::printf("%-16s cycles max %4u (budget 1024)  SNR per slot:", sc.name, cmax);
     for (int t = 0; t < 4; ++t) {
-        double s = 0, e = 0;
+        double s = 0, e = 0, o = 0;
         for (size_t i = from; i < ref.size(); ++i)
             if (int((i % 24) % 12 / 3) == t) {
                 s += ref[i] * ref[i];
                 e += (rtl[i] - ref[i]) * (rtl[i] - ref[i]);
+                o += rtl[i] * rtl[i];
             }
+        const int m = sc.slot[t].model;
+        const char* name = m == 0 ? "svf" : m == 1 ? "moog" : m == 3 ? "lpg" : m == 8 ? "tanh" : m == 9 ? "1/x" : "303";
+        if (sc.slot[t].osc) { /* the level within 1 dB counts as a match */
+            const double db = 10 * std::log10(o / s);
+            worst = std::min(worst, std::fabs(db) < 1 ? 200.0 : 0.0);
+            std::printf("  %s~ level %+.2f dB", name, db);
+            continue;
+        }
         const double snr = e > 0 ? 10 * std::log10(s / e) : 200;
         worst = std::min(worst, snr);
-        const int m = sc.slot[t].model;
-        std::printf("  %s %5.1f dB", m == 0 ? "svf" : m == 1 ? "moog" : m == 8 ? "tanh" : m == 9 ? "1/x" : "303", snr);
+        std::printf("  %s %5.1f dB", name, snr);
     }
     std::printf("\n");
     delete top;
@@ -239,6 +265,9 @@ int main(int argc, char** argv) {
         {"mixed", {{{0, 800, 2}, {2, 600, 5}, {1, 1200, 4}, {0, 3000, 0.707}}}, 2000},
         {"all_tb303", {{{2, 400, 6}, {2, 900, 3}, {2, 2000, 8}, {2, 250, 1}}}, 2000},
         {"all_moog_res", {{{1, 500, 9}, {1, 1500, 7}, {1, 4000, 5}, {1, 300, 2}}}, 2000},
+        {"lpg_modes", {{{3, 2000, 1, 0}, {3, 5000, 1, 1}, {3, 1000, 5, 2}, {3, 800, 7, 3}}}, 2000},
+        {"lpg_open_closed", {{{3, 20000, 0.7, 0}, {3, 60, 1, 0}, {3, 20000, 9, 2}, {3, 6000, 4, 3}}}, 2000},
+        {"lpg_self_osc", {{{3, 800, 10, 3, true}, {3, 3000, 10, 3, true}, {3, 300, 10, 3, true}, {3, 1500, 9.5, 2}}}, 4000},
     };
     int fails = 0;
     for (auto& sc : scs)

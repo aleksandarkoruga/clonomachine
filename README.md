@@ -348,10 +348,10 @@ frame cache and SDRAM traffic), and counts what the hardware version costs:
 
 Three voices, each two wavetable oscillators (unison up to 4, two warps: sync, bend, PWM, asym,
 mirror, flip, quantize, odd/even, FM / AM / RM / thru-zero FM, ...), a sub and noise into a
-quad morph filter (four slots of clean SVF, Moog or TB-303, blended by an XY morph), three
-envelopes, four LFOs (each with a bounce: its cycle as a dropped ball, the shape repeating
-shorter and lower each time, speeding up or slowing down) and an 8-slot mod matrix; mono /
-legato / portamento. Played on MIDI
+quad morph filter (four slots of clean SVF, Moog, TB-303 or a low-pass gate, blended by an XY
+morph), three envelopes, four LFOs (each with a bounce: its cycle as a dropped ball, the shape
+repeating shorter and lower each time, speeding up or slowing down) and an 8-slot mod matrix;
+mono / legato / portamento. Played on MIDI
 channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`synth`,
 `synth params`, `synth note 60`, `synth cutoff 800`).
 

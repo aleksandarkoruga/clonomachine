@@ -32,9 +32,11 @@ FN_TANH, FN_RECIP = 0, 1
 # ---- register maps: name -> number, per program (coefficients are written by the soft core)
 # shared constants (r32..r63): the same for every instance
 CONST = {"ZERO": 63, "ONE": 62, "TWO": 61, "HALF": 60, "eps": 59, "gmin": 58, "gmax": 57, "cm": 56,
-         "ca": 55, "c95": 54}
+         "ca": 55, "c95": 54, "c12": 53, "lks": 52}
 CONST_VALUES = {"ZERO": 0.0, "ONE": 1.0, "TWO": 2.0, "HALF": 0.5, "eps": 1e-6, "gmin": 0.1, "gmax": 15.0,
-                "cm": None, "ca": None, "c95": 0.95}  # cm / ca: the meter / AGC one-poles (rate)
+                "cm": None, "ca": None, "c95": 0.95,  # cm / ca: the meter / AGC one-poles (rate)
+                "c12": 1e-9 / 220e-12,                # the LPG's C1 / C2
+                "lks": None}                          # the LPG's vactrol smoothing (rate)
 
 def regs(names, coefs):
     m = dict(CONST)
@@ -242,6 +244,84 @@ PROGRAMS["t_recip"] = (["x", "y"], ["sc", "of"], """
     OUT  y
     END
 """)
+
+# ---- model 3: the low-pass gate (Parker & D'Angelo, "A digital model of the Buchla lowpass-gate",
+# DAFx-13): its topology-preserving model, trapezoidal integrators (C1, C2) and differentiator
+# (C3, the lowpass mode's feedback path), the delay-free loop solved per sample. Normalised so
+# Q8.24 holds it (host/lpg_ref.py: the same as the paper's form to 1e-15): every coefficient times
+# f = 1 / (2 fs), the differentiator's state times f. The soft core writes the vactrol's
+# conductance as a1t = f / (C1 Rf) each tick, the program smooths it (lks) and forms the rest:
+# B1 = f / (C2 Rf) = a1 C1 / C2, Dx = 1 / (1 + 2 B1), Do = 1 / (1 + a1 + aal). The mode is in
+# the coefficients: aal = f / (C1 R_alpha) (5 M both / lowpass, 5 k VCA), b4 = C3 / C2 (0 both /
+# VCA), ka the feedback gain (lowpass); gin the input gain. No gain control: the level falling
+# as the gate closes is the point. Both programs share one register map (the type switches
+# between them without a reset); "lpgnl" adds the paper's tanh limiter in the feedback,
+# linearised around the last output (eqs. 24-26).
+LPG_STATES = ["x", "sx", "so", "sd", "a1", "yo", "b1", "dx", "do", "dm", "yx", "yd", "t0", "t1", "t2", "t3",
+              "t4", "th", "dth", "ad", "ae"]
+LPG_COEFS = ["a1t", "aal", "b4", "ka", "gin"]
+LPG_HEAD = """
+    LDX  x
+    MUL  x, x, gin
+    SUB  t0, a1t, a1
+    MAC  a1, t0, lks, a1      ; the vactrol, smoothed between the soft core's ticks
+    MUL  b1, a1, c12
+"""
+LPG_SOLVE = """
+    MAC  t0, b1, TWO, ONE
+    RECIP dx, t0              ; 1 / (1 + 2 B1)
+    ADD  t0, a1, aal
+    ADD  t0, t0, ONE
+    RECIP do, t0              ; 1 / (1 + a1 + aal)
+    MAC  t1, b4, ad, b1       ; B1 + b4 ad
+    MUL  t2, do, a1
+    MSUB t1, t2, t1, b4       ; b4 - Do a1 (B1 + b4 ad)
+    MAC  t1, dx, t1, ONE
+    RECIP dm, t1              ; the loop's solution
+    MUL  t3, do, so
+    MAC  t4, b1, x, sx
+    MAC  t4, b1, t3, t4
+    ADD  t0, sd, ae
+    MAC  t4, b4, t0, t4
+    MUL  t2, b4, ad
+    MAC  t4, t2, t3, t4
+    MUL  t4, t4, dx
+    MUL  yx, t4, dm           ; V_x
+    MAC  t0, a1, yx, so
+    MUL  yo, t0, do           ; V_out
+    ADD  t0, sd, ae
+    MAC  t0, ad, yo, t0
+    SUB  yd, t0, yx           ; the differentiator (times f)
+    SUB  t0, x, yx
+    SUB  t0, t0, yx
+    ADD  t0, t0, yo
+    MUL  t0, t0, b1
+    MAC  t0, b4, yd, t0
+    MAC  sx, t0, TWO, sx
+    SUB  t0, yx, yo
+    MUL  t0, t0, a1
+    MSUB t0, aal, yo, t0
+    MAC  so, t0, TWO, so
+    SUB  t0, yx, sd
+    ADD  t0, t0, yx
+    MSUB t0, ae, TWO, t0
+    MUL  t1, ad, yo
+    MSUB sd, t1, TWO, t0
+    OUT  yo
+    END
+"""
+PROGRAMS["lpg"] = (LPG_STATES, LPG_COEFS, LPG_HEAD + """
+    ADD  ad, ka, ZERO         ; linear: the feedback as it is
+    SUB  ae, ZERO, ZERO
+""" + LPG_SOLVE)
+PROGRAMS["lpgnl"] = (LPG_STATES, LPG_COEFS, LPG_HEAD + """
+    TANH th, yo               ; the limiter at the last output
+    MUL  t0, th, th
+    SUB  dth, ONE, t0
+    MUL  ad, ka, dth          ; its slope there
+    MSUB t0, yo, dth, th
+    MUL  ae, ka, t0           ; and its offset
+""" + LPG_SOLVE)
 
 def assemble(name, states, coefs, src):
     m = regs(states, coefs)

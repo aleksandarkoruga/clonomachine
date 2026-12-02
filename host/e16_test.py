@@ -759,8 +759,9 @@ FIRMWARE_CHOICES = {
     ("V", "NOTEMODE"): ["grid", "transients", "snapped"],  # slot.h note_mode 0 / 1 / 2
     ("V", "CUTTER"): ["MIDI", "cutter"],              # esplink.c: g_md_slot0_external ? "cutter" : "MIDI"
     ("R", "GLIDEMODE"): ["lag", "constant"],          # reverb_ctl.c: 1 = octaves per block (constant)
-    ("S", "SLOT1"): ["SVF", "Moog", "TB-303"],        # synth_params.h: 0 clean SVF, 1 Moog, 2 TB-303
-    ("S", "SLOT1TYPE"): ["LP", "BP", "HP", "notch"],  # 0 LP 1 BP 2 HP 3 notch
+    ("S", "SLOT1"): ["SVF", "Moog", "TB-303", "LPG"],  # synth_params.h: 0 clean SVF, 1 Moog, 2 TB-303, 3 low-pass gate
+    ("S", "SLOT1TYPE"): ["LP / both", "BP / VCA", "HP / lowpass", "notch / lowpass+"],  # SVF: 0 LP 1 BP 2 HP 3 notch;
+                                                      # LPG (fw/synth_filt_ctl.c): 0 both 1 VCA 2 lowpass 3 + limiter
     ("S", "SUB_SHAPE"): ["sine", "triangle"],         # 0 sine, 1 triangle
     ("S", "HARMONY"): ["off", "play", "offset"],      # 0 off, 1 play, 2 offset
     ("S", "HARMTRIG"): ["beat", "notes"],             # 0 the beat, 1 the note-ons

@@ -92,11 +92,11 @@ enum { SK_LIN, SK_EXP, SK_CUBE, SK_INT };
     SY(MORPHX,      morphX,      SK_LIN,  0,     1,     0,      1)                               \
     SY(MORPHY,      morphY,      SK_LIN,  0,     1,     0,      1)                               \
     SY(FILTKEY,     filtKey,     SK_LIN,  0,     1,     0,      0)  /* key tracking, octave per octave */ \
-    SY(SLOT1,       slot1,       SK_INT,  0,     2,     0,      0)  /* 0 clean SVF, 1 Moog, 2 TB-303 */ \
-    SY(SLOT2,       slot2,       SK_INT,  0,     2,     0,      0)                               \
-    SY(SLOT3,       slot3,       SK_INT,  0,     2,     0,      0)                               \
-    SY(SLOT4,       slot4,       SK_INT,  0,     2,     0,      0)                               \
-    SY(SLOT1TYPE,   slot1Type,   SK_INT,  0,     3,     0,      0)  /* SVF: 0 LP 1 BP 2 HP 3 notch */ \
+    SY(SLOT1,       slot1,       SK_INT,  0,     3,     0,      0)  /* 0 clean SVF, 1 Moog, 2 TB-303, 3 low-pass gate */ \
+    SY(SLOT2,       slot2,       SK_INT,  0,     3,     0,      0)                               \
+    SY(SLOT3,       slot3,       SK_INT,  0,     3,     0,      0)                               \
+    SY(SLOT4,       slot4,       SK_INT,  0,     3,     0,      0)                               \
+    SY(SLOT1TYPE,   slot1Type,   SK_INT,  0,     3,     0,      0)  /* SVF: 0 LP 1 BP 2 HP 3 notch; LPG: 0 both 1 VCA 2 lowpass 3 lowpass + limiter */ \
     SY(SLOT2TYPE,   slot2Type,   SK_INT,  0,     3,     1,      0)                               \
     SY(SLOT3TYPE,   slot3Type,   SK_INT,  0,     3,     2,      0)                               \
     SY(SLOT4TYPE,   slot4Type,   SK_INT,  0,     3,     3,      0)                               \

@@ -148,9 +148,21 @@ static struct st_item g_it[ST_MAX_ITEMS];
 static uint32_t g_syn_hash[SP_NUM], g_mt_hash[MT_NUM], g_rk_hash[RK_NUM];
 static uint32_t K_INST, K_BANK, K_CLOCK;
 
+/* Choices that grew: a knob position means another choice in the longer list, so records keep
+   these under a new key ("slot1#4": four models since the low-pass gate) and an older record's,
+   under the plain name, are read in their old range. */
+static const struct { int p, old_hi; const char* key; } g_grown[] = {
+    {SP_SLOT1, 2, "slot1#4"}, {SP_SLOT2, 2, "slot2#4"}, {SP_SLOT3, 2, "slot3#4"}, {SP_SLOT4, 2, "slot4#4"}};
+#define N_GROWN ((int)(sizeof(g_grown) / sizeof(g_grown[0])))
+static uint32_t g_grown_old[N_GROWN];
+
 static void hashes(void) {
     for (int p = 0; p < SP_NUM; ++p)
         g_syn_hash[p] = st_fnv(sy_param_name(p));
+    for (int i = 0; i < N_GROWN; ++i) {
+        g_grown_old[i] = g_syn_hash[g_grown[i].p];
+        g_syn_hash[g_grown[i].p] = st_fnv(g_grown[i].key);
+    }
     for (int t = 0; t < MT_NUM; ++t)
         g_mt_hash[t] = st_fnv(mm_target_names[t]);
     for (int k = 0; k < RK_NUM; ++k)
@@ -198,6 +210,12 @@ static void restore(const uint8_t* rec, int n) {
             for (int p = 0; p < SP_NUM; ++p)
                 if (g_syn_hash[p] == it.key && ns < SP_NUM) {
                     sp[ns] = p, sk[ns++] = it.val;
+                    break;
+                }
+            for (int g = 0; g < N_GROWN; ++g)
+                if (g_grown_old[g] == it.key && ns < SP_NUM) { /* an older record: its choice in the old range */
+                    const int c = (int)(((int64_t)it.val * g_grown[g].old_hi + 32768) >> 16);
+                    sp[ns] = g_grown[g].p, sk[ns++] = sy_knob_of(g_grown[g].p, c);
                     break;
                 }
             break;
