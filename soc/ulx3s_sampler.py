@@ -167,6 +167,10 @@ class SamplerSoC(SoCCore):
         self.add_constant("FLASH_BOOT_ADDRESS", self.bus.regions["spiflash"].origin + FW_FLASH_OFFSET)
 
         # SD card ----------------------------------------------------------------------------------
+        # litesdcard's write PHY and DMA frontends with timeouts and FIFOs cleared on disable
+        # (soc/sdcard_fix.py, sim/test_sdcard_fix.py); fw/sdc.c works with either
+        import sdcard_fix
+        sdcard_fix.install(sys_clk_freq)
         self.add_sdcard()
 
         # On-board ESP32 link: second UART, 3 Mbaud; EN / GPIO0 readable (inputs) -----------------
@@ -230,15 +234,15 @@ def main():
         help="Synth voices (each: two oscillators and a filter lane).")
     # With the synth the design needs 203 of the 208 block RAMs: the BIOS is built with LTO and
     # without its console (that frees 9; the boot sequence, flash or serial, stays, the prompt
-    # goes). Seed 7: audio 54.2 / sys 51.3 / usb 76.3 MHz (the netlist with the low-pass gate
-    # microcode and the voices' attack/release; the first of 8 seeds to finish routing). Seeds:
+    # goes). Seed 4: audio 55.2 / sys 51.6 / usb 72.2 MHz (the netlist with soc/sdcard_fix.py;
+    # seed 2 gave audio 51.0, the other six were stopped). Seeds:
     # scripts/seed_sweep.sh (a sweep keeps the routed configs, which pack into a bitstream without
     # routing again).
     # Without the synth: seed 9 (audio 62.4 / sys 49.4 MHz); a 9-seed sweep gave audio
     # 55.3-57.5 MHz, sys 45.6-49.6. A seed only holds for the netlist it was found on.
     synth = "--no-synth" not in sys.argv
     parser.set_defaults(cpu_type="vexriscv", cpu_variant="standard", output_dir="build/ulx3s_sampler",
-                        **(dict(nextpnr_seed=7, bios_lto=True, bios_console="disable") if synth else
+                        **(dict(nextpnr_seed=4, bios_lto=True, bios_console="disable") if synth else
                            dict(nextpnr_seed=9)))
     args = parser.parse_args()
 
