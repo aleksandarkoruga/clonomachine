@@ -65,7 +65,7 @@ static const struct ctl E_FILTER[E16_NCTL] = {
  * the synth's eight, in their order); an empty slot makes a route when a destination is picked.
  * A long push on a slot assigns by turning the targets themselves (e16/README.md). */
 #define E_LFO_PAGE(n) S(LFO##n##SHAPE), S(LFO##n##RATE), S(LFO##n##SYNC), S(LFO##n##MODE), \
-                      S(LFO##n##RISE), S(LFO##n##DELAY), S(LFO##n##PHASE), __,             \
+                      S(LFO##n##RISE), S(LFO##n##DELAY), S(LFO##n##PHASE), S(LFO##n##BOUNCE), \
                       MD(n, 0), MA(n, 0), MD(n, 1), MA(n, 1), MD(n, 2), MA(n, 2), MD(n, 3), MA(n, 3)
 static const struct ctl E_MOD[E16_NCTL] = {
     E_LFO_PAGE(1), E_LFO_PAGE(2), E_LFO_PAGE(3), E_LFO_PAGE(4),

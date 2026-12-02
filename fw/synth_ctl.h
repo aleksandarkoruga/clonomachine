@@ -38,6 +38,7 @@ struct sy_lfo {
     uint32_t ph, age;
     int32_t held;                  /* S&H, Q16 */
     uint8_t done;
+    int8_t bk;                     /* the bounce it's in (bounce_warp; -1 at rest) */
 };
 struct sy_voice {
     uint8_t active, gate, degree;  /* degree: note is a scale degree + 64 (the harmony generator) */

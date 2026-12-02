@@ -488,7 +488,7 @@ def lfo_pages_are_lfo_numbers():
         t.goto("synth mod", n)
         scr, _ = t.look()
         eq(scr.title(), f"synth mod {n}/4", "title")
-        for i, part in enumerate(("Shape", "Rate", "Sync", "Mode", "Rise", "Delay", "Phase")):
+        for i, part in enumerate(("Shape", "Rate", "Sync", "Mode", "Rise", "Delay", "Phase", "Bounce")):
             eq(t.b.shown()[i].sname, f"lfo{n}{part}", f"page {n}, encoder {i + 1}")
         for j in range(4):
             eq((t.b.shown()[8 + 2 * j].sname, t.b.shown()[9 + 2 * j].sname), (f"lfo{n}Dst{j + 1}", f"lfo{n}Amt{j + 1}"),

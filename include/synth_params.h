@@ -205,7 +205,14 @@ enum { SK_LIN, SK_EXP, SK_CUBE, SK_INT };
     SY(PRESETMORPH, presetMorph, SK_LIN,  0,     1,     0,      0)  /* 0 = A, 1 = B */             \
     /* table banks: aTable / bTable pick one of the 128 tables of bank aBank / bBank */           \
     SY(A_BANK,      aBank,       SK_INT,  0,     15,    0,      0)                               \
-    SY(B_BANK,      bBank,       SK_INT,  0,     15,    0,      0)
+    SY(B_BANK,      bBank,       SK_INT,  0,     15,    0,      0)                               \
+    /* the LFOs' bounce (appended: the ids before stay put): each cycle a dropped ball, the shape \
+       repeated, each time a fixed fraction shorter and lower; + speeds up, - slows down (the drop \
+       reversed), the size how bouncy; 0 as before. Rate: one drop; mode: when it starts again    */ \
+    SY(LFO1BOUNCE,  lfo1Bounce,  SK_LIN,  -1,    1,     0,      0)                               \
+    SY(LFO2BOUNCE,  lfo2Bounce,  SK_LIN,  -1,    1,     0,      0)                               \
+    SY(LFO3BOUNCE,  lfo3Bounce,  SK_LIN,  -1,    1,     0,      0)                               \
+    SY(LFO4BOUNCE,  lfo4Bounce,  SK_LIN,  -1,    1,     0,      0)
 
 #define SY_ENUM(id, name, kind, lo, hi, def, mod) SP_##id,
 enum { SYNTH_PARAMS(SY_ENUM) SP_NUM };

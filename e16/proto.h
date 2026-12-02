@@ -66,9 +66,12 @@
  *     STEPS  n per_beat cell*n             n <= 32 cells (0 empty, 1 hit, 2 accent, 3 held);
  *                                          the current one follows BEAT (per_beat cells a beat)
  *     TEXT   big small                     a large line (up to 10) and a small one (up to 21)
- *     LFO    shape14 unit p21              a shape (0..16383 over E16_W_SINE..E16_W_SH, crossfaded
+ *     LFO    shape14 unit p21 [bounce14]   a shape (0..16383 over E16_W_SINE..E16_W_SH, crossfaded
  *                                          between neighbours) drawn over one cycle, its phase
- *                                          running at p21 (unit as PULSE)
+ *                                          running at p21 (unit as PULSE); bounce: the cycle as a
+ *                                          dropped ball (8192 none, 0 / 16383 -1 / +1: slowing
+ *                                          down / speeding up, fw/synth_ctl.c bounce_warp); left
+ *                                          out: none
  *     DECAY  low14 high14                  a reverb's decay: the lows' and the highs' T60, ms/4
  *
  * E16 -> board:

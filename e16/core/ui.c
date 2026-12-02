@@ -212,7 +212,9 @@ static void rx_view(const uint8_t* p, const uint8_t* end) {
         const int32_t per = v21(&p, end);
         if (per < 0)
             return;
+        const int bounce = p < end ? v14(&p, end) : 8192;
         n.a[0] = (uint16_t)sh, n.b0 = (uint8_t)unit, n.p = (uint32_t)per;
+        n.a[1] = (uint16_t)(bounce < 0 ? 8192 : bounce);
         break;
     }
     case E16_K_DECAY: {
@@ -848,14 +850,39 @@ static void draw_steps(fb_t fb, const struct view* V, uint32_t ms) {
     caption(fb, V->caption);
 }
 
+/* the bounce (b -1..1) at phase x: bounce k lasts r^k (1 - r) of the cycle and is r^k high,
+   r = 0.9 |b|; + the long one first, - the short ones first (the board's bounce_warp). The phase
+   within the bounce in *w, its height returned; bounces under 2 pixels: at rest (0). */
+static float bounce1(float b, float x, float* w, int* k) {
+    *k = 0;
+    if (b > -0.01f && b < 0.01f) {
+        *w = x;
+        return 1.f;
+    }
+    const float r = 0.9f * (b < 0 ? -b : b), q = b > 0 ? 1.f - x : x;
+    float rk = 1.f;
+    while (q <= rk * r && *k < 60)
+        rk *= r, ++*k;
+    if (rk * (1.f - r) * UI_WIDTH < 2.f) {
+        *w = 0.f;
+        return 0.f;
+    }
+    *w = (b > 0 ? rk - q : q - rk * r) / (rk * (1.f - r));
+    return rk;
+}
+
 static void draw_lfo(fb_t fb, const struct view* V, uint32_t ms) {
     const int base = V->a[0] * 5 / 16383, nx = base < 5 ? base + 1 : 5;
     const float frac = (float)V->a[0] * 5.f / 16383.f - (float)base;
+    const float bounce = ((float)V->a[1] - 8192.f) / 8191.f;
     int py = -1;
     for (int x = 0; x < UI_WIDTH; ++x) {
-        const float ph = (float)x / UI_WIDTH;
-        const int k = x * 8 / UI_WIDTH; /* S&H: eight held values over the width */
-        const float v = shape1(E16_W_SINE + base, ph, k) * (1.f - frac) + shape1(E16_W_SINE + nx, ph, k) * frac;
+        float ph;
+        int bk;
+        const float h = bounce1(bounce, (float)x / UI_WIDTH, &ph, &bk);
+        const int on = bounce > 0.01f || bounce < -0.01f;
+        const int k = on ? bk : x * 8 / UI_WIDTH; /* S&H: a value a bounce, or eight over the width */
+        const float v = h * (shape1(E16_W_SINE + base, ph, k) * (1.f - frac) + shape1(E16_W_SINE + nx, ph, k) * frac);
         const int y = 63 - (int)(v * 22.f + 0.5f);
         if (py >= 0)
             line(fb, x - 1, py, x, y, 0);

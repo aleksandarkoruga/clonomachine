@@ -1255,8 +1255,10 @@ class Board:
         elif v == V_LFO:
             n = self.view_ctx[V_LFO]
             sh = self.ctl_of("S", f"LFO{n}SHAPE")
+            bc = self.ctl_of("S", f"LFO{n}BOUNCE")
             unit, per = self.lfo_period(n)
-            self.sx(P.VIEW, [v, P.K_LFO] + self.s(f"lfo {n}", P.CAPTION_MAX) + self.b14(sh.v14()) + [unit] + self.b21(per))
+            self.sx(P.VIEW, [v, P.K_LFO] + self.s(f"lfo {n}", P.CAPTION_MAX) + self.b14(sh.v14()) + [unit] + self.b21(per)
+                    + self.b14(bc.v14()))
         elif v == V_HARM:
             big, small = self.chord
             self.sx(P.VIEW, [v, P.K_TEXT] + self.s("harmony (stand-in)", P.CAPTION_MAX) + self.s(big, 10) + self.s(small, 20))

@@ -772,6 +772,43 @@ static int32_t lfo_shape(int32_t shape_q16, uint32_t ph, int32_t held) { /* 0..1
     return y[0] + mul16(y[1] - y[0], clampi(u, 0, 65536));
 }
 
+/* An LFO's bounce (lfoNBounce, natural Q16 -1..1): its cycle as a dropped ball. Bounce k (from 0)
+   lasts r^k (1 - r) of the cycle, r = 0.9 |bounce| (each one that fraction of the one before), and
+   its height is r^k too (a ball's impact speed goes with its interval). Positive: the long bounce
+   first (speeding up); negative: the short ones first (slowing down, the drop reversed), each
+   bounce still running forwards. Bounces shorter than BOUNCE_MIN_TICKS control ticks are a ball at
+   rest. Returns the bounce (-1 at rest) with its own phase in *wph and its height (Q16) in *amp. */
+#define BOUNCE_MIN_TICKS 6
+static int bounce_warp(int32_t b, uint32_t ph, uint32_t inc, uint32_t* wph, int32_t* amp) {
+    if (b > -656 && b < 656) { /* under 1 %: none */
+        *wph = ph, *amp = 65536;
+        return 0;
+    }
+    const uint32_t r = (uint32_t)(b < 0 ? -b : b) * 9 / 10; /* Q16, at most 0.9 */
+    const uint32_t p = ph >> 2;                              /* the cycle gone, Q30 */
+    const uint32_t q = b > 0 ? (1u << 30) - p : p;           /* positive: the cycle to come */
+    uint32_t rk = 1u << 30, rn = (uint32_t)(((uint64_t)rk * r) >> 16);
+    int k = 0;
+    while (q <= rn && rn && k < 60) { /* bounce k: q in (r^(k+1), r^k] */
+        rk = rn, rn = (uint32_t)(((uint64_t)rk * r) >> 16);
+        ++k;
+    }
+    /* its length in ticks: r^k (1 - r) of a cycle of 2^32 / inc ticks */
+    const uint64_t len30 = ((uint64_t)rk * (65536 - r)) >> 16;
+    if (len30 * 4 < (uint64_t)BOUNCE_MIN_TICKS * inc) {
+        *wph = 0, *amp = 0;
+        return -1;
+    }
+    const uint64_t in = b > 0 ? rk - q : q - rn, span = rk - rn;
+    const uint64_t w = (in << 32) / span;
+    *wph = w > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)w;
+    *amp = (int32_t)(rk >> 14);
+    return k;
+}
+static int32_t lfo_bounce(const struct sy_state* s, int l) {
+    return lin_q16(SP_LFO1BOUNCE + l, s->knob[SP_LFO1BOUNCE + l]);
+}
+
 /* warp registers and the largest phase slope (for the level choice), synth_warp.h */
 struct warp { uint32_t par, parb, parc; int32_t slope, pm; };
 static struct warp warp_regs(int w, int32_t a, int sub_oct) {
@@ -870,7 +907,10 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
     for (int l = 0; l < 4; ++l) {
         const int b = SP_LFO1SHAPE + 7 * l;
         const struct sy_lfo* L = &v->lfo[l];
-        int32_t y = 2 * lfo_shape(lin_q16(b, s->knob[b]), L->ph, L->held) - 65536; /* bipolar */
+        uint32_t wph;
+        int32_t amp;
+        bounce_warp(lfo_bounce(s, l), L->ph, s->lfo_inc[l], &wph, &amp);
+        int32_t y = 2 * mul16(lfo_shape(lin_q16(b, s->knob[b]), wph, L->held), amp) - 65536; /* bipolar */
         if (L->age < s->lfo_delay[l]) /* delay, then a rise */
             y = 0;
         else if (L->age - s->lfo_delay[l] < s->lfo_rise[l])
@@ -1068,6 +1108,13 @@ void sy_tick(struct sy_state* s) {
                 }
             }
             L->ph = np;
+            uint32_t wph;
+            int32_t amp;
+            const int bk = bounce_warp(lfo_bounce(s, l), np, s->lfo_inc[l], &wph, &amp);
+            if (bk != L->bk) { /* a new bounce: S&H takes a new value */
+                L->bk = (int8_t)bk;
+                L->held = (int32_t)(rnd32(s) >> 16);
+            }
         }
         voice_update(s, vi, 0);
         if (!v->gate && v->env[0].st == 0) {

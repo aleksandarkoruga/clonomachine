@@ -140,6 +140,7 @@ S lfo#Mode     {per note,one cycle,free}       LFO # restarts with each note, ru
 S lfo#Rise     s                               LFO #'s fade-in after its delay.
 S lfo#Delay    s                               Time before LFO # starts after a note.
 S lfo#Phase    %                               LFO #'s start phase.
+S lfo#Bounce   +-%                             LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier.
 S mod#Src      @src                            Route #'s source.
 S mod#Dst      @dst                            Route #'s destination.
 S mod#Amt      +-%                             Route #'s amount, either way.

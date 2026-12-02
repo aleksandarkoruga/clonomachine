@@ -48,6 +48,10 @@ static const struct pr_detents PR_DETENTS[] = {
     {PR_SYN, SP_LIVECUTOFF, PR_POINTS, 1, {0}}, /* liveCutoff */
     {PR_SYN, SP_LIVEMOD, PR_POINTS, 1, {65536}}, /* liveMod */
     {PR_SYN, SP_LIVEPOS, PR_POINTS, 1, {0}}, /* livePos */
+    {PR_SYN, SP_LFO1BOUNCE, PR_POINTS, 1, {0}}, /* lfo1Bounce */
+    {PR_SYN, SP_LFO2BOUNCE, PR_POINTS, 1, {0}}, /* lfo2Bounce */
+    {PR_SYN, SP_LFO3BOUNCE, PR_POINTS, 1, {0}}, /* lfo3Bounce */
+    {PR_SYN, SP_LFO4BOUNCE, PR_POINTS, 1, {0}}, /* lfo4Bounce */
     {PR_VOICE, MT_RATE, PR_POINTS, 6, {-65536, -32768, 0, 32768, 65536, 131072}}, /* rate */
     {PR_VOICE, MT_PITCH, PR_POINTS, 5, {-1572864, -786432, 0, 786432, 1572864}}, /* pitch */
     {PR_VOICE, MT_GATE, PR_POINTS, 10, {2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}}, /* gate */
