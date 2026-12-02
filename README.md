@@ -187,6 +187,15 @@ channels (mixed to mono), any rate.
   Constants in `fw/wavutil.h`; `host/test_wavutil.cpp` checks the conversion and the split.
 - **Index:** `<dir>/.smpidx` caches format, length, BPM, peak per WAV (name + size + date);
   only new or changed files are parsed (731 files index in ~1.2 s).
+- **Card access** (`fw/sdc.c`, from LiteX's driver): litesdcard drops a command response with a
+  bad CRC without saying so and skips the data phase, leaving the card waiting for a block (and,
+  on a write, the block in the DMA's FIFO). So writes go one block at a time with CMD13 after
+  each; a skipped one is finished with CMD12 and the same block from the FIFO; failed transfers
+  are retried after the card is back in its transfer state; every wait is bounded. In the
+  gateware (`soc/sdcard_fix.py`, `sim/test_sdcard_fix.py`) the write path times out on a missing
+  status token or an endless busy, and the DMA FIFOs are emptied when a transfer is cut short.
+  Console `sdc`: counters, the card's state and the last faults; `sdtest`: the dropped-response
+  fault made on purpose on `/sdwt.bin`'s first block, then the recovery. Reads ~7 MB/s raw.
 - **Seamless switching:** every grain keeps reading the buffer it started in, the playhead
   moves to the same sixteenth of the bar in the new loop: switches crossfade, no gap.
 - **Preparing a card on the PC** (faster loads, nothing left to analyse on the board), also
