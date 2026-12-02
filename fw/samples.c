@@ -26,7 +26,7 @@
 #ifdef CSR_SDCARD_BASE
 #include "fatfs/diskio.h"
 #include "fatfs/ff.h"
-#include <liblitesdcard/sdcard.h>
+#include "sdc.h"
 #endif
 
 struct lib g_libs[MAX_LIBS];
@@ -326,13 +326,12 @@ static DSTATUS sd_status(BYTE d) { return d ? STA_NOINIT : g_sd_stat; }
 static DSTATUS sd_init(BYTE d) {
     if (d)
         return STA_NOINIT;
-    /* the card may still be mid-transfer from before an FPGA reload: retry */
-    for (int i = 0; i < 10 && g_sd_stat; ++i) {
-        if (i) {
-            (void)sdcard_stop_transmission(); /* CMD12: end a multi-block read left open */
+    /* the card may still be mid-transfer from before an FPGA reload: retry (fw/sdc.c's init
+       starts with CMD0, which ends any transfer) */
+    for (int i = 0; i < 10 && g_sd_stat && !sdc_dead(); ++i) {
+        if (i)
             busy_wait(20 * i);
-        }
-        g_sd_stat = sdcard_init() ? 0 : STA_NOINIT;
+        g_sd_stat = sdc_init() ? 0 : STA_NOINIT;
     }
     return g_sd_stat;
 }
@@ -361,19 +360,23 @@ static DRESULT sd_read(BYTE d, BYTE* b, LBA_t sec, UINT n) {
     g_in_sd_read = 1;
     const uint32_t t = now_samples();
     if (((uintptr_t)b & 3) == 0)
-        res = sdcard_read((uint32_t)sec, n, b) == SD_OK ? RES_OK : RES_ERROR;
+        res = sdc_read((uint32_t)sec, n, b) == SDC_OK ? RES_OK : RES_ERROR;
     else
         for (UINT i = 0; i < n && res == RES_OK; ++i, b += 512) {
-            if (sdcard_read((uint32_t)sec + i, 1, (uint8_t*)g_bounce) != SD_OK)
+            if (sdc_read((uint32_t)sec + i, 1, (uint8_t*)g_bounce) != SDC_OK)
                 res = RES_ERROR;
             else
                 memcpy(b, g_bounce, 512);
         }
     g_sd_time += now_samples() - t;
     g_in_sd_read = 0;
+    if (sdc_dead())
+        g_sd_stat = STA_NOINIT; /* FatFs stops asking */
     return res;
 }
-/* writes: the console's sdwt counts them; g_sdw_single 1 writes every block on its own (CMD24) */
+/* writes: the console's sdwt counts them. fw/sdc.c writes block by block (CMD24) whatever is
+   asked: a write it can recover after a dropped response is one block; g_sdw_single is kept for
+   sdwt's argument */
 static int g_sdw_single, g_sdw_status;
 static uint32_t g_sdw_calls, g_sdw_blocks, g_sdw_fail;
 static DRESULT sd_write(BYTE d, const BYTE* b, LBA_t sec, UINT n) {
@@ -381,23 +384,23 @@ static DRESULT sd_write(BYTE d, const BYTE* b, LBA_t sec, UINT n) {
     drain_hook();
     ++g_sdw_calls;
     g_sdw_blocks += n;
-    int st = SD_OK;
-    if (((uintptr_t)b & 3) == 0 && !g_sdw_single)
-        st = sdcard_write((uint32_t)sec, n, (uint8_t*)b);
+    int st = SDC_OK;
+    if (((uintptr_t)b & 3) == 0)
+        st = sdc_write((uint32_t)sec, n, b);
     else
-        for (UINT i = 0; i < n && st == SD_OK; ++i, b += 512) {
-            const BYTE* p = b;
-            if ((uintptr_t)b & 3) {
-                memcpy(g_bounce, b, 512);
-                p = (const BYTE*)g_bounce;
-            }
-            st = sdcard_write((uint32_t)sec + i, 1, (uint8_t*)p);
+        for (UINT i = 0; i < n && st == SDC_OK; ++i, b += 512) {
+            memcpy(g_bounce, b, 512);
+            st = sdc_write((uint32_t)sec + i, 1, g_bounce);
         }
-    if (st != SD_OK) {
+    if (st != SDC_OK) {
         ++g_sdw_fail;
         g_sdw_status = st;
+        printf("SD: write of %lu block(s) at %lu failed: %s (console sdc)\n", (unsigned long)n, (unsigned long)sec,
+               sdc_err_name(st));
     }
-    return st == SD_OK ? RES_OK : RES_ERROR;
+    if (sdc_dead())
+        g_sd_stat = STA_NOINIT;
+    return st == SDC_OK ? RES_OK : RES_ERROR;
 }
 static DRESULT sd_ioctl(BYTE d, BYTE cmd, void* buf) {
     (void)d;
@@ -1184,9 +1187,9 @@ void samples_sdbench(void) {
         return;
     uint32_t t0 = now_samples();
     for (uint32_t blk = 0; blk < 4096; blk += 64)
-        sdcard_read(32768 + blk, 64, g_bench);
+        sdc_read(32768 + blk, 64, g_bench);
     uint32_t ms = (now_samples() - t0) / 48;
-    printf("raw sdcard_read 64-block: 2048 KB in %lu ms = %lu KB/s\n", (unsigned long)ms,
+    printf("raw sdc_read 64-block: 2048 KB in %lu ms = %lu KB/s\n", (unsigned long)ms,
            (unsigned long)(ms ? 2048000 / ms : 0));
     /* what sdcard_read adds after every transfer: the CPU cache flushes */
     t0 = now_samples();
@@ -1238,6 +1241,31 @@ static void sd_recover(void) {
 int samples_sd_recover(void) {
     sd_recover();
     return g_card_ok;
+}
+
+/* `sdtest`: fw/sdc.c's recovery of a write whose data phase the controller dropped, made on
+   purpose on the first block of the scratch file /sdwt.bin (made by sdwt; nothing else is
+   written) */
+void samples_sdtest(void) {
+    static uint8_t a[512] __attribute__((aligned(4))), b[512] __attribute__((aligned(4))),
+        chk[512] __attribute__((aligned(4)));
+    if (!g_card_ok) {
+        puts("sdtest: no card");
+        return;
+    }
+    FIL f;
+    if (f_open(&f, "/sdwt.bin", FA_READ) != FR_OK || f.obj.sclust < 2 || f.obj.objsize < 512) {
+        puts("sdtest: no /sdwt.bin of 512 bytes or more (make one: sdwt 1)");
+        return;
+    }
+    const uint32_t blk = (uint32_t)(g_fs.database + (LBA_t)(f.obj.sclust - 2) * g_fs.csize);
+    f_close(&f);
+    const uint32_t seed = now_samples();
+    for (int i = 0; i < 512; ++i)
+        a[i] = pat((uint32_t)i, seed), b[i] = pat((uint32_t)i, ~seed);
+    printf("sdtest: block %lu (the first of /sdwt.bin)\n", (unsigned long)blk);
+    const int r = sdc_selftest(blk, a, b, chk);
+    printf("sdtest: %s\n", r == 0 ? "PASS" : "FAIL");
 }
 /* one write + read-back of kb KB: 0 ok, 1 the write failed (card recovered), 2 read back different */
 static int sdwt_once(int kb, int single, int verbose) {
