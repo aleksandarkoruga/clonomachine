@@ -493,6 +493,7 @@ static void idx_save(int lib) {
     }
     f_close(&f);
     g_idx_dirty[lib] = 0;
+    printf("SD: %s/.smpidx saved (%lu files)\n", g_dirs[lib], (unsigned long)files);
 }
 
 /* Parses the RIFF header: fills format, data offset/length, frames. 0 on success. */
@@ -734,6 +735,7 @@ static void trf_save(int lib) {
     }
     f_close(&f);
     g_tr_dirty[lib] = 0;
+    printf("SD: %s/.smptr saved (%lu samples)\n", g_dirs[lib], (unsigned long)cnt);
 }
 
 static int16_t tr_get(void* ctx, uint32_t i) { return ((volatile int16_t*)ctx)[i]; }
@@ -802,7 +804,9 @@ static int index_lib(int l) {
         }
         L->s[out++] = *s;
     }
-    if (out != L->count || ni != L->count)
+    /* records gone or added (an added one was parsed above); a file skipped every time (a format
+       the board doesn't play) is in neither, and doesn't make the index new on every boot */
+    if (out != ni)
         g_idx_dirty[l] = 1;
     L->count = out;
     if (g_idx_dirty[l])
@@ -1121,7 +1125,7 @@ static void job_finish(void) {
             g_mem[b->base + s->offset + SMP_PREPAD + i] = 0;
     const int had_peak = s->peak != 0;
     finish_buffer(g_mem + b->base + s->offset + SMP_PREPAD, s, g_job.normalized);
-    if (!had_peak && s->peak)
+    if (!had_peak && s->peak && s->nseg <= 1) /* a split file's parts keep theirs in .smptr */
         g_idx_dirty[g_job.lib] = 1;
     s->ready = 1;
     if (bank_complete(g_job.lib, b))
@@ -1443,7 +1447,7 @@ static int analyse_new(int l) {
         f_close(&f);
         for (uint32_t k = done; k < s->frames; ++k) /* short read: as the loader does */
             d[k] = 0;
-        if (!s->peak)
+        if (!s->peak && s->nseg <= 1)
             g_idx_dirty[l] = 1;
         finish_buffer(d, s, normalized);
         uint32_t pos[TR_MAX];
