@@ -11,7 +11,8 @@ one leaves the harmony page as it is).
       onto the card through the board's console: autosave off, the patch dumped, each preset set
       parameter by parameter and saved ("synth save", the board's safe save), the patch set back
       and compared with the dump, autosave on; it stops at the first failed save. The bridge must
-      not be running. (The console sets values in Q16 natural units: a few come back one step off.)
+      not be running. (The console takes values in Q16 natural units: the patch goes back to the nearest
+      step, which for tiny times like a 0.5 ms attack is a few microseconds off.)
 
 On the PC instead (the way they got there: board saves failed after five): the card mounted,
 build/lpg_presets/*.json copied into its /presets and compared, its filesystem checked.
@@ -350,6 +351,13 @@ class Console:
         return {m.group(1): m.group(2) for m in re.finditer(r"^P (\w+) (\S+)$", t, re.M)}
 
 
+def exact(s):
+    """A dumped value (6 decimals) for the console, whose parser truncates to Q16: half a step
+    added away from zero, so the value lands on the step it was dumped from."""
+    x = float(s)
+    return f"{x + math.copysign(0.5 / 65536, x):.8f}" if x else "0"
+
+
 def cmd_upload(a):
     ps = build()
     c = Console()
@@ -390,7 +398,7 @@ def cmd_upload(a):
         # the patch back: the preset parameters, then the tables by bank and number
         for n in SAVED:
             if n in before:
-                c.cmd(f"synth {n} {before[n]}")
+                c.cmd(f"synth {n} {exact(before[n])}")
         for n in ("aBank", "aTable", "bBank", "bTable"):
             c.cmd(f"synth {n} {before[n]}")
         after = c.dump()
