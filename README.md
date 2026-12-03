@@ -1,11 +1,19 @@
 # Clonomachine
 
-A time-stretching sampler on the ULX3S-85F FPGA board:
-[BufGrainPlay](https://github.com/aleksandarkoruga/BufGrainPlay) grain engine and a
-[Bungee](https://github.com/bungee-audio-stretch/bungee) phase vocoder in fabric (per slot,
-switchable live), a [PMWave](https://github.com/aleksandarkoruga/pmwave) plate reverb, a break
-cutter on the on-board ESP32, USB-MIDI, VexRiscv/LiteX SoC, SD sample library, OSC control
-(through a PC bridge for now, see [OSC](#osc)), ΔΣ audio out.
+A time-stretching sampler and wavetable synth on the ULX3S-85F FPGA board:
+
+- three sample voices on a [BufGrainPlay](https://github.com/aleksandarkoruga/BufGrainPlay) grain
+  engine and a [Bungee](https://github.com/bungee-audio-stretch/bungee) phase vocoder in fabric
+  (per voice, switchable live), with gates, attack / release and stutter;
+- a three-voice [wavetable synth](#wavetable-synth): two oscillators per voice, a quad morph filter
+  (clean SVF, Moog, TB-303, low-pass gate), envelopes, LFOs with a bounce, a mod matrix, presets
+  on the card that morph;
+- a [PMWave](https://github.com/aleksandarkoruga/pmwave) [plate reverb](#plate-reverb);
+- a [break cutter](#break-cutter-on-board-esp32) and a harmony generator on the on-board ESP32;
+- a VexRiscv / LiteX SoC: SD sample library, USB-MIDI host (a Machinedrum, a Midi Fighter
+  Twister; our own firmware for the OXI E16 in progress), the
+  [playing state kept through power cycles](#playing-state-through-power-cycles), status LEDs,
+  OSC control (through a PC bridge for now, see [OSC](#osc)), ΔΣ audio out.
 
 ```bash
 . ./env.sh          # tools/ (yosys, nextpnr, verilator, openFPGALoader, riscv gcc) + .venv (LiteX)
@@ -19,20 +27,24 @@ revisions in use are pinned in `deps.lock`, and so is OXI's E16 SDK (the control
 
 | Path | What |
 |---|---|
-| `rtl/sampler_engine.v` | audio engine: 3 slots × 32 grains, per-grain SDRAM line cache, gate, stutter, latency line, algorithm crossfade, stereo mixer (per-slot left/right/both) |
+| `rtl/sampler_engine.v` | audio engine: 3 voices × 32 grains, per-grain SDRAM line cache, gate with attack / release, stutter, latency line, algorithm crossfade, stereo mixer (per-voice left/right/both) |
 | `rtl/pv_unit.v` | phase vocoder (Bungee Basic) shared by the slots: FFT, CORDIC, partials, overlap-add rings |
+| `rtl/reverb_unit.v` | the PMWave plate reverb (bit-exact with `model/reverb_model.cpp`) |
 | `rtl/dsm_dac.v` | 2nd-order ΔΣ → 4-bit R-2R (mode 0) or 1-bit (mode 1), OSR 256; one per jack channel |
 | `rtl/synth_*.v`, `rtl/line_arb.v` | wavetable synth (in the default gateware, `--no-synth` leaves it out): oscillators, filter engine, mixer, SDRAM line arbiter |
 | `rtl/*.hex` | Hann / 2^x / PV sine, CORDIC, synthesis-window ROMs, synth tables (`scripts/gen_roms.py`), synth microcode (`scripts/synth_asm.py`) |
 | `model/` | bit-exact C++ golden models (engine, `pv_model`), float references (BufGrainPlay, `pv_float` = Bungee), `pv_render`, `test_pv_engine`; the wavetable synth model (`synth_*`, `wt_tables`) |
-| `sim/` | Verilator: RTL vs model (`make run`), PV unit job by job (`make pvrun`), DSM spectrum test |
+| `sim/` | Verilator: RTL vs model (`make run`), PV unit job by job (`make pvrun`), the reverb, the synth's units and its firmware against its RTL, DSM spectrum test; `test_sdcard_fix.py` (Migen) for the SD fixes |
 | `include/sampler_regs.h` | engine register map (RTL, model, firmware) |
 | `include/sampler_events.h` | 8-byte control events + SLIP/CRC framing + RAW_PARAM ids |
-| `soc/ulx3s_sampler.py` | LiteX SoC (VexRiscv, SDRAM, SD, SPI flash, on-board ESP32 UART, USB host on US2 (OHCI), sampler) |
-| `fw/` | firmware: SD index + SDRAM cache, tempo/slot logic, USB-MIDI host + MIDI pages (`/midimap.json`), Monomachine map, shell; the synth's control (`synth_ctl.c`, `synth_filt_ctl.c`), wavetable levels (`synth_wt.c`), scales and tunings (`scales.c`), its board glue (`synth.c`) |
+| `soc/ulx3s_sampler.py` | LiteX SoC (VexRiscv, SDRAM, SD, SPI flash, on-board ESP32 UART, USB host on US2 (OHCI), sampler, synth, reverb); `soc/sdcard_fix.py`: litesdcard's write path and DMA with the fixes the board needs |
+| `fw/` | firmware: SD card driver (`sdc.c`), SD index + SDRAM cache (`samples.c`), tempo/voice logic, USB-MIDI host + MIDI pages (`/midimap.json`), Monomachine map, the Twister and the E16's pages (`twister.c`, `e16_layout.h`), the ESP link (`esplink.c`), the reverb's control (`reverb_ctl.c`), the playing state (`state.c`), the LEDs (`leds.c`), shell; the synth's control (`synth_ctl.c`, `synth_filt_ctl.c`), wavetable levels (`synth_wt.c`), presets (`synth_preset.c`), scales and tunings (`scales.c`), its board glue (`synth.c`) |
 | `include/synth_params.h` | the synth's parameters (firmware, MIDI map, OSC bridge, ESP) |
+| `include/param_info.txt` | every control's value format, detents and description (the E16, the Twister: `fw/param_rules.h` is generated from it) |
 | `esp/` | the on-board ESP32's MicroPython with our C module: the break cutter (`esp/cutter`), the harmony generator (`esp/harmony`) |
-| `host/` | loader, console, flash script, OSC bridge, SD card and wavetable preparation (`prepare_sd`, `prepare_wt`), MIDI map editor, SuperCollider example |
+| `e16/` | our firmware for the OXI E16 controller, on OXI's SDK ([e16/README.md](e16/README.md)) |
+| `scripts/` | ROM generators (`gen_roms.py`), the synth's microcode assembler (`synth_asm.py`), the nextpnr seed sweep (`seed_sweep.sh`), out-of-context unit builds (`ooc/`) |
+| `host/` | loader, console, flash script, OSC bridge, SD card and wavetable preparation (`prepare_sd`, `prepare_wt`), a full card backup (`sd_backup.sh`), MIDI map editor, the Twister's layout and editor, the E16 simulator, preset tools, SuperCollider example, the PC-side tests |
 
 ## Plate reverb
 
@@ -146,7 +158,7 @@ Planned:
 ## Build / run
 
 ```bash
-python soc/ulx3s_sampler.py --build                 # gateware + BIOS (routing 1-2 h; --no-synth: minutes)
+python soc/ulx3s_sampler.py --build                 # gateware + BIOS, default seed (routing 1-4 h; --no-synth: minutes)
 make -C fw                                          # firmware -> fw/sampler.bin
 python host/load_fw.py --bit build/ulx3s_sampler/gateware/radiona_ulx3s.bit -i   # RAM, dev loop
 host/flash.sh [all|bit|fw]                          # SPI flash: boots standalone at power-up
@@ -163,6 +175,19 @@ cd sim && make synthfw && ./obj_sfw/Vsynth_top      # the synth's firmware drivi
 g++ -O2 -std=c++20 -fwrapv -DPV_RTL_DIR=\"$PWD/rtl\" -o pv_render model/pv_render.cpp model/pv_float.cpp model/pv_model.cpp
 ./pv_render in.wav out_float.wav --speed 0.5 --pitch 3 --loop --fixed out_fpga.wav   # offline PV renders
 ```
+
+A nextpnr seed's timing only holds for the netlist it was found on. After a change to the RTL,
+route several seeds in parallel and pack one that meets all three clocks:
+
+```bash
+python soc/ulx3s_sampler.py --build --no-compile-gateware        # Verilog, BIOS, headers
+(cd build/ulx3s_sampler/gateware && yosys -q -l radiona_ulx3s.rpt radiona_ulx3s.ys)
+scripts/seed_sweep.sh build/ulx3s_sampler/gateware <tag> 1 2 3 4 5 6 7 8   # -> build/seeds/<tag>_s<N>.log/.config
+ecppack --bootaddr 0 --compress build/seeds/<tag>_s<N>.config --bit build/ulx3s_sampler/gateware/radiona_ulx3s.bit
+```
+
+then set `nextpnr_seed` in `soc/ulx3s_sampler.py`. The firmware is built against the generated
+headers; it only needs a rebuild when the registers change.
 
 The console and loader talk to the FT231X over libusb (pyftdi) because openFPGALoader
 leaves the chip in bit-bang mode. Only one program can hold the board at a time
@@ -186,7 +211,8 @@ channels (mixed to mono), any rate.
   own (`list 1`: `0014 38-Audio #0`, `#1`, ...): program change steps through the file.
   Constants in `fw/wavutil.h`; `host/test_wavutil.cpp` checks the conversion and the split.
 - **Index:** `<dir>/.smpidx` caches format, length, BPM, peak per WAV (name + size + date);
-  only new or changed files are parsed (731 files index in ~1.2 s).
+  only new or changed files are parsed (848 files index in ~0.8 s). A file in a format the
+  board can't play (e.g. ADPCM) is named at boot and skipped; it doesn't make the index new.
 - **Card access** (`fw/sdc.c`, from LiteX's driver): litesdcard drops a command response with a
   bad CRC without saying so and skips the data phase, leaving the card waiting for a block (and,
   on a write, the block in the DMA's FIFO). So writes go one block at a time with CMD13 after
@@ -198,6 +224,8 @@ channels (mixed to mono), any rate.
   fault made on purpose on `/sdwt.bin`'s first block, then the recovery. Reads ~7 MB/s raw.
 - **Seamless switching:** every grain keeps reading the buffer it started in, the playhead
   moves to the same sixteenth of the bar in the new loop: switches crossfade, no gap.
+- **Backup:** `host/sd_backup.sh` copies the whole card to `~/Music/fpga_sd_full_<date>` and
+  compares it (only reads the card; these copies are never deleted by the tools).
 - **Preparing a card on the PC** (faster loads, nothing left to analyse on the board), also
   after adding new samples: `host/prepare_sd.sh /run/media/$USER/FPGA` reports,
   `... --write` backs the card up to `~/Music/fpga_sd_backup_<date>` (older backups go to
@@ -349,9 +377,10 @@ load shows a bar across all eight. **With 5 and 7 dark, unplugging loses nothing
   switch the new file's own playhead), then the playhead runs at `rate` from there (slow,
   reverse...). Not synced to the bars: a long file plays a different part on every pass.
 
-## Wavetable synth model (not in the gateware)
+## Wavetable synth model
 
-`model/synth_engine.*` models a planned 3-voice wavetable synth in the style of today's software wavetable synths: 2 wavetable
+`model/synth_engine.*` is the synth's model, written before its hardware (in the style of
+today's software wavetable synths): 2 wavetable
 oscillators per voice (256 frames x 2048 samples, octave mip levels in SDRAM played from block-RAM
 frame caches, 2x oversampled with an 8-tap sinc read and a half-band decimator), stepped or smooth
 table position, two warp slots per oscillator (sync, bend, asym, PWM, mirror, quantize, odd/even,
@@ -386,6 +415,15 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
   lays out a clone of mattetti's wavetable collection on GitHub as banks 1..13 (digital, analog +
   EDM, classic, by instrument, by manufacturer, and its single-cycle folders as one table each)
   next to the card's first 128 (`prepare_wt --first N` numbers from N; `--table-per-folder`).
+- **Low-pass gate** (filter model 3, after Parker and D'Angelo's model of the Buchla 292,
+  DAFx-13; `host/lpg_ref.py` checks the form the microcode uses against the paper's): a
+  vactrol-driven gate that closes by itself. `cutoff` is the light on the vactrol (the bottom of
+  the knob is dark), `res` its feedback, `drive` the input; the slot's type is the mode: 0 both
+  (filter and amplitude), 1 VCA, 2 lowpass (it doesn't close fully: give the amplitude envelope
+  a decay), 3 lowpass with a limiter in the feedback (self-oscillating at the top). The vactrol
+  rises within about a millisecond and falls 12 to 40 octaves a second (faster when bright), so
+  a short strike on the cutoff (an envelope of 10-50 ms) gives the pluck, ~150-250 ms long; an
+  LFO with a bounce on the cutoff gives a bouncing ball.
 - **Presets** on the card, `/presets/NNN_name.json` (`fw/synth_preset.h`: the patch in natural
   units with the parameter names, the tables by name). `presetA` and `presetB` pick two by
   number, `presetMorph` morphs the patch between them (knobs move along their curve, switches
@@ -398,11 +436,12 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
   it reaches that value (pickup: the Machinedrum can't be told). `synth undo` (right bottom) puts
   the last keep's preset and the morph back (one step; the sound stays until the morph moves).
   A save goes to a temporary file, is read back and compared, then replaces the old file, so a
-  failed write leaves the old preset; after a failed write the card is initialised again (a
-  transfer left open would block every read). It takes ~0.4 s of card work, with MIDI and the
-  synth served between its steps as during a bank load. Console `sdwt <KB> [1]` writes, reads
-  back and compares a scratch file `/sdwt.bin` (1: block by block), `sdwt stress <n>` n of them
-  at random sizes, `sdwt rm` removes it.
+  failed write leaves the old preset (the card's driver recovers the faults the SD core hides,
+  see [SD card](#sd-card)). It takes ~0.4 s of card work, with MIDI and the synth served between
+  its steps as during a bank load. Console `sdwt <KB>` writes, reads back and compares a
+  scratch file `/sdwt.bin`, `sdwt stress <n>` n of them at random sizes, `sdwt rm` removes it.
+  `host/lpg_presets.py` builds a set around the low-pass gate and the bounce (`lab` renders each
+  in the simulator for its level, `upload` saves them through the board).
 - **Live controls** for a drum machine's few knobs, offsets on whatever the preset set (not
   saved in presets): `liveAttack` (every attack), `liveLength` (every decay and release: short
   to long notes in one knob), `liveTune` (semitones), `liveCutoff` (+-5 octaves), `liveMod`
@@ -451,7 +490,7 @@ channel 9 (its page in `/midimap.json`), by OSC (`/synth/...`) or the console (`
 
 The firmware's control runs every 64 samples (integer arithmetic) and writes only the registers
 that change; `sim/tb_synth_fw.cpp` runs it against the RTL in Verilator (pitch, filter, ladders,
-scales, degrees, glide, the budget, presets, the live controls) and checks its table levels
+scales, degrees, glide, the budget, presets, the live controls, the low-pass gate) and checks its table levels
 against the model. A table position moves at most one frame per tick: an oscillator caches two
 frames, and a bigger jump (a fast LFO on the position) would replace both and drop out until
 they load. In poly mode each voice plays at 1/sqrt(3) so three voices don't clip; a DC blocker
@@ -465,7 +504,8 @@ sample banks stay resident instead of 4 and the BIOS keeps its console). `rtl/sy
 block RAM filled from SDRAM through `rtl/line_arb.v` (the sampler engine keeps priority on the line
 queue), the warp ALU, the 8-tap sinc read, sub and noise. `rtl/synth_filt.v` is a microcoded
 engine (programs from `scripts/synth_asm.py`): the four filter slots run as threads, the three
-voices as lanes; clean SVF, TB-303 and Moog so far. `rtl/synth_top.v` adds the voice mixer and the
+voices as lanes; clean SVF, Moog, TB-303 and the low-pass gate (its vactrol runs in the
+firmware, at the control rate). `rtl/synth_top.v` adds the voice mixer and the
 half-band decimator. The output is mono, added to the right channel, and sent to the plate reverb
 (`SMP_G_SYN_SEND`, `fxSend`). Its wavetables live in the top 8 MB of the SDRAM; a write to an
 oscillator's level address drops its cached frames (another table or level never plays stale
@@ -481,9 +521,9 @@ Out of context the oscillators take 7.1k LUTs, 15 block RAMs and 17 multipliers 
 filter engine 11.9k LUTs, 4 block RAMs and 15 multipliers (62 MHz). Of the 1024 cycles per sample,
 the oscillators use 925 with 3 voices x 2 oscillators x unison 4, the filter engine 980 with four
 TB-303 slots. In the full gateware it needs 203 of the 208 block RAMs (with the BIOS built with LTO
-and without its console, which frees 9; the boot sequence stays, the prompt goes) and 92 % of the
-logic; routing then takes 1-2 hours. Seed 8 (the default): audio 54.2 MHz (49.15 needed), sys
-49.4 (45), USB 78.1 (48); 203 / 208 block RAMs, 93 % of the logic, 87 multipliers. The USB host's control port sits behind a register stage
+and without its console, which frees 9; the boot sequence stays, the prompt goes) and 94 % of the
+logic; routing then takes 1-4 hours. Seed 4 (the default): audio 55.2 MHz (49.15 needed), sys
+51.6 (45), USB 72.2 (48); 203 / 208 block RAMs, 94 % of the logic, 87 multipliers. The USB host's control port sits behind a register stage
 (`_WbSlice` in `soc/ulx3s_sampler.py`): the shared bus's decode into its clock-crossing inputs had
 become the sys clock's worst path.
 
@@ -494,6 +534,9 @@ SPI flash ISSI IS25LP128 (bitstream @0, firmware boot image @4 MB).
 On-board ESP32 (ESP32-D0WD-V3, PSRAM, 16 MB flash) on its own UART: K3 FPGA TX -> ESP RX, K4 ESP
 TX -> FPGA RX, 3 Mbaud. The board has the v3.1.6+ ESP pinout (EN J5, GPIO0 F1, GPIO22 L2; the
 LiteX platform has the v3.0.x pins), see `host/esp32/README` for the pass-through / esptool.
+The ESP's flash voltage is set to 3.3 V by its efuses (its strapping pin could pick 1.8 V at a
+reset, which corrupted the flash). The board can't switch itself off while a PC holds US1 (the
+FT231X keeps it powered): it gets unplugged, see the LEDs above.
 
 ## License
 
@@ -503,6 +546,8 @@ MIT (`LICENSE`), except:
   (`model/pv_float.*`, `model/pv_model.*`, `model/pv_render.cpp`, `rtl/pv_unit.v`): Mozilla
   Public License 2.0, as stated in each file;
 - FatFs in `fw/fatfs/`: its own BSD-style license (ChaN), in the files;
+- the SD card driver `fw/sdc.c` (from LiteX's liblitesdcard) and `soc/sdcard_fix.py` (from
+  litesdcard): BSD 2-Clause, as stated in the files;
 - the quad morph filter port `model/synth_qmf.h`, derived from
   [QuadMorphFilter](https://github.com/OTODESK4193/QuadMorphFilter): GNU AGPL 3.0, as stated in the
   file (the synth model binary links it); likewise the synth microcode `scripts/synth_asm.py` with
