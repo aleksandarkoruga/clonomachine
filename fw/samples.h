@@ -86,6 +86,7 @@ void samples_list(int lib, int bank);
 void samples_stats(void);
 void samples_sdbench(void);
 void samples_sdwt(int argc, char** argv); /* console sdwt: the card's write path */
+int samples_load_progress(void);          /* a bank loading: its share loaded 0..256, else -1 */
 void samples_sdtest(void);                /* console sdtest: fw/sdc.c's write recovery */
 /* after a failed write: the card initialised again (a multi-block write left open blocks every
    read) and the volume mounted again (open files are lost, the loader's job is dropped); 1 ok */

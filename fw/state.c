@@ -415,6 +415,10 @@ void state_boot(void) {
     g.gather_at = now();
 }
 
+/* 1: a change waiting for its quiet 5 s; 2: changing all along (an LFO on a CC), saved every 30 s */
+static int g_cont;
+int state_unsaved(void) { return g.dirty ? 1 + g_cont : 0; }
+
 void state_poll(void) {
 #if HAVE_FLASH
     const uint32_t t = now();
@@ -452,8 +456,10 @@ void state_poll(void) {
     }
     g.dirty = c != g.saved_crc;
     if (g.on && g.dirty && (t - g.changed_at >= QUIET || t - g.dirty_at >= LONGEST) &&
-        (!g.fail_row || t - g.failed_at >= LONGEST))
+        (!g.fail_row || t - g.failed_at >= LONGEST)) {
+        g_cont = t - g.changed_at < QUIET;
         start_write(0);
+    }
 #endif
 }
 

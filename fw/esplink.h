@@ -19,6 +19,7 @@ void esplink_syn_param(int p, int32_t v);   /* a synth parameter the ESP needs (
 void esplink_syn_trig(void);                /* a harmony chord step trig (harmTrig)            */
 void esplink_status(void);                  /* console "esp"                                  */
 void esplink_console(int argc, char** argv); /* console "esp [sim|crash|log]"                 */
+int esplink_link_up(void);                  /* the ESP itself (not the PC stand-in) is linked    */
 int esplink_sim(void);                      /* "esp sim 1": the PC stands in for the ESP         */
 void esplink_set_sim(int on);
 void esplink_sim_event(const struct smp_event* e); /* console frames while the PC stands in   */

@@ -12,6 +12,7 @@
 #include "../include/sampler_events.h"
 #include "engine.h"
 #include "esplink.h"
+#include "leds.h"
 #include "midimap.h"
 #include "samples.h"
 #include "scales.h"
@@ -791,7 +792,14 @@ void synth_init(void) {
     for (int r = 0; r < WT_REGIONS; ++r)
         g_reg[r].entry = -1;
     scan_tables();
+    if (g_ncat)
+        leds_boot_done(LB_TABLES);
     scan_presets();
+    for (int n = 0; n < PR_MAX; ++n)
+        if (g_pfile[n][0]) {
+            leds_boot_done(LB_PRESETS);
+            break;
+        }
     g_builtin = g_ncat == 0;
     if (g_builtin)
         load_builtins();

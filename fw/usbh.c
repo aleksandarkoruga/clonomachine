@@ -725,6 +725,13 @@ int usbh_twister_send(uint8_t st, uint8_t d1, uint8_t d2) {
     return 1;
 }
 int usbh_twister_ok(void) { return g_out.dev >= 0; }
+int usbh_devices(void) {
+    int n = 0;
+    if (g_u.state == ST_RUN)
+        for (int i = 0; i < NDEV; ++i)
+            n += g_dev[i].used != 0;
+    return n;
+}
 
 static inline int onext(int i) { return i == NOTD ? 0 : i + 1; }
 
@@ -1090,6 +1097,7 @@ void usbh_descriptors(void) {
 
 #else
 void usbh_init(void) {}
+int usbh_devices(void) { return 0; }
 void usbh_poll(void) {}
 void usbh_service(void) {}
 void usbh_status(void) { printf("usb: no USB host in this gateware\n"); }

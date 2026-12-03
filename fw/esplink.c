@@ -342,6 +342,7 @@ static void byte_in(uint8_t c) {
 }
 
 int esplink_sim(void) { return g.sim; }
+int esplink_link_up(void) { return g.path_up[ESP]; }
 void esplink_sim_event(const struct smp_event* e) { event_in(e, SIM); }
 void esplink_set_sim(int on) {
     g.sim = on;

@@ -10,6 +10,7 @@
 #include <libbase/uart.h>
 #include <generated/csr.h>
 #include <generated/soc.h>
+#include "leds.h"
 #include "sdc.h"
 
 #include "engine.h"
@@ -153,6 +154,7 @@ static void shell_line(char* line) {
     else if (!strcmp(c, "sdwt")) samples_sdwt(argc, argv);
     else if (!strcmp(c, "sdclk") && argc > 1) sdc_set_clk(strtoul(argv[1], NULL, 10));
     else if (!strcmp(c, "sdc")) sdc_report();
+    else if (!strcmp(c, "leds")) leds_report();
     else if (!strcmp(c, "sdtest")) samples_sdtest();
     else if (!strcmp(c, "verify") && argc > 2) { void samples_verify(int, int); samples_verify(atoi(argv[1]), atoi(argv[2])); }
     else if (!strcmp(c, "prof")) prof();
@@ -346,6 +348,7 @@ static void route_pending(int from_loader) {
 /* samples_idle_hook: called by the loader between slices of work */
 static void console_pump(void) {
     synth_service();
+    leds_service();
     PF(PF_B_CONSOLE, console_drain());
     PF(PF_B_USB, usbh_poll()); /* MIDI keeps flowing while banks load */
     PF(PF_B_REVERB, reverb_service());
@@ -360,6 +363,7 @@ int main(void) {
 #endif
     state_early();
     uart_init();
+    leds_init();
     printf("\n\e[1mULX3S sampler\e[0m  slots %d  audio clk %lu Hz  fs %lu.%03lu Hz\n", NUM_SLOTS,
            (unsigned long)AUDIO_CLK_FREQ, (unsigned long)(eng_fs_q16() >> 16),
            (unsigned long)(((eng_fs_q16() & 0xFFFF) * 1000) >> 16));
@@ -388,7 +392,8 @@ int main(void) {
         samples_load_builtin();
         for (int s = 0; s < NUM_SLOTS; ++s)
             g_slots[s].lib = 0;
-    }
+    } else
+        leds_boot_done(LB_INDEX);
     eng_write(SMP_ADDR(SMP_GLOBAL_SLOT, SMP_G_MASTER), 4096);
     for (int s = 0; s < NUM_SLOTS; ++s)
         slot_select(s, (g_slots[s].lib == 0 && s) ? 1 : 0);
@@ -398,6 +403,7 @@ int main(void) {
 
     state_early();
     mapping_midimap_load();
+    leds_boot_done(LB_MIDIMAP);
     synth_init();
     reverb_init();
     state_boot(); /* the state saved before the power went (UP held: the defaults) */
@@ -405,6 +411,7 @@ int main(void) {
     samples_idle_hook = console_pump;  /* loader slices: dispatch events */
     samples_drain_hook = io_drain;      /* inside SD reads: buffer only */
     g_pf_since = eng_status(SMP_SG_SAMPLES);
+    leds_boot_loop();
     for (;;) {
         PF(PF_CONSOLE, {
             console_drain();
@@ -422,6 +429,7 @@ int main(void) {
         PF(PF_SLOTS, slots_service());
         PF(PF_SYNTH, synth_service());
         state_poll();
+        leds_service();
     }
     return 0;
 }

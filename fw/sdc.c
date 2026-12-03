@@ -426,6 +426,7 @@ int sdc_write(uint32_t block, uint32_t count, const void* buf) {
 }
 
 int sdc_dead(void) { return g_dead; }
+uint32_t sdc_faults(void) { return g_n.rerr + g_n.werr; }
 
 /* ---- the console ------------------------------------------------------------------------- */
 
@@ -494,6 +495,7 @@ int sdc_read(uint32_t b, uint32_t c, void* p) { (void)b, (void)c, (void)p; retur
 int sdc_write(uint32_t b, uint32_t c, const void* p) { (void)b, (void)c, (void)p; return SDC_NOINIT; }
 void sdc_set_clk(unsigned long hz) { (void)hz; }
 int sdc_dead(void) { return 0; }
+uint32_t sdc_faults(void) { return 0; }
 void sdc_report(void) {}
 int sdc_selftest(uint32_t b, void* x, void* y, void* z) { (void)b, (void)x, (void)y, (void)z; return -1; }
 const char* sdc_err_name(int e) { (void)e; return "?"; }

@@ -3,6 +3,7 @@
 #include "mapping.h"
 
 #include "esplink.h"
+#include "leds.h"
 #include "reverb.h"
 
 #include <stdio.h>
@@ -212,11 +213,13 @@ void mapping_event(const struct smp_event* e) {
         set_global_bpm((uint32_t)e->value);
         break;
     case EV_START: /* the beat counter restarts, bgAdvance's time counts from here */
+        leds_transport(1);
         esplink_transport(1);
         eng_write(SMP_ADDR(SMP_GLOBAL_SLOT, SMP_G_BEAT_CTRL), 1);
         slots_transport_start();
         break;
     case EV_STOP: /* transport stop: every voice's gate closes (1 ms ramp) */
+        leds_transport(0);
         esplink_transport(0);
         for (int i = 0; i < NUM_SLOTS; ++i)
             eng_slot_write(i, SMP_R_STROBE, SMP_STROBE_GATE_OFF);
@@ -554,6 +557,7 @@ void mapping_midi_at(uint8_t st, uint8_t d1, uint8_t d2, uint32_t t) {
     }
     if (st < 0x80 || st >= 0xF0)
         return;
+    leds_midi();
     const int type = st & 0xF0, chan = st & 0xF;
     if (g_mm.reverb.chan != 0xFF && chan == g_mm.reverb.chan) { /* the plate reverb's page */
         const struct mm_reverb* rv = &g_mm.reverb;

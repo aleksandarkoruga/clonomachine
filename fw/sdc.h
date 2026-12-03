@@ -23,6 +23,7 @@ int sdc_read(uint32_t block, uint32_t count, void* buf);  /* SDC_*; recovers and
 int sdc_write(uint32_t block, uint32_t count, const void* buf);
 void sdc_set_clk(unsigned long hz);
 int sdc_dead(void);
+uint32_t sdc_faults(void);                            /* read and write faults so far */
 void sdc_report(void);  /* console: counters, the card's state, the error log */
 /* the recovery of a write whose data phase the core dropped, on the board (writes the block
    twice: through the injected fault, then a normal write); 0 ok */

@@ -26,6 +26,7 @@
 #ifdef CSR_SDCARD_BASE
 #include "fatfs/diskio.h"
 #include "fatfs/ff.h"
+#include "leds.h"
 #include "sdc.h"
 #endif
 
@@ -355,6 +356,7 @@ static uint32_t g_sd_time, g_sd_calls;
 static DRESULT sd_read(BYTE d, BYTE* b, LBA_t sec, UINT n) {
     (void)d;
     drain_hook();
+    leds_sd();
     ++g_sd_calls;
     DRESULT res = RES_OK;
     g_in_sd_read = 1;
@@ -382,6 +384,7 @@ static uint32_t g_sdw_calls, g_sdw_blocks, g_sdw_fail;
 static DRESULT sd_write(BYTE d, const BYTE* b, LBA_t sec, UINT n) {
     (void)d;
     drain_hook();
+    leds_sd();
     ++g_sdw_calls;
     g_sdw_blocks += n;
     int st = SDC_OK;
@@ -841,6 +844,23 @@ static uint32_t g_idle_since;
 /* this file's time (engine samples): open + seek, reads (of which in sd_read, and its calls),
    gain / conversion, the loader's breaks, finishing */
 static uint32_t g_t_open, g_t_read, g_t_copy, g_t_hook, g_t_fin;
+
+/* the bank being loaded: its samples ready, the current one by its frames read (0..256), -1 none */
+int samples_load_progress(void) {
+    if (!g_job.active)
+        return -1;
+    const struct bank* b = samples_bank(g_job.lib, g_job.bank);
+    if (!b || b->count <= 0)
+        return -1;
+    uint32_t ready = 0;
+    for (int i = 0; i < b->count; ++i)
+        ready += g_libs[g_job.lib].s[b->first + i].ready ? 256u : 0u;
+    const struct sample* s = &g_libs[g_job.lib].s[g_job.idx];
+    if (!s->ready && s->frames)
+        ready += (uint32_t)(((uint64_t)g_job.done * 256u) / s->frames);
+    const uint32_t p = ready / (uint32_t)b->count;
+    return p > 256 ? 256 : (int)p;
+}
 
 static int bank_complete(int lib, const struct bank* b) {
     for (int i = 0; i < b->count; ++i)
@@ -1496,6 +1516,7 @@ int samples_init(void) {
         return 0;
     }
     g_card_ok = 1;
+    leds_boot_done(LB_CARD);
     const uint32_t t0 = now_samples();
     int total = 0;
     for (int l = 0; l < MAX_LIBS; ++l)
