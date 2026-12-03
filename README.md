@@ -310,6 +310,15 @@ Console `state` (status), `state save`, `state defaults`, `state on|off` (autosa
 `host/test_state.c` checks the records on the PC (writes cut at any byte, corrupt records, the
 ring wrapping).
 
+**The eight LEDs** (`fw/leds.c`): during boot one lights per stage done (card mounted, samples
+indexed, MIDI map, wavetables, presets, ESP link, USB devices, ready; a missing one stays dark),
+so a boot that hangs shows where. Then: 0-3 the beat in the bar (dark while stopped), 4 MIDI in,
+5 the card busy (blinking after a card fault, fast when the card is left alone until a restart),
+6 the ESP link (blinking when down), 7 a change not yet in the flash (a slow blink while things
+change all along, e.g. an LFO on a CC: saved every 30 s); a bank taking longer than 150 ms to
+load shows a bar across all eight. **With 5 and 7 dark, unplugging loses nothing.** Console
+`leds` prints what they show.
+
 ## Behaviour notes (design decisions)
 
 - Grain engine = BufGrainPlay: "OLA stretch" and "granular" are only parameter values.
