@@ -232,8 +232,8 @@ def main():
         help="Synth frame cache size log2 (10: 1024-sample frames, 9: 512).")
     parser.add_target_argument("--synth-voices", default=3, type=int, choices=(2, 3),
         help="Synth voices (each: two oscillators and a filter lane).")
-    # With the synth the BIOS is built with LTO, without its console and its commands and without
-    # SD-card boot (that frees 15 block RAMs; the boot sequence, flash or serial, stays, the prompt
+    # With the synth the BIOS is built with LTO, without its console, its commands, SD-card boot
+    # and banner (that frees 15 block RAMs; the boot sequence, flash or serial, stays, the prompt
     # goes); the synth filter's register files use some of them. Seed 4: audio 55.2 / sys 51.6 /
     # usb 72.2 MHz (the netlist with soc/sdcard_fix.py; seed 2 gave audio 51.0). Seeds:
     # scripts/seed_sweep.sh (a sweep keeps the routed configs, which pack into a bitstream without
@@ -259,9 +259,10 @@ def main():
     )
     builder = Builder(soc, **parser.builder_argdict)
     if synth:
-        # the BIOS without its (disabled) console's commands and without SD-card boot: 8 block
-        # RAMs instead of 14, for the synth filter's register files (soc/bios/Makefile)
+        # the BIOS without its (disabled) console's commands, SD-card boot and banner: 7 block
+        # RAMs instead of 13, for the synth filter's register files (soc/bios/Makefile)
         soc.add_constant("SDCARD_BOOT_DISABLE")
+        soc.add_config("BIOS_NO_PROMPT")         # no banner: 13.7 KB, 7 block RAMs
         bios_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bios")
         builder.software_packages = [(n, bios_dir if n == "bios" else d) for n, d in builder.software_packages]
     if args.build:
