@@ -16,6 +16,11 @@
 // (Q1.17); page 1: 0..15 next pole (Q1.17). Each rail then ramps to its target over the block.
 //
 // The one multiplier (25 x 18, split like the engine's) has 3 cycles of latency.
+//
+// Shimmer (model/reverb_model.h): a pitch shifter in the plate's loop on its own 18 x 18
+// multiplier and a 2048 x 18 delay (2 EBR), run from the third cycle while the plate works (~50
+// cycles); its feedback joins the next input. Page 1 regs 16..19: feedback gain (Q3.15, 0 off),
+// shifter phase increments 1 and 2 ((ratio - 1) * 2^21), bit 0 both shifters.
 module reverb_unit #(
     parameter T0_HEX = "rv_t0.hex",
     parameter T1_HEX = "rv_t1.hex"
@@ -68,6 +73,24 @@ module reverb_unit #(
             if (!waddr[5] &&  waddr[4]) nxt_gain[waddr[3:0]] <= wdata[16:0];
             if ( waddr[5] && !waddr[4]) nxt_pole[waddr[3:0]] <= wdata[16:0];
         end
+    reg [16:0] sh_fbg;                   // shimmer: feedback gain, phase increments, both shifters
+    reg [31:0] sh_inc0, sh_inc1;
+    reg        sh_dual;
+    always @(posedge clk)
+        if (rst) begin
+            sh_fbg  <= 17'd0;
+            sh_inc0 <= 32'd0;
+            sh_inc1 <= 32'd0;
+            sh_dual <= 1'b0;
+        end else if (we && waddr[5] && waddr[4])
+            case (waddr[1:0])
+            2'd0: sh_fbg  <= wdata[16:0];
+            2'd1: sh_inc0 <= wdata;
+            2'd2: sh_inc1 <= wdata;
+            default: sh_dual <= wdata[0];
+            endcase
+    reg signed [17:0] sh_f;              // the shimmer's feedback (Q2.16), into the next input
+    wire signed [23:0] ins = sat24($signed({{24{in[23]}}, in}) + ($signed({{30{sh_f[17]}}, sh_f}) <<< 6));
 
     // ------------------------------------------------------------------ DC blockers
     // One-pole high-pass on the input and the output, y = x - x1 + y1 - y1/1024 (~7.5 Hz), 8
@@ -78,18 +101,21 @@ module reverb_unit #(
     reg signed [24:0] hd_in, hd_out;
     reg signed [39:0] hy_in, hy_out, hl_in, hl_out;
     reg [1:0]         hp_s;
+    reg               sh_go;             // out is this sample's: the shimmer starts
     wire              hp_go;
     always @(posedge clk) begin
         if (rst) begin
             hp_s <= 2'd0;
+            sh_go <= 1'b0;
             hx_in <= 0; hx_out <= 0; hp_in <= 0; out <= 0;
             hy_in <= 0; hy_out <= 0;
         end else begin
             hp_s <= {hp_s[0], hp_go};
+            sh_go <= hp_s[1];
             if (hp_go) begin
-                hd_in  <= $signed({in[23], in}) - $signed({hx_in[23], hx_in});
+                hd_in  <= $signed({ins[23], ins}) - $signed({hx_in[23], hx_in});
                 hd_out <= $signed({out_raw[23], out_raw}) - $signed({hx_out[23], hx_out});
-                hx_in  <= in;
+                hx_in  <= ins;
                 hx_out <= out_raw;
                 hl_in  <= hy_in - (hy_in >>> 10);
                 hl_out <= hy_out - (hy_out >>> 10);
@@ -161,7 +187,8 @@ module reverb_unit #(
     reg signed [17:0] tp0, tp1, tp2, tp3;
     reg signed [17:0] a0, a1, a2, a3;
     reg signed [42:0] acc;
-    assign busy = (state != S_IDLE) || start;
+    wire sh_busy;
+    assign busy = (state != S_IDLE) || start || sh_busy;
 
     wire [3:0] wj = {rs[3:2], 2'b00};  // scatter: the junction's first rail
     wire [1:0] jj = rs[3:2];
@@ -323,6 +350,199 @@ module reverb_unit #(
             end
         end
         default: state <= S_IDLE;
+        endcase
+    end
+
+    // ------------------------------------------------------------------ shimmer
+    reg [17:0] shd [0:2047];
+    reg [10:0] shd_ra, shd_wa;
+    reg [17:0] shd_q, shd_wd;
+    reg        shd_we;
+    always @(posedge clk) begin
+        if (shd_we) shd[shd_wa] <= shd_wd;
+        shd_q <= shd[shd_ra];
+    end
+    integer k1;
+    initial for (k1 = 0; k1 < 2048; k1 = k1 + 1) shd[k1] = 18'd0;
+    reg signed [17:0] sm_a, sm_b;        // its multiplier: the product two cycles after the operands
+    reg signed [35:0] sm_p;
+    always @(posedge clk)
+        sm_p <= sm_a * sm_b;
+    function signed [17:0] sat18w;
+        input signed [19:0] v;
+        begin
+            if (v > 20'sd131071)       sat18w = 18'sd131071;
+            else if (v < -20'sd131072) sat18w = -18'sd131072;
+            else                       sat18w = v[17:0];
+        end
+    endfunction
+    localparam SH_IDLE = 5'd0, SH_T0 = 5'd1, SH_T1 = 5'd2, SH_T2 = 5'd3, SH_T3 = 5'd4, SH_T4 = 5'd5,
+               SH_T5 = 5'd6, SH_X0 = 5'd7, SH_X1 = 5'd8, SH_X2 = 5'd9, SH_L0 = 5'd10, SH_L2 = 5'd11,
+               SH_C0 = 5'd12, SH_C2 = 5'd13, SH_C4 = 5'd14, SH_F2 = 5'd15, SH_G0 = 5'd16, SH_G1 = 5'd17,
+               SH_G2 = 5'd18;
+    reg [4:0]  sh_st;
+    reg [16:0] g_x2, g_s;                // crossfade: the triangle squared, smoothstep 3x^2 - 2x^3
+    reg        sh_wt;                    // a multiplier wait cycle (L1, C1, C3, F1)
+    reg [10:0] sh_w, t_d;
+    reg [31:0] sh_p0, sh_p1;
+    reg        s1, tsel;                 // shifter, tap (0 A, 1 B: phase + 1/2)
+    reg [15:0] t_fr;
+    reg signed [17:0] sa0, tA, tB, y0, y1, sh_lp, sh_hx, sh_h, sh_c;
+    reg signed [29:0] sh_hy;             // 8 fraction bits
+    assign sh_busy = sh_go || sh_st != SH_IDLE;
+    wire [31:0] sp = s1 ? sh_p1 : sh_p0;
+    wire [32:0] tu = 33'h100000000 - {1'b0, sp ^ {tsel, 31'd0}};   // 2^32 - tap phase
+    wire [16:0] ga = sp[31] ? 17'h20000 - {sp[31:16], 1'b0} : {sp[31:16], 1'b0};  // A's triangle, Q16
+    always @(posedge clk) begin
+        shd_we <= 1'b0;
+        if (rst) begin
+            sh_st <= SH_IDLE;
+            sh_wt <= 1'b0;
+            sh_w  <= 11'd0;
+            sh_p0 <= 32'd0;
+            sh_p1 <= 32'd0;
+            sh_lp <= 18'sd0;
+            sh_hx <= 18'sd0;
+            sh_hy <= 30'sd0;
+            sh_f  <= 18'sd0;
+        end else if (sh_wt)
+            sh_wt <= 1'b0;
+        else case (sh_st)
+        SH_IDLE: if (sh_go) begin             // this output into the delay
+            shd_we <= 1'b1;
+            shd_wa <= sh_w;
+            shd_wd <= sat18w(($signed({out[23], out}) + 25'sd32) >>> 6);
+            s1    <= 1'b0;
+            tsel  <= 1'b0;
+            sh_st <= SH_G0;
+        end
+        SH_G0: begin                          // the shifter's crossfade gain: smoothstep(triangle)
+            sm_a  <= $signed({1'b0, ga});
+            sm_b  <= $signed({1'b0, ga});
+            sh_wt <= 1'b1;
+            sh_st <= SH_G1;
+        end
+        SH_G1: begin
+            g_x2  <= sm_p[32:16];
+            sm_a  <= $signed({1'b0, sm_p[32:16]});
+            sm_b  <= $signed({1'b0, ga});
+            sh_wt <= 1'b1;
+            sh_st <= SH_G2;
+        end
+        SH_G2: begin
+            g_s   <= 3 * g_x2 - 2 * sm_p[32:16];
+            sh_st <= SH_T0;
+        end
+        SH_T0: begin                          // delay 2048 (1 - p): D samples, fraction Q16
+            t_d    <= tu[31:21];
+            t_fr   <= tu[20:5];
+            shd_ra <= sh_w - tu[31:21];
+            sh_st  <= SH_T1;
+        end
+        SH_T1: begin
+            shd_ra <= sh_w - t_d - 11'd1;
+            sh_st  <= SH_T2;
+        end
+        SH_T2: begin
+            sa0    <= shd_q;
+            sh_st <= SH_T3;
+        end
+        SH_T3: begin
+            sm_a  <= sat18w($signed({{2{shd_q[17]}}, shd_q}) - $signed({{2{sa0[17]}}, sa0}));
+            sm_b  <= $signed({2'b00, t_fr});
+            sh_st <= SH_T4;
+        end
+        SH_T4: sh_st <= SH_T5;
+        SH_T5: begin : t5
+            reg signed [17:0] v;
+            v = sa0 + sm_p[33:16];
+            if (!tsel) begin
+                tA    <= v;
+                tsel  <= 1'b1;
+                sh_st <= SH_T0;
+            end else begin
+                tB    <= v;
+                sh_st <= SH_X0;
+            end
+        end
+        SH_X0: begin                          // crossfade: B + (A - B) ga
+            sm_a  <= sat18w($signed({{2{tA[17]}}, tA}) - $signed({{2{tB[17]}}, tB}));
+            sm_b  <= $signed({1'b0, g_s});
+            sh_st <= SH_X1;
+        end
+        SH_X1: sh_st <= SH_X2;
+        SH_X2: begin : x2
+            reg signed [17:0] v;
+            v = tB + sm_p[33:16];
+            if (!s1) begin
+                y0 <= v;
+                if (sh_dual) begin
+                    s1    <= 1'b1;
+                    tsel  <= 1'b0;
+                    sh_st <= SH_G0;
+                end else
+                    sh_st <= SH_L0;
+            end else begin
+                y1    <= v;
+                sh_st <= SH_L0;
+            end
+        end
+        SH_L0: begin : l0                     // low-pass (~5 kHz); both phases move on
+            reg signed [18:0] v;
+            v = sh_dual ? ($signed({y0[17], y0}) + $signed({y1[17], y1})) >>> 1 : $signed({y0[17], y0});
+            sm_a  <= sat18w($signed({v[18], v}) - $signed({{2{sh_lp[17]}}, sh_lp}));
+            sm_b  <= 18'sd62889;
+            sh_p0 <= sh_p0 + sh_inc0;
+            sh_p1 <= sh_p1 + sh_inc1;
+            sh_wt <= 1'b1;
+            sh_st <= SH_L2;
+        end
+        SH_L2: begin : l2                     // high-pass (~240 Hz)
+            reg signed [17:0] l;
+            reg signed [18:0] d;
+            l = sh_lp + sm_p[34:17];
+            d = $signed({l[17], l}) - $signed({sh_hx[17], sh_hx});
+            sh_lp <= l;
+            sh_hx <= l;
+            sh_hy <= sh_hy - (sh_hy >>> 5) + ($signed({{11{d[18]}}, d}) <<< 8);
+            sh_st <= SH_C0;
+        end
+        SH_C0: begin : c0                     // soft clip x - x^3 / 4, flat from 1.155
+            reg signed [17:0] h;
+            h = (sh_hy >>> 8) > 30'sd131071 ? 18'sd131071 : (sh_hy >>> 8) < -30'sd131072 ? -18'sd131072 : sh_hy[25:8];
+            sh_h <= h;
+            if (h >= 18'sd75674 || h <= -18'sd75674) begin
+                sm_a  <= h[17] ? -18'sd50449 : 18'sd50449;
+                sm_b  <= $signed({1'b0, sh_fbg});
+                sh_wt <= 1'b1;
+                sh_st <= SH_F2;
+            end else begin
+                sm_a  <= h;
+                sm_b  <= h;
+                sh_wt <= 1'b1;
+                sh_st <= SH_C2;
+            end
+        end
+        SH_C2: begin                          // h^2, then h^3
+            sm_a  <= sm_p[33:16];
+            sm_b  <= sh_h;
+            sh_wt <= 1'b1;
+            sh_st <= SH_C4;
+        end
+        SH_C4: begin : c4
+            reg signed [17:0] c3;
+            c3 = sm_p[33:16];
+            sm_a  <= sh_h - (c3 >>> 2);
+            sm_b  <= $signed({1'b0, sh_fbg});
+            sh_wt <= 1'b1;
+            sh_st <= SH_F2;
+        end
+        SH_F2: begin                          // x the feedback gain (Q3.15)
+            sh_f  <= sat18w(sm_p[34:15]);
+            sh_w  <= sh_w + 1'b1;
+            sh_st <= SH_IDLE;
+        end
+        default: sh_st <= SH_IDLE;
         endcase
     end
 endmodule

@@ -35,10 +35,51 @@ void ReverbModel::taps(uint32_t D, int32_t t[4]) {
     t[3] = k ? T[0][1024 - k] : 0;
 }
 
+inline int32_t sat18_(int64_t v) { return v > 131071 ? 131071 : v < -131072 ? -131072 : (int32_t)v; }
+
+void ReverbModel::shimmer(int32_t x24) {
+    shd[sh_w] = sat18_((x24 + 32) >> 6);
+    auto tap = [&](uint32_t p) { // delay 2048 (1 - p / 2^32): D whole samples, fr Q16
+        const uint64_t u = (uint64_t(1) << 32) - p;
+        const int D = int(u >> 21), fr = int((u >> 5) & 0xFFFF);
+        const int32_t a0 = shd[(sh_w - D) & 2047], a1 = shd[(sh_w - D - 1) & 2047];
+        return a0 + (int32_t)(((int64_t)sat18_((int64_t)a1 - a0) * fr) >> 16);
+    };
+    int32_t y[2] = {0, 0};
+    for (int s = 0; s < (sh_dual ? 2 : 1); ++s) {
+        const uint32_t p = sh_p[s];
+        const int32_t A = tap(p), B = tap(p ^ 0x80000000u);
+        const uint32_t t = p >> 16;
+        const int64_t x = t < 32768 ? 2 * int64_t(t) : 2 * (65536 - int64_t(t)); /* A's triangle, Q16 */
+        const int64_t x2 = (x * x) >> 16, x3 = (x2 * x) >> 16;
+        const int32_t ga = int32_t(3 * x2 - 2 * x3); /* smoothed: 3x^2 - 2x^3 (close to sin^2) */
+        y[s] = B + (int32_t)(((int64_t)sat18_((int64_t)A - B) * ga) >> 16);
+    }
+    for (int s = 0; s < 2; ++s) /* both phases run (the second unheard unless dual) */
+        sh_p[s] += (uint32_t)sh_inc[s];
+    const int32_t v = sh_dual ? (y[0] + y[1]) >> 1 : y[0];
+    sh_lp += (int32_t)(((int64_t)sat18_((int64_t)v - sh_lp) * 62889) >> 17); /* ~5 kHz */
+    const int32_t d = sh_lp - sh_hx;                                           /* ~240 Hz high-pass */
+    sh_hx = sh_lp;
+    sh_hy = sh_hy - (sh_hy >> 5) + d * 256;
+    const int32_t h = sat18_(sh_hy >> 8);
+    int32_t c;
+    if (h >= 75674 || h <= -75674) /* x - x^3/4 is flat at 2/sqrt(3): 0.7698 */
+        c = h > 0 ? 50449 : -50449;
+    else {
+        const int32_t c2 = (int32_t)(((int64_t)h * h) >> 16);
+        const int32_t c3 = (int32_t)(((int64_t)c2 * h) >> 16);
+        c = h - (c3 >> 2);
+    }
+    sh_f = sat18_(((int64_t)c * sh_fb) >> 15);
+    sh_w = (sh_w + 1) & 2047;
+}
+
 int32_t ReverbModel::step(int32_t in) {
     /* at the start: the input the plate takes is last sample's, high-passed; the output is the
        one before, high-passed (rtl: three cycles after start, long before busy drops) */
     const int32_t xin = hp_in;
+    in = sat24((int64_t)in + ((int64_t)sh_f << 6)); /* the shimmer's feedback joins the send */
     {
         const int64_t d = (int64_t)in - hx_in;
         hx_in = in;
@@ -51,6 +92,7 @@ int32_t ReverbModel::step(int32_t in) {
         hy_out = hy_out - (hy_out >> 10) + d * 256;
         out_hp = sat24(hy_out >> 8);
     }
+    shimmer(out_hp); /* from this output: the feedback for the next sample */
     if (cnt == 0) { /* block start: the soft core's registers */
         for (int r = 0; r < NR; ++r) {
             gain[r] = next.gain[r];

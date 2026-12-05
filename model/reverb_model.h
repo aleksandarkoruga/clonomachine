@@ -16,6 +16,16 @@
 //
 // Every 256 samples the next block's registers (written by the soft core, fw/reverb_ctl.c) are
 // taken: gains, poles and each rail's target length, which it then reaches linearly.
+//
+// Shimmer: a pitch shifter in the plate's feedback loop (every pass another octave up). The plate's
+// output (Q2.16) goes into a 2048-sample delay; one or two shifters read it with two taps each,
+// sliding at the pitch ratio (phase p: delay 2048 (1 - p), linear interpolation), crossfaded with
+// smoothsteps of triangles (3x^2 - 2x^3, close to sin^2; each tap jumps back at zero gain); then a one-pole low-pass (~5 kHz), a one-pole
+// high-pass (~240 Hz: the shifters' sidebands would pile up as a low drone), a cubic soft clip
+// (x - x^3 / 4, flat from 1.155) and the feedback gain (0..4: the octaves build up from ~1); the
+// result joins the next sample's input before its DC blocker. Feedback 0: the plate as without it,
+// bit for bit. Its own 18 x 18 multiplier in the RTL, run while the plate works. Up and down
+// together oscillate on their own above ~0.55 (the two shifts undo each other).
 #pragma once
 #include <cstdint>
 
@@ -34,6 +44,14 @@ struct ReverbModel {
     int32_t hx_in = 0, hx_out = 0, hp_in = 0, out_raw = 0, out_hp = 0;
     int64_t hy_in = 0, hy_out = 0;
     int w = 0, cnt = 0;
+    // shimmer: registers (written directly, between samples) and state
+    uint32_t sh_fb = 0;            // feedback gain Q3.15, 0..131071 (0: off)
+    int32_t sh_inc[2] = {0, 0};    // phase per sample: (ratio - 1) * 2^21
+    bool sh_dual = false;          // both shifters, mixed / 2 (else the first)
+    int32_t shd[2048]{};
+    uint32_t sh_p[2] = {0, 0};
+    int32_t sh_lp = 0, sh_hx = 0, sh_hy = 0, sh_f = 0; // sh_hy: 8 fraction bits; sh_f the feedback, Q2.16
+    int sh_w = 0;
 
     ReverbModel() {
         for (int r = 0; r < NR; ++r)
@@ -42,4 +60,5 @@ struct ReverbModel {
     int32_t step(int32_t in); // in, out: s24 Q2.22 (the input a sample late, the output two, both DC blocked)
     static void taps(uint32_t D, int32_t t[4]); // the interpolation taps for a length
     static int32_t tap_table(int which, int k);  // T0 / T1 at k (0..1023), Q15: the ROMs' contents
+    void shimmer(int32_t x24);                   // one step from the plate's output: the next feedback
 };

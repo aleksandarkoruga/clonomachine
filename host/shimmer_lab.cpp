@@ -12,7 +12,8 @@
 //
 //   --fb: feedback into the plate (0: the plain plate). --shift: semitones (12: an octave up);
 //   --shift2: a second shifter mixed in (7 a fifth, -12 an octave down: "dual"). --wet: the
-//   plate's level against the dry input.
+//   plate's level against the dry input. --hw: the hardware's shimmer instead (inside the bit-exact
+//   model: 2048-sample window, triangle crossfades, cubic soft clip; --win / --lp don't apply).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -60,9 +61,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s in.wav out.wav [options] (see the file)\n", argv[0]);
         return 1;
     }
-    float fb = 0.4f, shift = 12, shift2 = 0, lpHz = 5000, decay = 6, hfDecay = 2, size = 0.3f, winMs = 50, wet = 0.7f,
+    float fb = 0.4f, shift = 12, shift2 = 0, lpHz = 5000, hpHz = 80, decay = 6, hfDecay = 2, size = 0.3f, winMs = 50, wet = 0.7f,
           tail = 6;
-    bool two = false;
+    bool two = false, hw = false;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() { return i + 1 < argc ? float(std::atof(argv[++i])) : 0.0f; };
@@ -70,12 +71,14 @@ int main(int argc, char** argv) {
         else if (a == "--shift") shift = next();
         else if (a == "--shift2") { shift2 = next(); two = true; }
         else if (a == "--lp") lpHz = next();
+        else if (a == "--hp") hpHz = next();
         else if (a == "--decay") decay = next();
         else if (a == "--hfdecay") hfDecay = next();
         else if (a == "--size") size = next();
         else if (a == "--win") winMs = next();
         else if (a == "--wet") wet = next();
         else if (a == "--tail") tail = next();
+        else if (a == "--hw") hw = true;
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; }
     }
     wav::Audio in;
@@ -94,7 +97,13 @@ int main(int argc, char** argv) {
     for (int k = 0; k < ReverbModel::NR; ++k)
         m.len[k] = ctl.len[k];
     Shifter s1(fs, winMs, shift), s2(fs, winMs, shift2);
-    const float alp = 1.0f - std::exp(-2.0f * float(M_PI) * lpHz / fs), ahp = std::exp(-2.0f * float(M_PI) * 80.0f / fs);
+    if (hw) { // the registers as the firmware writes them
+        m.sh_fb = uint32_t(std::lround(std::clamp(fb, 0.0f, 3.9999f) * 32768));
+        m.sh_inc[0] = int32_t(std::lround((std::pow(2.0, shift / 12.0) - 1) * 2097152.0));
+        m.sh_inc[1] = int32_t(std::lround((std::pow(2.0, shift2 / 12.0) - 1) * 2097152.0));
+        m.sh_dual = two;
+    }
+    const float alp = 1.0f - std::exp(-2.0f * float(M_PI) * lpHz / fs), ahp = std::exp(-2.0f * float(M_PI) * hpHz / fs);
     float lp = 0, hpx = 0, hpy = 0, fbOut = 0, peak = 0;
     const size_t n = in.x.size() + size_t(tail * fs);
     std::vector<float> out(n);
@@ -103,7 +112,7 @@ int main(int argc, char** argv) {
         const float x = i < in.x.size() ? in.x[i] : 0.0f;
         if (i % 256 == 0)
             rv_block(&ctl, &m.next);
-        const float send = x + fbOut;
+        const float send = x + (hw ? 0.0f : fbOut);
         const int32_t xi = int32_t(std::lrint(std::clamp(send, -1.99f, 1.99f) * 4194304));
         const float r = float(m.step(xi)) / 4194304.0f;
         // the loop: shift, low-pass, high-pass, soft clip, feedback gain
