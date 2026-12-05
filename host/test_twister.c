@@ -33,6 +33,7 @@ int32_t reverb_knob_q16_value(int k) { return g_rev[k]; }
 int32_t reverb_knob_default_q16(int k) { return k == RK_SIZE ? 45875 : 0; }
 void reverb_knob(int k, int v) { g_rev[k] = v * 65536 / 127; }
 int reverb_knob_value(int k) { return g_rev[k] * 127 / 65536; }
+int reverb_knob_states(int k) { return k == RK_GLIDEMODE ? 2 : k == RK_SHIMINTERVAL ? 3 : 0; } /* as fw/reverb.c */
 
 static int g_cc[128];
 static int g_cut_sent;

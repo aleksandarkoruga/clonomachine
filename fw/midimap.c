@@ -10,7 +10,7 @@ const char* const mm_target_names[MT_NUM] = {
     "none",   "bufNum", "bank",      "rate",        "pitch",    "gate",     "interval",  "amp",
     "overlap", "randPos", "randomPitch", "prob",    "separation", "maxGrains", "tempoLock", "bgAdvance",
     "envHold", "pvTransient", "algo",     "grainDur", "noteMode", "out",      "cutter", "repeats", "fxSend", "volume",
-    "attack", "release"};
+    "attack", "release", "paulstretch"};
 
 static int name_eq(const char* a, const char* b) { /* case-insensitive */
     for (; *a && *b; ++a, ++b)
@@ -20,7 +20,8 @@ static int name_eq(const char* a, const char* b) { /* case-insensitive */
 }
 
 const char* const rk_names[RK_NUM] = {"none",   "size",  "decay",  "damp",      "diffusion", "wander", "return",
-                                       "glide",  "spread", "glideMode", "send0",  "send1",     "send2"};
+                                       "glide",  "spread", "glideMode", "send0",  "send1",     "send2",
+                                       "shimmer", "shimInterval"};
 
 int rk_of(const char* name) {
     for (int t = 0; t < RK_NUM; ++t)
@@ -76,7 +77,8 @@ static void synth_defaults(struct mm_synth* y) {
 
 static void reverb_defaults(struct mm_reverb* r) {
     static const uint8_t k[] = {RK_SIZE,  RK_DECAY, RK_DAMP,  RK_DIFFUSION, RK_WANDER, RK_RETURN,
-                                RK_SEND0, RK_SEND1, RK_SEND2, RK_GLIDE,     RK_SPREAD, RK_GLIDEMODE};
+                                RK_SEND0, RK_SEND1, RK_SEND2, RK_GLIDE,     RK_SPREAD, RK_GLIDEMODE,
+                                RK_SHIMMER, RK_SHIMINTERVAL}; /* CC 16 .. 29 */
     memset(r, 0, sizeof(*r));
     r->chan = 7; /* channel 8 */
     r->cc = 16;
@@ -391,7 +393,7 @@ int midimap_write(const struct midimap* m, char* buf, int n) {
         "consecutive CCs; rate: range of the rate knob (63 = 1); velocity / mw / at / pb: a note's velocity, "
         "mod wheel, channel aftertouch, pitch bend (its coarse 7 bits); cutterChannel: MIDI channel "
         "passed on to the break cutter on the ESP32 (0: none); reverb: the plate reverb's page, controls "
-        "size decay damp diffusion wander return glide spread glideMode send0 send1 send2 (the voices' sends); "
+        "size decay damp diffusion wander return glide spread glideMode send0 send1 send2 (the voices' sends) shimmer shimInterval; "
         "synth: the wavetable synth's page, knobs are its parameters (OSC names, console 'synth params'), "
         "pb 'bend' bends by bendRange. "
         "Controls: ");

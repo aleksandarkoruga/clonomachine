@@ -29,6 +29,8 @@ struct slot {
     uint32_t bg_off;         /* u24.8: that playhead when the background last restarted   */
     int algo;                /* 0 grains, 1 phase vocoder (switches live, crossfaded)    */
     int pv_transient;        /* phase vocoder transient handling on                     */
+    int paul;                /* Paulstretch (the PV's random phases): 0 off, 1 as the playhead
+                                slows (from 0.25x to all of it at 0.05x), 2 on              */
     int note_mode;           /* note -> pos: 0 note/127 of the sample, 1 transient note mod n, 2 as 0, snapped to transients */
     int out;                 /* output: 0 left, 1 right, 2 both                          */
     uint32_t seed;
@@ -58,6 +60,7 @@ void slot_apply_grain(int s);
 void slot_apply_output(int s);
 void slot_apply_flags(int s);
 void slot_apply_algo(int s);
+void slot_apply_pv(int s);             /* the PV's hop, window, random share, level (after AMP) */
 
 void slot_set_pos(int s, int32_t pos_q30); /* UGen pos: >= 0 pins, < 0 runs free */
 void slot_set_bg_advance(int s, int on);

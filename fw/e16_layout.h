@@ -24,7 +24,7 @@ static const struct ctl E_VOICE[E16_NCTL] = {
     V(GATE), V(VOLUME), V(AMP), V(ALGO),               /* algo: granular or phase vocoder */
     V(REPEATS), V(INTERVAL), V(PROB), V(SEPARATION),   /* stutter */
     V(OVERLAP), V(GRAINDUR), V(RANDPOS), V(RANDOMPITCH),
-    V(PVTRANSIENT), V(TEMPOLOCK), V(BGADVANCE), __,    /* page 2 */
+    V(PVTRANSIENT), V(TEMPOLOCK), V(BGADVANCE), V(PAULSTRETCH), /* page 2 */
     V(ENVHOLD), V(NOTEMODE), V(MAXGRAINS), V(OUT),
     V(ATTACK), V(RELEASE), __, __,                     /* the gate's rise and fall */
 };
@@ -96,7 +96,7 @@ static const struct ctl E_CUT[E16_NCTL] = {
 static const struct ctl E_REV[E16_NCTL] = {
     R(SIZE), R(DECAY), R(DAMP), R(DIFFUSION),
     R(WANDER), R(RETURN), R(GLIDE), R(SPREAD),
-    R(GLIDEMODE), __, __, __,
+    R(GLIDEMODE), R(SHIMMER), R(SHIMINTERVAL), __,
     VS(FXSEND, 0), VS(FXSEND, 1), VS(FXSEND, 2), S(FXSEND), /* drums, melody 1, 2, synth */
 };
 

@@ -32,14 +32,15 @@ V gate         bars~      [0.03125 .. 16 exp] How long a note plays, in bars of 
 V volume       dB         [-40 .. 0 .. 12 lin] Volume on top of amp, the velocity's target; 0 dB at the centre.
 V amp          x          [0 .. 1 .. 2 lin]    Voice gain; the cutter plays its accents with it.
 V algo         {grains,phase voc} []           Time stretcher: grains, or the Bungee phase vocoder; a 5 ms crossfade between them.
+V paulstretch  {off,slow,on} []                Phase vocoder: random phases for every bin, Paulstretch's smooth wash. Slow: it takes over as the playhead slows, from 0.25x to all of it at 0.05x.
 V repeats      n          [0 .. 126 lin]       Stutter: retriggers after each note, one every interval.
 V interval     s~         [0 .. 0.25 cube] <tempo> Stutter: the time between its retriggers.
-V prob         %          [0 .. 1 lin]         Grains: the chance that a grain onset plays.
-V separation   %          [0 .. 1 lin]         Grains: jitter of the time to the next grain, up to 90 % either way.
-V overlap      x          [0.25 .. 16 exp]     Grains: how many overlap, new grains per grain length.
-V grainDur     s~         [0.005 .. 0.5 exp] Grains: the grain length.
-V randPos      %          [0 .. 1 cube]        Grains: random offset of each grain's read position, up to the whole sample.
-V randomPitch  +-%        [-1 .. 0 .. 1 lin]   Grains: random pitch per grain, up to two octaves either way at the ends.
+V prob         %          [0 .. 1 lin]         The chance that a grain plays; on the phase vocoder its grains drop out.
+V separation   %          [0 .. 1 lin]         Jitter of the time to the next grain, up to 90 % either way (the phase vocoder's too).
+V overlap      x          [0.25 .. 16 exp]     How many grains overlap. Phase vocoder: 4 its own, fewer leave gaps, up to 8 denser.
+V grainDur     s~         [0.005 .. 0.5 exp] The grain length. Phase vocoder: below 40 ms its window shrinks, sharper in time, blurrier in pitch.
+V randPos      %          [0 .. 1 cube]        Random offset of each grain's read position, up to the whole sample (the phase vocoder's too).
+V randomPitch  +-%        [-1 .. 0 .. 1 lin]   Random pitch per grain, up to two octaves either way at the ends (the phase vocoder's too).
 V pvTransient  on/off     []                   Phase vocoder: keep transients sharp.
 V tempoLock    on/off     []                   On: the loop is stretched to the global tempo. Off: its own speed, for melodies and one-shots.
 V bgAdvance    on/off     []                   On: a note starts from its position plus the file's own playhead, running in real time since Start.
@@ -61,6 +62,8 @@ R return       %          [0 .. 1.5 lin]       Reverb level on the right output.
 R glide        s          [0.001 .. 10 exp]    How long the rails take to reach new lengths after size or diffusion change.
 R spread       x          [0 .. 2 lin]         Each rail glides at its own speed: the spread of the glide times.
 R glideMode    {lag,constant} []               Glide shape: an exponential lag, or a constant speed.
+R shimmer      %          [0 .. 1 lin]         A pitch shifter in the plate's loop: every pass another interval up. From about a third the octaves build up.
+R shimInterval {octave,oct+fifth,up+down} []   The shimmer's shift: an octave up; an octave and a fifth up; an octave up and one down (a drone near the top).
 
 C 16           %          [0 .. 1 lin]         How far the cuts move away from the loop.
 C 17           %          [0 .. 1 lin]         How many 16ths of a bar get a hit, up to all 16, varied per phrase.

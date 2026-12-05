@@ -165,11 +165,12 @@ def label(c, voice, sp, mt, rk):
         note = DETENTS.get(("V", t), "")
         if t in ("TEMPOLOCK", "BGADVANCE", "ENVHOLD", "PVTRANSIENT", "ALGO"):
             note = "switch"
-        elif t in ("BUFNUM", "BANK", "REPEATS", "MAXGRAINS", "NOTEMODE", "OUT"):
+        elif t in ("BUFNUM", "BANK", "REPEATS", "MAXGRAINS", "NOTEMODE", "OUT", "PAULSTRETCH"):
             note = "steps"
         return mt.get(t, t.lower()), note
     if k == "R":
-        return rk.get(c[1], c[1].lower()), "switch" if c[1] == "GLIDEMODE" else DETENTS.get(("R", c[1]), "")
+        return rk.get(c[1], c[1].lower()), ("switch" if c[1] == "GLIDEMODE" else "steps" if c[1] == "SHIMINTERVAL"
+                                            else DETENTS.get(("R", c[1]), ""))
     if k == "C":
         return CUTTER.get(c[1], f"CC {c[1]}"), CUT_STEPS.get(c[1], f"CC {c[1]}")
     return None

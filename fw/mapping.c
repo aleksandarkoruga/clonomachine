@@ -141,6 +141,7 @@ static void raw_param(int s, int p, int32_t v) {
     case P_FXSEND: sl->fxsend_q16 = v; slot_apply_output(s); break;
     case P_ATTACK: sl->attack_q16 = v; slot_apply_output(s); break;
     case P_RELEASE: sl->release_q16 = v; slot_apply_output(s); break;
+    case P_PAULSTRETCH: sl->paul = v < 0 ? 0 : v > 2 ? 2 : v; slot_apply_algo(s); break;
     default: break;
     }
 }
@@ -441,6 +442,7 @@ static void apply(int pi, int t, int v) {
     case MT_GRAINDUR: raw_param(s, P_GRAINDUR, lut_graindur_at[v]); break;
     case MT_NOTEMODE: raw_param(s, P_NOTEMODE, v * 3 / 128); break;
     case MT_OUT: raw_param(s, P_OUT, v * 3 / 128); break;
+    case MT_PAULSTRETCH: raw_param(s, P_PAULSTRETCH, v * 3 / 128); break;
     case MT_REPEATS: raw_param(s, P_REPEATS, v > 126 ? 126 : v); break;
     case MT_FXSEND: raw_param(s, P_FXSEND, v * 65536 / 127); break; /* 0 .. 1 */
     case MT_VOLUME: g_slots[s].vol_q16 = lut_vol[v]; slot_apply_output(s); break;
@@ -716,7 +718,7 @@ int mapping_slot_states(int t) {
     case MT_BUFNUM: case MT_BANK: return 128;
     case MT_REPEATS: return 127;
     case MT_MAXGRAINS: return 32;
-    case MT_NOTEMODE: case MT_OUT: return 3;
+    case MT_NOTEMODE: case MT_OUT: case MT_PAULSTRETCH: return 3;
     case MT_TEMPOLOCK: case MT_BGADVANCE: case MT_ENVHOLD: case MT_PVTRANSIENT: case MT_ALGO: case MT_CUTTER: return 2;
     default: return 0;
     }
@@ -763,6 +765,7 @@ int32_t mapping_slot_get(int s, int t) {
     case MT_MAXGRAINS: return sl->max_grains < 1 ? 0 : sl->max_grains > 32 ? 31 : sl->max_grains - 1;
     case MT_NOTEMODE: return sl->note_mode;
     case MT_OUT: return sl->out;
+    case MT_PAULSTRETCH: return sl->paul;
     case MT_TEMPOLOCK: return !!sl->tempo_lock;
     case MT_BGADVANCE: return !!sl->bg_advance;
     case MT_ENVHOLD: return !!sl->env_hold;

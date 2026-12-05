@@ -32,7 +32,7 @@ enum {
     MT_NONE, MT_BUFNUM, MT_BANK, MT_RATE, MT_PITCH, MT_GATE, MT_INTERVAL, MT_AMP, MT_OVERLAP, MT_RANDPOS,
     MT_RANDOMPITCH, MT_PROB, MT_SEPARATION, MT_MAXGRAINS, MT_TEMPOLOCK, MT_BGADVANCE, MT_ENVHOLD,
     MT_PVTRANSIENT, MT_ALGO, MT_GRAINDUR, MT_NOTEMODE, MT_OUT, MT_CUTTER, MT_REPEATS, MT_FXSEND, MT_VOLUME,
-    MT_ATTACK, MT_RELEASE, MT_NUM
+    MT_ATTACK, MT_RELEASE, MT_PAULSTRETCH, MT_NUM
 };
 extern const char* const mm_target_names[MT_NUM];
 
@@ -48,7 +48,7 @@ struct mm_page {
 /* the plate reverb's controls (channel page "reverb", fw/reverb.c) */
 enum {
     RK_NONE, RK_SIZE, RK_DECAY, RK_DAMP, RK_DIFFUSION, RK_WANDER, RK_RETURN, RK_GLIDE, RK_SPREAD, RK_GLIDEMODE,
-    RK_SEND0, RK_SEND1, RK_SEND2, RK_NUM
+    RK_SEND0, RK_SEND1, RK_SEND2, RK_SHIMMER, RK_SHIMINTERVAL, RK_NUM
 };
 extern const char* const rk_names[RK_NUM];
 int rk_of(const char* name); /* -1 if unknown */

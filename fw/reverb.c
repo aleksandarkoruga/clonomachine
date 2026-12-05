@@ -24,6 +24,7 @@ static int32_t g_last_gain[RV_RAILS], g_last_pole[RV_RAILS];
 static const int k_default[RK_NUM] = {
     [RK_SIZE] = 89, [RK_DECAY] = 82, [RK_DAMP] = 25, [RK_DIFFUSION] = 32, [RK_WANDER] = 28,
     [RK_RETURN] = 85, [RK_GLIDE] = 73, [RK_SPREAD] = 13, [RK_GLIDEMODE] = 0,
+    [RK_SHIMMER] = 0, [RK_SHIMINTERVAL] = 0,
 };
 
 static int32_t q16(double x) { return (int32_t)(x * 65536.0 + 0.5); }
@@ -45,6 +46,25 @@ static void params_from_knobs(struct rv_params* p) {
     p->glide = q16(0.001 * pow_d(10000.0, k_of(RK_GLIDE)));        /* 1 ms .. 10 s         */
     p->rand2 = q16(2.0 * k_of(RK_SPREAD));                         /* 0 .. 2               */
     p->glide_mode = g_knob[RK_GLIDEMODE] >= 32768;
+}
+
+/* the shimmer's interval: 0 an octave up, 1 an octave and a fifth up (both), 2 an octave up and
+   one down (both) */
+static int shim_interval(void) { return (int)(((int64_t)g_knob[RK_SHIMINTERVAL] * 2 + 32768) >> 16); }
+
+int reverb_knob_states(int k) { return k == RK_GLIDEMODE ? 2 : k == RK_SHIMINTERVAL ? 3 : 0; }
+
+/* the shimmer (rtl/reverb_unit.v): the knob is the loop's feedback, 0 .. 3 (the octaves build up
+   from ~1); up + down 0 .. 0.4 (above ~0.35 it holds itself up: a drone); the shifters' phase
+   increments (ratio - 1) * 2^21 */
+static void write_shimmer(void) {
+    static const int32_t inc_up = 2097152, inc_fifth = 1045025, inc_down = -1048576; /* 2, 1.4983, 0.5 */
+    const int iv = shim_interval();
+    const int64_t fb_max = iv == 2 ? 13107 : 98304; /* Q3.15: 0.4, 3 */
+    eng_write(SMP_ADDR(SMP_REV_PAGE1, SMP_REV_SH_FB), (uint32_t)(((int64_t)g_knob[RK_SHIMMER] * fb_max) >> 16));
+    eng_write(SMP_ADDR(SMP_REV_PAGE1, SMP_REV_SH_INC0), (uint32_t)inc_up);
+    eng_write(SMP_ADDR(SMP_REV_PAGE1, SMP_REV_SH_INC1), (uint32_t)(iv == 1 ? inc_fifth : inc_down));
+    eng_write(SMP_ADDR(SMP_REV_PAGE1, SMP_REV_SH_DUAL), iv != 0);
 }
 
 static void write_return(void) { /* u4.12, 0 .. 1.5 */
@@ -71,6 +91,7 @@ void reverb_init(void) {
     rv_block(&g_rv, &g_regs);
     write_regs(1);
     write_return();
+    write_shimmer();
     g_blk = eng_status(SMP_SG_SAMPLES) >> RV_BLOCK_LOG2;
     g_inited = 1;
 }
@@ -98,6 +119,8 @@ void reverb_knob_q16(int k, int32_t q) {
     g_knob[k] = q;
     if (k == RK_RETURN)
         write_return();
+    else if (k == RK_SHIMMER || k == RK_SHIMINTERVAL)
+        write_shimmer();
     else
         g_dirty = 1;
 }
@@ -170,7 +193,9 @@ void reverb_status(void) {
     print_q16("wander", g_p.wander, "");
     print_q16("glide", g_p.glide, " s");
     print_q16("rand2", g_p.rand2, "");
-    printf(" glideMode %d  rail lengths", g_p.glide_mode);
+    printf(" glideMode %d  shimmer %d %s", g_p.glide_mode, reverb_knob_value(RK_SHIMMER),
+           shim_interval() == 2 ? "up+down" : shim_interval() == 1 ? "oct+fifth" : "octave");
+    printf("  rail lengths");
     for (int r = 0; r < RV_RAILS; r += 5)
         printf(" %lu", (unsigned long)(g_regs.target[r] >> 20));
     printf(" ...\n");

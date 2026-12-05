@@ -148,6 +148,7 @@ void slot_apply_flags(int s) {
         | (sl->pos_pin ? SMP_CTRL_POS_PIN : 0) | (sl->env_hold ? SMP_CTRL_ENV_HOLD : 0)
         | (sl->bg_advance ? SMP_CTRL_POS_BG : 0);
     eng_slot_write(s, SMP_R_CTRL, ctrl);
+    slot_apply_pv(s); /* pinned or not: the speed the PV sees */
 }
 
 static void apply_rate_pitch(int s) {
@@ -155,6 +156,7 @@ static void apply_rate_pitch(int s) {
     const struct sample* smp = cur_sample(s);
     if (!smp)
         return;
+    slot_apply_pv(s); /* Paulstretch as the playhead slows follows the speed */
     const int64_t srf = sr_factor_q24(smp);
     const int64_t t24 = slot_tempo_ratio_q24(s);
     const int64_t r24 = ((int64_t)sl->rate_q16 * t24) >> 16;
@@ -196,6 +198,7 @@ void slot_apply_grain(int s) {
     if (smp)
         eng_slot_write(s, SMP_R_RANDPOS,
                        (uint32_t)(((uint64_t)clampi(sl->randpos_q16, 0, 65536) * smp->frames) >> 16));
+    slot_apply_pv(s); /* overlap and grainDur on the PV */
 }
 
 /* the gate level's step per sample (full = 2^24) for a ramp of t seconds (Q16); up to 1 ms the
@@ -212,6 +215,7 @@ void slot_apply_output(int s) {
     const struct slot* sl = &g_slots[s];
     const int64_t gain = ((int64_t)sl->amp_q16 * sl->vol_q16) >> 16; /* amp x MIDI volume */
     eng_slot_write(s, SMP_R_AMP, (uint32_t)clampi((int32_t)(gain >> 4), 0, 65535));
+    slot_apply_pv(s); /* PV_AMP after AMP (writing AMP set it to AMP) */
     eng_slot_write(s, SMP_R_ALGO_AMP, (uint32_t)clampi(sl->algo_q16 >> 1, 0, 32768));
     eng_slot_write(s, SMP_R_OUT, sl->out == 0 ? 1u : sl->out == 1 ? 2u : 3u);
     eng_slot_write(s, SMP_R_FX_SEND, (uint32_t)clampi(sl->fxsend_q16 >> 4, 0, 8192)); /* u4.12, <= 2 */
@@ -276,7 +280,68 @@ static void apply_buffer(int s, const struct sample* old) {
 
 void slot_apply_algo(int s) {
     const struct slot* sl = &g_slots[s];
-    eng_slot_write(s, SMP_R_ALGO, (uint32_t)(sl->algo & SMP_ALGO_MASK) | (sl->pv_transient ? 0 : SMP_ALGO_NO_TRANSIENT));
+    /* the PV with Paulstretch: algo 2 (as the playhead slows) or 3; Paulstretch has no transients */
+    const uint32_t a = !sl->algo ? SMP_ALGO_GRAIN : sl->paul == 1 ? SMP_ALGO_PV_PAUL : sl->paul == 2 ? SMP_ALGO_PAUL : SMP_ALGO_PV;
+    eng_slot_write(s, SMP_R_ALGO, a | (sl->pv_transient && a != SMP_ALGO_PAUL ? 0 : SMP_ALGO_NO_TRANSIENT));
+    slot_apply_pv(s);
+}
+
+static uint32_t isqrt_u64(uint64_t v) {
+    uint64_t r = 0, b = 1ull << 62;
+    while (b > v)
+        b >>= 2;
+    for (; b; b >>= 2)
+        if (v >= r + b) {
+            v -= r + b;
+            r = (r >> 1) + b;
+        } else
+            r >>= 1;
+    return (uint32_t)r;
+}
+
+/* The grain knobs on the phase vocoder (and Paulstretch), relative to the voice's defaults so
+   that at the defaults the PV is the plain one, bit for bit: overlap 4 is its own hop of 512
+   (any other: 2048 / overlap, 256..8192); grainDur 40 ms or more keeps the whole 85 ms analysis
+   window, shorter shrinks it in proportion; prob, separation, randPos and randomPitch reach the PV
+   grains in the engine (SMP_R_PROB .. RANDPITCH as written). Paulstretch: the share of random
+   phase (all of it when on; as the playhead slows, from none at 0.25x to all at 0.05x). The level
+   put back by PV_AMP: random-phase grains add in power (1.63 at all of it, from the synthesis
+   window), the hop (up to 2x for sparse grains), the shorter window (its square root). */
+void slot_apply_pv(int s) {
+    const struct slot* sl = &g_slots[s];
+    const int32_t ov = clampi(sl->overlap_q16, 0, 16 * 65536);
+    const uint32_t hop = ov >= 8 * 65536 ? 256u : ov <= 16384 ? 8192u
+                       : (uint32_t)clampi((int32_t)((2048ll * 65536 + ov / 2) / ov), 256, 8192);
+    uint32_t winc = 0, wlen = 4096;
+    if (sl->graindur_q16 < 2621) { /* below 40 ms: a Hann over 4096 x grainDur / 40 ms samples */
+        wlen = (uint32_t)clampi((int32_t)((4096ll * (sl->graindur_q16 < 0 ? 0 : sl->graindur_q16)) / 2621), 64, 4095);
+        winc = (uint32_t)((1ull << 32) / wlen);
+    }
+    uint32_t share = 0;
+    if (sl->algo && sl->paul == 2)
+        share = 65536;
+    else if (sl->algo && sl->paul == 1) { /* the playhead's speed (rate at the tempo; 0 pinned, 1 bgAdvance) */
+        int64_t v;
+        if (sl->pos_pin)
+            v = sl->bg_advance ? 65536 : 0;
+        else
+            v = ((int64_t)sl->rate_q16 * slot_tempo_ratio_q24(s)) >> 24;
+        if (v < 0)
+            v = -v;
+        share = v >= 16384 ? 0 : v <= 3277 ? 65536 : (uint32_t)(((16384 - v) * 65536) / (16384 - 3277));
+    }
+    /* the level: Paulstretch 1 + 0.63 share, the hop min(2, hop / 512), the window sqrt(4096 / len) */
+    uint64_t g = 65536 + ((41288ull * share) >> 16);
+    if (hop != 512)
+        g = (g * (hop >= 1024 ? 131072u : hop * 128u)) >> 16;
+    if (winc)
+        g = (g * isqrt_u64((4096ull << 32) / wlen)) >> 16;
+    const int64_t amp = ((int64_t)sl->amp_q16 * sl->vol_q16) >> 16;
+    const int32_t a12 = clampi((int32_t)(amp >> 4), 0, 65535); /* AMP as slot_apply_output writes it */
+    eng_slot_write(s, SMP_R_PV_HOP, hop);
+    eng_slot_write(s, SMP_R_PV_SHARE, share);
+    eng_slot_write(s, SMP_R_PV_WIN, winc);
+    eng_slot_write(s, SMP_R_PV_AMP, (uint32_t)clampi((int32_t)(((int64_t)a12 * (int64_t)g) >> 16), 0, 65535));
 }
 
 void slot_apply(int s) {

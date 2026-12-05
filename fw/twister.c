@@ -283,7 +283,7 @@ static int states(const struct ctl* c) {
         }
     case TK_SLOT: return syn_int_hi(SP_MOD1DST) + 1; /* an empty slot: the destinations, none first */
     case TK_VOICE: return mapping_slot_states(c->id);
-    case TK_REV: return c->id == RK_GLIDEMODE ? 2 : 0;
+    case TK_REV: return reverb_knob_states(c->id);
     case TK_CUT: return cut_states(c->id);
     default: return 0;
     }
@@ -299,7 +299,11 @@ static int32_t get(const struct ctl* c) {
         }
         return synth_knob_get(c->id);
     case TK_VOICE: return mapping_slot_get(c->voice, c->id);
-    case TK_REV: return c->id == RK_GLIDEMODE ? reverb_knob_q16_value(c->id) >= 32768 : reverb_knob_q16_value(c->id);
+    case TK_REV: {
+        const int n = reverb_knob_states(c->id);
+        const int32_t q = reverb_knob_q16_value(c->id);
+        return n ? (int32_t)(((int64_t)q * (n - 1) + 32768) >> 16) : q;
+    }
     case TK_CUT: return cut_reads(c->id, esplink_cutter_cc(c->id) < 0 ? 64 : esplink_cutter_cc(c->id));
     default: return 0; /* an empty slot: none */
     }
@@ -314,7 +318,11 @@ static void set(const struct ctl* c, int32_t x) {
             synth_knob_set(c->id, x);
         break;
     case TK_VOICE: mapping_slot_set(c->voice, c->id, x); break;
-    case TK_REV: reverb_knob_q16(c->id, c->id == RK_GLIDEMODE ? (x ? 65536 : 0) : x); break;
+    case TK_REV: {
+        const int n = reverb_knob_states(c->id);
+        reverb_knob_q16(c->id, n ? (int32_t)(x * 65536 / (n - 1)) : x);
+        break;
+    }
     case TK_CUT: {
         const int ch = mapping_cutter_channel();
         if (ch)

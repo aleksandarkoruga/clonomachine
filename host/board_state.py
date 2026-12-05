@@ -18,7 +18,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ftdi_console import open_console
 
-REV_KNOBS = ("size", "decay", "damp", "diffusion", "wander", "return", "glide", "spread", "glideMode")
+REV_KNOBS = ("size", "decay", "damp", "diffusion", "wander", "return", "glide", "spread", "glideMode", "shimmer",
+             "shimInterval")
 
 
 class Board:
