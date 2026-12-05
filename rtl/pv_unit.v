@@ -47,6 +47,11 @@ module pv_unit #(
     input  wire [26:0]       job_rate,    // read rate u8.24, (0, 4]
     input  wire [23:0]       job_base,
     input  wire [23:0]       job_frames,
+    // extensions (the defaults leave the phase vocoder exactly as it was: share 0, wininc 0,
+    // hop 512): Paulstretch's random phases, a shorter analysis window, the synthesis hop
+    input  wire [16:0]       job_share,   // random phase share u1.16 (65536: every bin's phase random)
+    input  wire [26:0]       job_wininc,  // Hann over 2^32 / wininc samples when > 2^20, else the frame
+    input  wire [13:0]       job_hop,     // synthesis hop from the grain before, 256..8192 samples
 
     // ring read (engine): hold em_req until em_ack; em_q is valid with em_ack. Played
     // entries are cleared here (lazily, before the ring is written again).
@@ -241,7 +246,7 @@ module pv_unit #(
     end
 
     // ================================================================== job queues
-    localparam JW = 1 + 2 + 1 + 1 + 32 + 32 + 56 + 16 + 32 + 27 + 24 + 24;
+    localparam JW = 1 + 2 + 1 + 1 + 32 + 32 + 56 + 16 + 32 + 27 + 24 + 24 + 17 + 27 + 14;
     localparam QD = 8;
     reg  [JW-1:0] jq [0:NS*QD-1];
     reg  [2:0]  jq_wp [0:NS-1];
@@ -249,7 +254,7 @@ module pv_unit #(
     reg  [3:0]  jq_n  [0:NS-1];
     assign job_ready = jq_n[job_slot] < QD;
     wire [JW-1:0] job_word = {job_clear, job_win, job_reset, job_notr, job_c, job_dl, job_ph,
-                              job_ahead, job_inc, job_rate, job_base, job_frames};
+                              job_ahead, job_inc, job_rate, job_base, job_frames, job_share, job_wininc, job_hop};
 
     // earliest-deadline head (registered: a pick is at most one cycle old, and only P_IDLE
     // pops, so a registered pick is always still valid)
@@ -282,6 +287,10 @@ module pv_unit #(
     reg  signed [31:0] jinc;
     reg  [26:0] jrate;
     reg  [23:0] jbase, jframes;
+    reg  [16:0] jshare;
+    reg  [26:0] jwinc;
+    reg  [13:0] jhop;
+    reg         jwsh;                    // short analysis window (jwinc > 2^20)
     wire [55:0] F = {jframes, 32'd0};
     // Dedicated, always-active registered multipliers (yosys cannot share them, and no
     // block-RAM output feeds a multiplier directly).
@@ -291,8 +300,10 @@ module pv_unit #(
     reg  signed [45:0] fd_p;
     always @(posedge clk)
         fd_p <= fd_a * $signed({1'b0, fd_b});
+    reg         ah_hop;                  // after P_TAKE: the product is inc * hop instead
     always @(posedge clk)
-        ahinc <= jahead * jinc;            // valid two cycles after a job is taken (P_CATCH, P_TAKE)
+        ahinc <= (ah_hop ? $signed({2'b00, jhop}) : jahead) * jinc;  // ahead * inc valid two cycles
+                                           // after a job is taken (P_CATCH, P_TAKE), inc * hop from P_S0 on
 
     // lazy ring clearing
     reg  [31:0] clp   [0:NS-1];         // entries for samples < clp are cleared
@@ -312,6 +323,21 @@ module pv_unit #(
     reg  [15:0] h_nL    [0:NS-1];
     reg  [15:0] h_nph   [0:NS-1];
     reg  [15:0] h_nrot  [0:NS-1];
+    // random phases (Paulstretch): per-slot xorshift32, held one step ahead (the next value to
+    // draw; the model's state is the last one drawn), stepped once per bin in C2's order
+    reg  [31:0] h_rng   [0:NS-1];
+    reg  [31:0] rn;
+    reg  signed [15:0] rp_off;
+    wire signed [33:0] rp_prod = $signed(rn[31:16]) * $signed({1'b0, jshare});
+    function [31:0] xs32;
+        input [31:0] x;
+        reg [31:0] a;
+        begin
+            a = x ^ (x << 13);
+            a = a ^ (a >> 17);
+            xs32 = a ^ (a << 5);
+        end
+    endfunction
 
     // setup results
     reg         cont, rev, prev_rev;
@@ -320,7 +346,7 @@ module pv_unit #(
     reg  signed [17:0] err;
     reg  signed [27:0] hop;
     reg  signed [16:0] fmul;             // frequency rotation multiplier
-    reg  signed [25:0] tmul;             // Bungee Stretch::Time multiplier
+    reg  signed [29:0] tmul;             // Bungee Stretch::Time multiplier
     reg  [55:0] p0;
 
     // ================================================================== divider (unsigned 64/64)
@@ -499,6 +525,10 @@ module pv_unit #(
     reg  [24:0] cs0_w0, cs0_w1;
     reg  [15:0] cs0_fr, ce_fr;
     reg  [11:0] cs0_j, ce_j;
+    // short analysis window: index t * wininc >> 20 (t = j - 2048), zero where |t * wininc| >= 2^31
+    reg  signed [39:0] wa;
+    reg  [11:0] cs0_wi, ce_wi;
+    reg         cs0_wz, ce_wz, fr_z1, fr_z2, fr_z3;
     reg  [5:0]  ce_w0, ce_w1;
     reg  [15:0] ce_s0, ce_s1;
     reg  [12:0] cdone;
@@ -615,9 +645,10 @@ module pv_unit #(
     reg  signed [15:0] b2_off2, b2_rotF2, b2_prot2, b2_off3, b2_rotF3, b2_prot3;
     wire signed [16:0] b2_dsh  = $signed(b2_da) >>> 15;
     reg  signed [42:0] b2_prodr;
-    reg  [23:0] b2_pkh;
+    reg  [23:0] b2_pkh, b2_pks;
     always @(posedge clk) begin
         b2_pkh   <= pp_pk[3] * hop[11:0];   // only the low 12 bits matter (a = hop << 20)
+        b2_pks   <= pp_pk[5] * jhop[11:0];  // the same for the synthesis hop ((pk * hop) << 20)
         b2_prodr <= b2_dsh * tmul;
     end
     reg  [31:0] b2_da;
@@ -698,6 +729,7 @@ module pv_unit #(
                 h_nL[ii] <= 0;
                 h_nph[ii] <= 0;
                 h_nrot[ii] <= 0;
+                h_rng[ii] <= 32'h510C4619;   // xorshift(0x9E3779B9)
             end
         end else begin
             // ---- job push
@@ -725,8 +757,9 @@ module pv_unit #(
             case (ph)
             // ============================================================ idle / take
             P_IDLE: if (pick_ok_r) begin
-                {jclear, jwin, jreset, jnotr, jc, jdl, jph, jahead, jinc, jrate, jbase, jframes}
+                {jclear, jwin, jreset, jnotr, jc, jdl, jph, jahead, jinc, jrate, jbase, jframes, jshare, jwinc, jhop}
                     <= jq[pick_r*QD + jq_rp[pick_r]];
+                ah_hop <= 0;
                 js <= pick_r;
                 cj <= clp[pick_r];
                 jq_rp[pick_r] <= jq_rp[pick_r] + 1'b1;
@@ -765,6 +798,8 @@ module pv_unit #(
                 end else begin
                     // pos = (ph + ahead * inc_q32) mod F
                     s_sum <= $signed({2'b00, jph}) + (ahinc <<< 8);
+                    ah_hop <= 1;
+                    jwsh <= jwinc[26:21] != 0 || (jwinc[20] && jwinc[19:0] != 0);
                     ph <= P_S0;
                     sub <= 0;
                 end
@@ -806,7 +841,7 @@ module pv_unit #(
                         else if ((s_d >>> 16) < -57'sd68719476736) s_d16 <= -38'sd68719476736;
                         else                                       s_d16 <= s_d >>> 16;
                     end else
-                        s_d16 <= $signed({{5{jinc[31]}}, jinc, 1'b0});   // (inc_q32 * 512) >> 16
+                        s_d16 <= ahinc[45:8];             // (inc_q32 * hop) >> 16 (hop 512: inc * 2)
                     sub <= 3;
                 end
                 3: begin
@@ -846,8 +881,8 @@ module pv_unit #(
                     if (cont)
                         err <= s_er + ($signed(hop) <<< 16);
                     rev <= hop < 0;
-                    // frequency multiplier: round(2^33 / |hopIdeal|), max 32768
-                    dv_n <= 64'h200000000 + {23'd0, ahopi[41:1]};
+                    // frequency multiplier: round((hop << 24) / |hopIdeal|), max 32768
+                    dv_n <= {26'd0, jhop, 24'd0} + {23'd0, ahopi[41:1]};
                     dv_d <= {22'd0, ahopi};
                     dv_go <= hopi != 0;
                     sub <= 3;
@@ -858,15 +893,15 @@ module pv_unit #(
                         fmul <= -17'sd32768;
                     else
                         fmul <= -$signed({1'b0, dv_q[15:0]});
-                    // time multiplier: (2^25 + |hop|) / (2 hop)
-                    dv_n <= 64'h2000000 + {36'd0, ahop};
+                    // time multiplier: ((synthesis hop << 16) + |hop|) / (2 hop)
+                    dv_n <= {34'd0, jhop, 16'd0} + {36'd0, ahop};
                     dv_d <= {35'd0, ahop, 1'b0};
                     dv_go <= hop != 0;
                     sub <= 5;
                 end
                 5: sub <= 6;
                 6: if (!dv_busy) begin
-                    tmul <= (hop == 0) ? 26'sd0 : (hop < 0 ? -$signed({1'b0, dv_q[24:0]}) : $signed({1'b0, dv_q[24:0]}));
+                    tmul <= (hop == 0) ? 30'sd0 : (hop < 0 ? -$signed({1'b0, dv_q[28:0]}) : $signed({1'b0, dv_q[28:0]}));
                     // frame start P0 = (pos + (err*rate >> 8) - (2048*rate << 8)) mod F
                     s_sum <= $signed({2'b00, pos}) + (erate >>> 8) - $signed({12'd0, jrate, 19'd0});
                     sub <= 7;
@@ -890,6 +925,7 @@ module pv_unit #(
                 cP <= p0;
                 ft <= 0;
                 ct <= 0;
+                wa <= 40'sd0 - $signed({2'b00, jwinc, 11'd0});
                 fLastV <= 0;
                 cLastV <= 0;
                 fSeq <= fillSeq;
@@ -931,7 +967,8 @@ module pv_unit #(
                 if (c_take) begin
                     lb0_ra <= {ce_s0[1:0], ce_w0};
                     lb1_ra <= {ce_s1[1:0], ce_w1};
-                    cs_a <= ce_j;
+                    cs_a <= jwsh ? ce_wi : ce_j;
+                    fr_z1 <= jwsh && ce_wz;
                     fr_v1 <= 1;
                     fr_fr1 <= ce_fr;
                     fr_j1 <= ce_j;
@@ -946,6 +983,8 @@ module pv_unit #(
                     ce_s1 <= c_s1;
                     ce_fr <= cs0_fr;
                     ce_j <= cs0_j;
+                    ce_wi <= cs0_wi;
+                    ce_wz <= cs0_wz;
                     cSeq <= c_s1 + 1'b1;
                     cLast <= c_l1;
                     cLastV <= 1;
@@ -956,6 +995,9 @@ module pv_unit #(
                     cs0_w1 <= {1'b0, jbase} + 25'd65 + {1'b0, cP[55:32]};
                     cs0_fr <= cP[31:16];
                     cs0_j <= ct[11:0] + 12'd2048;            // j = t mod 4096, t = ct - 2048
+                    cs0_wi <= wa[31:20];
+                    cs0_wz <= wa[39] ? (wa[38:31] != 8'hFF || wa[30:0] == 0) : wa[38:31] != 0;
+                    wa <= wa + $signed({13'd0, jwinc});
                     cs0_v <= 1;
                     ct <= ct + 1'b1;
                     cP <= (cP_n >= {1'b0, F}) ? cP_n[55:0] - F : cP_n[55:0];
@@ -968,6 +1010,8 @@ module pv_unit #(
                 fr_j2 <= fr_j1;
                 fr_v3 <= fr_v2;
                 fr_j3 <= fr_j2;
+                fr_z2 <= fr_z1;
+                fr_z3 <= fr_z2;
                 fr_v4 <= fr_v3;
                 fr_j4 <= fr_j3;
                 fr_v5 <= fr_v4;
@@ -981,7 +1025,7 @@ module pv_unit #(
                 end
                 if (fr_v3) begin
                     fr_s0b <= fr_s0;
-                    fr_w <= (18'd65536 + cs_c) >> 1;
+                    fr_w <= fr_z3 ? 17'd0 : (18'd65536 + cs_c) >> 1;
                 end
                 if (fr_v4) begin
                     fr_s <= $signed(fr_s0b) + (fr_ip >>> 16);
@@ -1417,7 +1461,7 @@ module pv_unit #(
                 b2_off3 <= b2_off2;  b2_rotF3 <= b2_rotF2;  b2_prot3 <= b2_prot2;
                 // pv[6]: b2_prodr = (da >> 15) * mulT registered in between
                 if (pv[6])
-                    b2_s32 <= {pp_pk[6][2:0], 29'd0} + b2_prodr[31:0];
+                    b2_s32 <= {b2_pks[11:0], 20'd0} + b2_prodr[31:0];   // hop 512: pk << 29
                 if (pv[7]) begin : b2w
                     reg [15:0] st16;
                     st16 = b2_s32[31:16];
@@ -1475,6 +1519,8 @@ module pv_unit #(
                     q <= 0;
                     c2v <= 0;
                     mv <= 0;
+                    rn <= h_rng[js];
+                    rp_off <= 0;
                 end
             end
             // ============================================================ C2: resynthesis + merge
@@ -1493,6 +1539,11 @@ module pv_unit #(
                     c2k[0] <= kk;
                     q <= q + 1'b1;
                 end
+                // the random phase of the bin issued last cycle (none for the repeat of bin 1024)
+                if (c2v[0] && jshare != 0 && !(c2b[0] && c2k[0] == 12'd1024)) begin
+                    rp_off <= rp_prod[31:16];
+                    rn <= xs32(rn);
+                end
                 if (c2v[1]) begin : c2in
                     reg [26:0] mg;
                     reg [15:0] Lx, phx, rtx;
@@ -1506,7 +1557,7 @@ module pv_unit #(
                     co_in_rot <= 1;
                     co_in_x <= mg;
                     co_in_y <= 0;
-                    co_in_ph <= (rev ? -phx : phx) + rtx;
+                    co_in_ph <= (rev ? -phx : phx) + rtx + rp_off;
                     co_in_tag <= {c2b[1], c2k[1][10:0]};
                     if (!c2b[1]) begin
                         hi_we <= 1;
@@ -1581,6 +1632,7 @@ module pv_unit #(
                     h_pos[js] <= pos;
                     h_err[js] <= err;
                     h_rev[js] <= rev;
+                    h_rng[js] <= rn;
                     ph <= P_IFFT;
                     inv <= 1;
                     st <= 0;

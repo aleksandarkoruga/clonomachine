@@ -129,7 +129,7 @@ static void stageCompare(int ph) {
     }
     case 15: // B done
         if (r->pv_unit__DOT__cont)
-            check("tmul", sx(r->pv_unit__DOT__tmul, 26), dbg.mulT, 0);
+            check("tmul", sx(r->pv_unit__DOT__tmul, 30), dbg.mulT, 0);
         for (int i = 0; i < dbg.P && i < 1024; ++i) {
             check("end", r->pv_unit__DOT__en_mem[i], dbg.end[i], i);
             check("delta", sx(r->pv_unit__DOT__dl_mem[i], 16), dbg.delta[i], i);
@@ -260,7 +260,10 @@ int main(int argc, char** argv) {
                 }
             }
     };
-    struct Job { int slot; uint32_t c, dl; int64_t ph; int ahead; int32_t inc; uint32_t rate; bool reset, notr; int win; };
+    struct Job {
+        int slot; uint32_t c, dl; int64_t ph; int ahead; int32_t inc; uint32_t rate; bool reset, notr; int win;
+        uint32_t share = 0, winInc = 0, hop = smp::PV_H;   // extensions (defaults: the plain PV)
+    };
     auto run = [&](const Job& j) {
         SlotSim& s = sl[j.slot];
         // model
@@ -284,6 +287,9 @@ int main(int argc, char** argv) {
         pj.rate = j.rate;
         pj.reset = j.reset;
         pj.win = j.win;
+        pj.share = j.share;
+        pj.winInc = j.winInc;
+        pj.hop = j.hop;
         core.transientSuppression = !j.notr;
         core.dbg = &dbg;
         core.run(pj, s.st, mem);
@@ -303,6 +309,9 @@ int main(int argc, char** argv) {
         top->job_rate = j.rate;
         top->job_base = s.base;
         top->job_frames = s.frames;
+        top->job_share = j.share;
+        top->job_wininc = j.winInc;
+        top->job_hop = j.hop;
         tick();
         top->job_valid = 0;
         const uint64_t t0 = cycles;
@@ -334,7 +343,12 @@ int main(int argc, char** argv) {
     };
 
     // scenario: restarts (R0/R1/R2) and steady grains of both slots, issued in time order
-    struct Phase { int slot; uint32_t e0; double posFrac, speed, pitch; bool notr; int grains; };
+    // share / winLen / hop: the extensions (0 / 0 / 512: the plain PV); winLen = the analysis
+    // window in samples (wininc = 2^32 / winLen), 0 the whole frame
+    struct Phase {
+        int slot; uint32_t e0; double posFrac, speed, pitch; bool notr; int grains;
+        uint32_t share = 0, winLen = 0, hop = smp::PV_H;
+    };
     std::vector<Phase> phases = {
         {0, 1000, 0.10, 0.5, 1.0, false, 6},
         {1, 1100, 0.30, 1.0, 1.0, false, 3},
@@ -342,6 +356,12 @@ int main(int argc, char** argv) {
         {1, 5200, 0.05, 0.3, 1.5, true, 4},
         {0, 9000, 0.97, 2.0, 0.6, false, 5},
         {1, 9100, 0.50, -1.0, 0.8, false, 3},
+        {0, 13000, 0.40, 0.2, 1.0, false, 6, 32768, 0, 256},        // half random, overlap 8
+        {1, 13100, 0.20, 0.03, 1.2, true, 4, 65536, 0, 2048},       // Paulstretch, overlap 1
+        {0, 17000, 0.80, -0.5, 0.9, false, 4, 0, 1024, 1365},       // short window, overlap 1.5
+        {1, 21500, 0.60, 1.0, 1.0, false, 3, 12000, 200, 683},      // very short window, overlap 3
+        {0, 24000, 0.25, 0.01, 1.0, true, 3, 65536, 3000, 8192},    // Paulstretch, gaps (overlap 0.25)
+        {1, 30000, 0.70, -0.1, 2.0, false, 3, 50000, 64, 300},      // the shortest window
     };
     struct Issue { uint32_t e; Job j; std::string what; };
     std::vector<Issue> issues;
@@ -352,16 +372,23 @@ int main(int argc, char** argv) {
         const uint32_t rate = uint32_t(std::lrint(std::fabs(p.pitch) * 16777216.0));
         const int64_t P = int64_t(p.posFrac * s.frames * 4294967296.0) % F;
         const uint32_t c0 = p.e0 + SMP_LATENCY;
-        for (int k = 0; k < 3; ++k)
-            issues.push_back({p.e0, Job{p.slot, c0 + uint32_t(k) * smp::PV_H, k == 0 ? c0 : c0 + 256, P, k * smp::PV_H, inc,
-                rate, k == 0, p.notr, smp::PV_WIN_R0 + k}, "slot " + std::to_string(p.slot) + " R" + std::to_string(k)});
-        uint32_t nextC = c0 + 3 * smp::PV_H;
+        const uint32_t winInc = p.winLen ? uint32_t((uint64_t(1) << 32) / p.winLen) : 0;
+        for (int k = 0; k < 3; ++k) {
+            Job j{p.slot, c0 + uint32_t(k) * smp::PV_H, k == 0 ? c0 : c0 + 256, P, k * smp::PV_H, inc,
+                rate, k == 0, p.notr, smp::PV_WIN_R0 + k};
+            j.share = p.share, j.winInc = winInc;   // restart grains: 512 apart
+            issues.push_back({p.e0, j, "slot " + std::to_string(p.slot) + " R" + std::to_string(k)});
+        }
+        uint32_t nextC = c0 + 3 * smp::PV_H, hop = smp::PV_H;  // the first steady grain: 512 after R2
         for (int g = 0; g < p.grains; ++g) {
             const uint32_t e = nextC - 2 * smp::PV_H - SMP_PV_LOOKAHEAD;
             const int64_t ph = wrapPos(P + int64_t(e - p.e0) * (int64_t(inc) << 8), F);
-            issues.push_back({e, Job{p.slot, nextC, nextC - 2 * smp::PV_H, ph, int(nextC - SMP_LATENCY - e), inc, rate, false,
-                p.notr, smp::PV_WIN_NORMAL}, "slot " + std::to_string(p.slot) + " grain " + std::to_string(g)});
-            nextC += smp::PV_H;
+            Job j{p.slot, nextC, nextC - 2 * smp::PV_H, ph, int(nextC - SMP_LATENCY - e), inc, rate, false,
+                p.notr, smp::PV_WIN_NORMAL};
+            j.share = p.share, j.winInc = winInc, j.hop = hop;
+            issues.push_back({e, j, "slot " + std::to_string(p.slot) + " grain " + std::to_string(g)});
+            hop = p.hop;
+            nextC += hop;
         }
     }
     std::stable_sort(issues.begin(), issues.end(), [](const Issue& a, const Issue& b) { return a.e < b.e; });
