@@ -184,7 +184,7 @@ void PvCore::run(const PvJob& job, PvSlotState& st, const std::vector<int16_t>& 
         hop = int32_t((-err + 32768) >> 16);
         err += int64_t(hop) << 16;
     } else {
-        int64_t d16 = std::clamp<int64_t>((job.inc * PV_H) >> 16, -(int64_t(1) << 36), int64_t(1) << 36);
+        int64_t d16 = std::clamp<int64_t>((job.inc * (int64_t(1) << job.log2Hop)) >> 16, -(int64_t(1) << 36), int64_t(1) << 36);
         hopIdeal = (d16 << 24) / rate;
         hop = int32_t((hopIdeal + 32768) >> 16);
         const int64_t frac = job.pos & 0xFFFFFFFFll;
@@ -207,8 +207,19 @@ void PvCore::run(const PvJob& job, PvSlotState& st, const std::vector<int16_t>& 
             const int32_t s = s0 + int32_t((int64_t(s1 - s0) * fr) >> 16);
             const uint32_t j = uint32_t(t) & (PV_N - 1);
             int32_t c, sn;
-            tab.cs(j, c, sn);
-            const int32_t w = (65536 + c) >> 1;
+            int32_t w;
+            if (job.winInc > (1u << 20)) { // a Hann over 2^32 / winInc samples, zero outside
+                const int64_t a = int64_t(t) * job.winInc;
+                if (a >= (int64_t(1) << 31) || a <= -(int64_t(1) << 31))
+                    w = 0;
+                else {
+                    tab.cs(uint32_t(a >> 20), c, sn);
+                    w = (65536 + c) >> 1;
+                }
+            } else {
+                tab.cs(j, c, sn);
+                w = (65536 + c) >> 1;
+            }
             const int32_t xw = int32_t(rnd(int64_t(s) * w, 7));
             if (j & 1)
                 zi[j >> 1] = xw;
@@ -254,7 +265,7 @@ void PvCore::run(const PvJob& job, PvSlotState& st, const std::vector<int16_t>& 
     {
         // Bungee Stretch::Frequency: multiplier = round(256 / -speed), speed = hopIdeal / H
         const int64_t ah = std::abs(hopIdeal);
-        const int64_t q = ah ? ((int64_t(1) << 33) + ah / 2) / ah : 32768;
+        const int64_t q = ah ? ((int64_t(1) << (24 + job.log2Hop)) + ah / 2) / ah : 32768;
         const int32_t mul = -int32_t(std::min<int64_t>(q, 32768));
         if (dbg)
             dbg->mul = mul;
@@ -309,7 +320,7 @@ void PvCore::run(const PvJob& job, PvSlotState& st, const std::vector<int16_t>& 
     if (continuous) {
         const uint32_t a = uint32_t(hop) << (32 - (PV_LOG2H + 3));
         int32_t mulT = 0;
-        const int32_t dividend = int32_t(PV_H) << 16, divisor = hop * 2;
+        const int32_t dividend = int32_t(1 << job.log2Hop) << 16, divisor = hop * 2;
         if (divisor)
             mulT = (dividend + std::abs(divisor) / 2) / divisor;
         if (dbg)
@@ -319,7 +330,7 @@ void PvCore::run(const PvJob& job, PvSlotState& st, const std::vector<int16_t>& 
             const int16_t off = int16_t((reverse ? -phase[pk] : phase[pk]) - (st.pHop < 0 ? -st.pPhase[pk] : st.pPhase[pk]));
             const uint32_t ph = uint32_t(int32_t(phase[pk])) << 16, pph = uint32_t(int32_t(st.pPhase[pk])) << 16;
             const uint32_t da = (ph - pph) - uint32_t(pk) * a;
-            const uint32_t s32 = (uint32_t(pk) << 29) + uint32_t(int32_t(da) >> 15) * uint32_t(mulT);
+            const uint32_t s32 = uint32_t(uint64_t(pk) << (20 + job.log2Hop)) + uint32_t(int32_t(da) >> 15) * uint32_t(mulT);
             const int16_t stretched = int16_t(int32_t(s32) >> 16);
             p.delta = int16_t(st.pRot[pk] - off + stretched - rotF[pk]);
         }
@@ -352,9 +363,27 @@ void PvCore::run(const PvJob& job, PvSlotState& st, const std::vector<int16_t>& 
             dbg->delta[i] = partials[i].delta;
         }
     }
+    // random phases (Paulstretch, by share): the per-slot xorshift stepped once per bin in the
+    // order the unit resynthesises them: 0, 2048, 1, 2047, 2, 2046, ..., 1023, 1025, 1024
+    static int16_t off[PV_BINS];
+    if (job.share) {
+        auto draw = [&](int k) {
+            uint32_t x = st.rng;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            st.rng = x;
+            off[k] = int16_t((int32_t(int16_t(x >> 16)) * int32_t(job.share)) >> 16);
+        };
+        for (int kk = 0; kk <= PV_M / 2; ++kk) {
+            draw(kk);
+            if (kk != PV_M / 2)
+                draw(kk ? PV_M - kk : PV_M);
+        }
+    }
     static int32_t xr[PV_BINS], xi[PV_BINS];
     for (int k = 0; k < PV_BINS; ++k) {
-        const int16_t phOut = int16_t((reverse ? -phase[k] : phase[k]) + rot[k]);
+        const int16_t phOut = int16_t((reverse ? -phase[k] : phase[k]) + rot[k] + (job.share ? off[k] : 0));
         cordicRotate(mag[k], phOut, xr[k], xi[k]);
         stats.maxRot = std::max({stats.maxRot, std::abs(int64_t(xr[k])), std::abs(int64_t(xi[k]))});
     }

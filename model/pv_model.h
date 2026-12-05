@@ -61,6 +61,7 @@ struct PvSlotState {
     int64_t pPos = 0;    // Q32 input samples, position of the previous grain
     int64_t pErr = 0;    // Q16 frame samples (Bungee positionError)
     int32_t pHop = 0;    // previous analysis hop, frame samples
+    uint32_t rng = 0x9E3779B9; // xorshift32 for the random phases (Paulstretch), stepped per bin
 };
 
 struct PvJob {
@@ -70,6 +71,11 @@ struct PvJob {
     uint32_t base = 0, frames = 128;
     bool reset = false;
     int win = PV_WIN_NORMAL;
+    // extensions (2026-12-05; the defaults are the plain phase vocoder, bit for bit):
+    uint32_t share = 0;        // random phase share u1.16 (65536: Paulstretch, every bin's phase random)
+    uint32_t winInc = 0;       // analysis window: Hann over 2^32 / winInc samples when that is
+                               // shorter than the frame (winInc > 2^20), else the whole frame
+    int log2Hop = PV_LOG2H;    // synthesis hop between this grain and the last, 8..12
 };
 
 struct PvStats {
