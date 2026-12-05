@@ -9,13 +9,17 @@
 // grain path draws them: r1 separation, r2 prob, r3 random pitch, r4 random position).
 //
 //   pv_lab in.wav out.wav [--speed S | --ramp S0 S1 SEC] [--pitch ST] [--start SEC] [--dur SEC]
-//          [--algo 1|2|3] [--lo 0.05 --hi 0.25] [--hop 256..4096] [--prob P] [--sep S]
+//          [--algo 1|2|3] [--lo 0.05 --hi 0.25] [--overlap X | --hop 256..4096] [--prob P] [--sep S]
 //          [--randpos R] [--randpitch RP] [--graindur SEC] [--seed N] [--no-transient]
 //
 //   algo 1 the phase vocoder, 2 the PV turning into Paulstretch as |speed| falls from --hi to
 //   --lo, 3 Paulstretch. --ramp: the playhead speed goes from S0 to S1 over SEC, then stays.
-//   --hop: the synthesis hop (the PV's overlap: 512 = 4 grains on each sample). --randpos is a
-//   share of the sample, --randpitch -1..1 is up to two octaves either way (as the grain knobs).
+//   The knobs at their defaults leave the PV exactly as it was (bit for bit): overlap 4 is the
+//   PV's own hop (512: 4 grains on each sample), others round to the nearest power-of-two hop
+//   (2048 / overlap, 256..4096); grainDur 40 ms (its default) or longer keeps the whole 85 ms
+//   analysis window, shorter shrinks it in proportion; prob 1, separation / randPos / randomPitch
+//   0 draw no random numbers at all. --randpos is a share of the sample, --randpitch -1..1 is up
+//   to two octaves either way (as the grain knobs).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -55,6 +59,10 @@ int main(int argc, char** argv) {
         else if (a == "--lo") lo = std::atof(next());
         else if (a == "--hi") hi = std::atof(next());
         else if (a == "--hop") hop = std::atoi(next());
+        else if (a == "--overlap") { // 2048 / overlap, the nearest power of two in the log domain
+            const double ov = std::max(0.01, std::atof(next()));
+            hop = 1 << int(std::lround(std::log2(2048.0 / ov)));
+        }
         else if (a == "--prob") prob = std::atof(next());
         else if (a == "--sep") sep = std::atof(next());
         else if (a == "--randpos") randpos = std::atof(next());
@@ -112,8 +120,9 @@ int main(int argc, char** argv) {
     const double hopGain = std::min(2.0, double(Hs) / H);
     int winLen = 0;
     uint32_t winInc = 0;
-    if (grainDur > 0 && grainDur * in.rate < smp::PV_N) {
-        winLen = std::max(64, int(grainDur * in.rate));
+    constexpr double GRAINDUR_DEFAULT = 0.040; // fw/slot.c
+    if (grainDur > 0 && grainDur < GRAINDUR_DEFAULT) {
+        winLen = std::max(64, int(smp::PV_N * grainDur / GRAINDUR_DEFAULT));
         winInc = uint32_t((uint64_t(1) << 32) / uint64_t(winLen));
     }
     // a shorter analysis window takes in less of the signal: put the level back (partly)
@@ -139,9 +148,11 @@ int main(int argc, char** argv) {
         const double sp = rampSec > 0 ? speed0 + (speed1 - speed0) * std::min(1.0, tsec / rampSec) : speed0;
         pos += sp * double(c - prevC);
         prevC = c;
-        // the four numbers of a grain onset, as the grain path draws them
-        uint32_t r[4];
-        for (auto& v : r) v = rng = xorshift(rng);
+        // the four numbers of a grain onset, as the grain path draws them; none at the defaults
+        // (the voice's random stream stays the grain path's own)
+        uint32_t r[4] = {0, 0, 0, 0};
+        if (prob17 < 65536 || sep16 || randpit || span)
+            for (auto& v : r) v = rng = xorshift(rng);
         // separation: the time to the next grain x (1 +- 0.9 sep r1), Q16 as ST_HOP0/1
         const int64_t sepMul = ((int64_t(sep16) * 58982) >> 16) * int64_t(int16_t(r[0] >> 16));
         const int64_t hopMul = 65536 + (sepMul >> 15);

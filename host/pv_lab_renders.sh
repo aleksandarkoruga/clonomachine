@@ -49,9 +49,9 @@ for k in "${KEYS[@]:0:3}"; do
     r "${k}_6_pv_separation" $k "PV at 0.5x, separation 0.9 (grain times jittered)" --speed 0.5 --sep 0.9 --dur 12
     r "${k}_7_pv_randpos" $k "PV at 0.5x, randPos 0.25 (grains read from random spots)" --speed 0.5 --randpos 0.25 --dur 12
     r "${k}_8_pv_randpitch" $k "PV at 0.5x, randomPitch 0.25 (+-half an octave per grain)" --speed 0.5 --randpitch 0.25 --dur 12
-    r "${k}_9_pv_overlap8" $k "PV at 0.5x, overlap 8 (hop 256: denser)" --speed 0.5 --hop 256 --dur 12
-    r "${k}_10_pv_overlap1" $k "PV at 0.5x, overlap 1 (hop 2048: grains with gaps)" --speed 0.5 --hop 2048 --dur 12
-    r "${k}_11_pv_graindur20ms" $k "PV at 0.5x, grainDur 20 ms (short analysis window)" --speed 0.5 --graindur 0.02 --dur 12
+    r "${k}_9_pv_overlap8" $k "PV at 0.5x, overlap 8 (hop 256: denser)" --speed 0.5 --overlap 8 --dur 12
+    r "${k}_10_pv_overlap1" $k "PV at 0.5x, overlap 1 (hop 2048: grains with gaps)" --speed 0.5 --overlap 1 --dur 12
+    r "${k}_11_pv_graindur10ms" $k "PV at 0.5x, grainDur 10 ms (analysis window 21 ms instead of 85)" --speed 0.5 --graindur 0.01 --dur 12
     r "${k}_12_paulstretch_mess" $k "Paulstretch at 0.3x with prob 0.7, separation 0.8, randPos 0.2, randomPitch 0.15" \
         --algo 3 --speed 0.3 --prob 0.7 --sep 0.8 --randpos 0.2 --randpitch 0.15 --dur 12
     r "${k}_13_freeze_shimmer" $k "Paulstretch frozen (speed 0) with randomPitch 0.08" --algo 3 --speed 0 --randpitch 0.08 \
