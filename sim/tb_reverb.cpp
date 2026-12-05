@@ -4,6 +4,8 @@
 //   make reverb && ./obj_rv/Vreverb_unit [seconds]
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <vector>
 
 #include "Vreverb_unit.h"
 #include "verilated.h"
@@ -46,6 +48,19 @@ int main(int argc, char** argv) {
     const int n = (int)(seconds * 48000);
     uint32_t s = 12345;
     int bad = 0, max_busy = 0;
+    /* golden files: GOLDEN_DUMP=dir writes the RTL's output, GOLDEN_CHECK=dir compares with it */
+    std::vector<int32_t> gold, outs;
+    const char* gDump = getenv("GOLDEN_DUMP");
+    const char* gCheck = getenv("GOLDEN_CHECK");
+    int goldBad = 0;
+    if (gCheck) {
+        if (FILE* f = fopen((std::string(gCheck) + "/reverb.bin").c_str(), "rb")) {
+            int32_t v;
+            while (fread(&v, 4, 1, f) == 1)
+                gold.push_back(v);
+            fclose(f);
+        }
+    }
     for (int i = 0; i < n; ++i) {
         /* the parameters move now and then: glides, decay changes */
         if (i == n / 4) { p.time = (int32_t)(0.05 * 65536); p.glide = (int32_t)(0.5 * 65536); rv_set(&ctl, &p); }
@@ -88,6 +103,19 @@ int main(int argc, char** argv) {
         const int32_t got = ((int32_t)(dut->out << 8)) >> 8;
         if (got != want && bad++ < 10)
             printf("sample %d: rtl %d model %d\n", i, got, want);
+        outs.push_back(got);
+        if (gCheck && ((size_t)i >= gold.size() || gold[i] != got) && goldBad++ < 3)
+            printf("sample %d differs from the golden file\n", i);
+    }
+    if (gDump)
+        if (FILE* f = fopen((std::string(gDump) + "/reverb.bin").c_str(), "wb")) {
+            fwrite(outs.data(), 4, outs.size(), f);
+            fclose(f);
+        }
+    if (gCheck) {
+        printf("golden: %s\n", gold.empty() ? "no file" : goldBad ? "DIFFERS" : "identical");
+        if (gold.empty() || goldBad)
+            bad = bad ? bad : 1;
     }
     printf("%d samples, %d mismatches, %d cycles per sample at most (budget 1024)\n", n, bad, max_busy);
     delete dut;

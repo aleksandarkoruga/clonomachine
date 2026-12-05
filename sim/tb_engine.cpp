@@ -107,6 +107,20 @@ static int runScenario(const Scenario& sc, const char* romDir) {
     top->synth_in = 0;
     int n = 0, mism = 0, firstBad = -1;
     double errE = 0, sigE = 0;
+    // golden files: GOLDEN_DUMP=dir writes the RTL's output, GOLDEN_CHECK=dir compares with it
+    std::vector<int32_t> gold, goldOut;
+    const char* gDump = std::getenv("GOLDEN_DUMP");
+    const char* gCheck = std::getenv("GOLDEN_CHECK");
+    int goldBad = 0;
+    if (gCheck) {
+        if (FILE* f = std::fopen((std::string(gCheck) + "/" + sc.name + ".bin").c_str(), "rb")) {
+            int32_t v;
+            while (std::fread(&v, 4, 1, f) == 1)
+                gold.push_back(v);
+            std::fclose(f);
+        } else
+            std::printf("  [%s] no golden file in %s\n", sc.name, gCheck);
+    }
     uint64_t nReq = 0, winReq = 0, peakReq = 0;  // SDRAM line requests: total, per 64 samples
     while (n < sc.samples) {
         // drive inputs for this cycle (sampled at the rising edge in tick())
@@ -149,6 +163,16 @@ static int runScenario(const Scenario& sc, const char* romDir) {
             }
             errE += double(rtl - ref) * double(rtl - ref);
             sigE += double(ref) * double(ref);
+            goldOut.push_back(rtl);
+            goldOut.push_back(rtlR);
+            if (gCheck && !gold.empty()) {
+                const size_t k = size_t(n) * 2;
+                if (k + 1 >= gold.size() || gold[k] != rtl || gold[k + 1] != rtlR) {
+                    if (goldBad < 3)
+                        std::printf("  [%s] sample %d differs from the golden file\n", sc.name, n);
+                    ++goldBad;
+                }
+            }
             ++n;
             if ((n & 63) == 0) { peakReq = std::max(peakReq, winReq); winReq = 0; }
             w.clear();
@@ -174,9 +198,19 @@ static int runScenario(const Scenario& sc, const char* romDir) {
     std::printf("%-22s lines per sample: mean %.2f, peak %.2f (over 64 samples)\n", "", double(nReq) / std::max(n, 1),
                 peakReq / 64.0);
     delete top;
+    if (gDump) {
+        if (FILE* f = std::fopen((std::string(gDump) + "/" + sc.name + ".bin").c_str(), "wb")) {
+            std::fwrite(goldOut.data(), 4, goldOut.size(), f);
+            std::fclose(f);
+        }
+    }
+    if (gCheck)
+        std::printf("%-22s golden: %s\n", "", gold.empty() ? "no file" : goldBad ? (std::to_string(goldBad) + " samples DIFFER").c_str() : "identical");
     if (st[SMP_SG_PV_MISSES])
         std::printf("  [%s] phase-vocoder deadline misses / job drops: %u\n", sc.name, st[SMP_SG_PV_MISSES]);
     bool ok = sc.expectExact ? (mism == 0 && miss == 0 && st[SMP_SG_CYCLES_MAX] < 1024 && st[SMP_SG_PV_MISSES] == 0) : true;
+    if (gCheck && (gold.empty() || goldBad))
+        ok = false;
     if (st[SMP_SG_MAGIC] != SMP_MAGIC) ok = false;
     return ok ? 0 : 1;
 }
