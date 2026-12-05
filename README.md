@@ -226,8 +226,17 @@
    · /slot/n/algo 1: phase vocoder (Bungee Basic) with the same rate / pitch /
      pos / gate semantics; switches live with a 5 ms crossfade. Every voice's
      output has a constant 2.7 ms latency (the PV start-up time), so grain and
-     PV voices stay in sync. Pinned pos + PV = spectral freeze. Paulstretch:
-     next.
+     PV voices stay in sync. Pinned pos + PV = spectral freeze.
+   · /slot/n/paulstretch 1 / 2: Paulstretch in the same unit (random phases
+     for every bin: the smooth wash instead of the PV's buzzy freeze); 1 takes
+     over as the playhead slows (none at 0.25x, all of it at 0.05x), 2 always.
+     85 ms frames (the FFT's), so grainier than the classic long windows.
+   · The grain knobs work on the PV and Paulstretch too, on its grains (one
+     per 512-sample hop, four overlapped): prob drops grains, separation
+     jitters their times, randPos and randomPitch move each one, overlap sets
+     the hop (4 = its own; 1 leaves gaps, 8 is denser), grainDur below 40 ms
+     shrinks the analysis window (sharper in time, blurrier in pitch). At the
+     voice's defaults the PV is exactly as without them (bit for bit).
    · /slot/n/noteMode: 0 notes 0..127 spread over the sample (0 = the first
      frame, 127 = the last), 1 note k -&gt; transient k mod n (note 0 = the
      first, so with 4 transients notes 0 4 8 .. play the first), 2 the note's
@@ -649,10 +658,17 @@
    (fxSend), the plate comes back on the right output only, so the drums stay
    alone on the left. The soft core runs its control every 256 samples
    (<a href="fw/reverb_ctl.c">fw/reverb_ctl.c</a>: glide, wander, decay tables), MIDI channel 8 is its page
-   (all controls on CCs 16..27: size decay damp diffusion wander return send0
-   send1 send2 glide spread glideMode; the pitch bend sets its control in all
-   14 bits), the console has rev [&lt;control&gt; &lt;0..127&gt;] and revq &lt;control&gt;
-   &lt;0..65536&gt;. The knobs hold 16 bits (the playing state keeps them so).
+   (all controls on CCs 16..29: size decay damp diffusion wander return send0
+   send1 send2 glide spread glideMode shimmer shimInterval; the pitch bend sets
+   its control in all 14 bits), the console has rev [&lt;control&gt; &lt;0..127&gt;] and
+   revq &lt;control&gt; &lt;0..65536&gt;. The knobs hold 16 bits (the playing state keeps
+   them so).
+   Shimmer: a pitch shifter in the plate's loop, every pass another interval
+   up (an octave; an octave and a fifth; an octave up and one down), with a
+   low-pass, a high-pass and a soft clip in the loop. The knob is its feedback:
+   from about a third the octaves build up; up + down turns into a drone near
+   the top. Its own multiplier and 2 block RAMs, run while the plate works.
+   host/shimmer_lab --hw renders a file through it (the bit-exact model).
 
    # float vs fixed -&gt; build/reverb/
      build/host/test_reverb loop.wav 4 1 0.3 0.25 0.005
