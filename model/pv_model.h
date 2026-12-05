@@ -75,7 +75,7 @@ struct PvJob {
     uint32_t share = 0;        // random phase share u1.16 (65536: Paulstretch, every bin's phase random)
     uint32_t winInc = 0;       // analysis window: Hann over 2^32 / winInc samples when that is
                                // shorter than the frame (winInc > 2^20), else the whole frame
-    int log2Hop = PV_LOG2H;    // synthesis hop between this grain and the last, 8..12
+    uint32_t hop = PV_H;       // synthesis hop between this grain and the last, 256..8192 samples
 };
 
 struct PvStats {

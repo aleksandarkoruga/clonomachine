@@ -9,14 +9,14 @@
 // grain path draws them: r1 separation, r2 prob, r3 random pitch, r4 random position).
 //
 //   pv_lab in.wav out.wav [--speed S | --ramp S0 S1 SEC] [--pitch ST] [--start SEC] [--dur SEC]
-//          [--algo 1|2|3] [--lo 0.05 --hi 0.25] [--overlap X | --hop 256..4096] [--prob P] [--sep S]
+//          [--algo 1|2|3] [--lo 0.05 --hi 0.25] [--overlap X | --hop 256..8192] [--prob P] [--sep S]
 //          [--randpos R] [--randpitch RP] [--graindur SEC] [--seed N] [--no-transient]
 //
 //   algo 1 the phase vocoder, 2 the PV turning into Paulstretch as |speed| falls from --hi to
 //   --lo, 3 Paulstretch. --ramp: the playhead speed goes from S0 to S1 over SEC, then stays.
 //   The knobs at their defaults leave the PV exactly as it was (bit for bit): overlap 4 is the
-//   PV's own hop (512: 4 grains on each sample), others round to the nearest power-of-two hop
-//   (2048 / overlap, 256..4096); grainDur 40 ms (its default) or longer keeps the whole 85 ms
+//   PV's own hop (512: 4 grains on each sample), any other gives a hop of 2048 / overlap samples
+//   (overlap 0.25..8: 8192..256); grainDur 40 ms (its default) or longer keeps the whole 85 ms
 //   analysis window, shorter shrinks it in proportion; prob 1, separation / randPos / randomPitch
 //   0 draw no random numbers at all. --randpos is a share of the sample, --randpitch -1..1 is up
 //   to two octaves either way (as the grain knobs).
@@ -59,10 +59,8 @@ int main(int argc, char** argv) {
         else if (a == "--lo") lo = std::atof(next());
         else if (a == "--hi") hi = std::atof(next());
         else if (a == "--hop") hop = std::atoi(next());
-        else if (a == "--overlap") { // 2048 / overlap, the nearest power of two in the log domain
-            const double ov = std::max(0.01, std::atof(next()));
-            hop = 1 << int(std::lround(std::log2(2048.0 / ov)));
-        }
+        else if (a == "--overlap") // the synthesis window (2048) over the overlap
+            hop = int(std::lround(2048.0 / std::clamp(std::atof(next()), 0.25, 8.0)));
         else if (a == "--prob") prob = std::atof(next());
         else if (a == "--sep") sep = std::atof(next());
         else if (a == "--randpos") randpos = std::atof(next());
@@ -72,10 +70,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-transient") noTransient = true;
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; }
     }
-    int log2Hop = 0;
-    while ((1 << log2Hop) < hop) ++log2Hop;
-    log2Hop = std::clamp(log2Hop, 8, 12);
-    const int Hs = 1 << log2Hop, H = smp::PV_H;
+    const int Hs = std::clamp(hop, 256, 8192), H = smp::PV_H;
 
     wav::Audio in;
     if (!wav::read(argv[1], in)) {
@@ -171,7 +166,7 @@ int main(int argc, char** argv) {
             j.base = 0;
             j.frames = uint32_t(fr);
             j.reset = first;
-            j.log2Hop = log2Hop;
+            j.hop = uint32_t(Hs);
             j.winInc = winInc;
             const double asp = std::abs(sp);
             const double share = algo == 3 ? 1.0 : algo == 2 ? std::clamp((hi - asp) / (hi - lo), 0.0, 1.0) : 0.0;
