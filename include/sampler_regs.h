@@ -18,7 +18,13 @@
 #define SMP_ADDR(slot, reg)   ((((slot) & 7) << 5) | ((reg) & 31))
 /* the plate reverb's per-rail registers (rtl/reverb_unit.v, fw/reverb_ctl.c) in two pages that
    would be slots 5 and 6 (so at most 5 voices with the reverb): page 0 regs 0..15 next target
-   length (Q11.20), 16..31 next gain (Q1.17); page 1 regs 0..15 next pole (Q1.17) */
+   length (Q11.20), 16..31 next gain (Q1.17); page 1 regs 0..15 next pole (Q1.17); page 1 regs
+   16..19 the shimmer (at once): feedback gain (Q3.15, 0 off), the two shifters' phase increments
+   ((ratio - 1) * 2^21), bit 0 both shifters (mixed / 2) */
+#define SMP_REV_SH_FB         16
+#define SMP_REV_SH_INC0       17
+#define SMP_REV_SH_INC1       18
+#define SMP_REV_SH_DUAL       19
 #define SMP_REV_PAGE0         5
 #define SMP_REV_PAGE1         6
 
@@ -50,7 +56,9 @@ enum {
     SMP_R_ENV_DUR     = 16, /* u24  gate length in samples                                      */
     SMP_R_REPEATS     = 17, /* u7   stutter: retrigger the TRIG position this many times        */
     SMP_R_INTERVAL    = 18, /* u14  stutter period in samples (live)                            */
-    SMP_R_ALGO        = 19, /* bits1:0 algorithm (0 grain, 1 phase vocoder), bit2 PV no transient */
+    SMP_R_ALGO        = 19, /* bits1:0 algorithm (0 grain, 1-3 phase vocoder: 1 PV, 2 PV turning
+                               into Paulstretch, 3 Paulstretch: the same unit, PV_SHARE says how
+                               much), bit2 PV no transient                                      */
     SMP_R_AMP         = 20, /* u4.12                                                            */
     SMP_R_ALGO_AMP    = 21, /* u1.15                                                            */
     SMP_R_OUT         = 22, /* bit0 to the left output, bit1 to the right (reset 3: both)      */
@@ -60,7 +68,14 @@ enum {
     SMP_R_ATTACK      = 25, /* u24  the gate level's rise per sample (full = 2^24; reset 349696:
                                the 1 ms ramp of before, 1366 << 8)                             */
     SMP_R_RELEASE     = 26, /* u24  its fall per sample after the gate ends (reset 349696)       */
-    SMP_NUM_SLOT_REGS = 27
+    /* the phase vocoder's extensions (the resets are the plain PV, bit for bit) */
+    SMP_R_PV_HOP      = 27, /* u14  synthesis hop between its grains, 256..8192 (reset 512)      */
+    SMP_R_PV_SHARE    = 28, /* u1.16 random phase share (65536: Paulstretch; reset 0)            */
+    SMP_R_PV_WIN      = 29, /* u27  analysis window: Hann over 2^32 / PV_WIN samples when that is
+                               shorter than the 4096-sample frame (PV_WIN > 2^20; reset 0)    */
+    SMP_R_PV_AMP      = 30, /* u4.12 the PV path's amp in place of AMP; writing AMP sets it too
+                               (the firmware writes AMP x the PV's level compensation after) */
+    SMP_NUM_SLOT_REGS = 31
 };
 
 #define SMP_CTRL_ENABLE    (1u << 0)
@@ -74,6 +89,12 @@ enum {
 #define SMP_STROBE_BG_RESET (1u << 4)   /* background phasor = 0 (transport start)         */
 #define SMP_ALGO_GRAIN      0u          /* BufGrainPlay time-domain grains                  */
 #define SMP_ALGO_PV         1u          /* phase vocoder (Bungee Basic), model/pv_model.h   */
+#define SMP_ALGO_PV_PAUL    2u          /* the PV, Paulstretch as the playhead slows (firmware) */
+#define SMP_ALGO_PAUL       3u          /* Paulstretch (PV_SHARE 65536)                     */
+/* PV grains with the grain knobs: when PROB < 1 or SEPARATION / RANDPOS / RANDPITCH != 0, each
+   steady PV grain draws r1..r4 from the slot's xorshift as a grain onset does: r1 separation (the
+   time to the next grain x (1 +- 0.9 sep)), r2 prob (skipped grains leave a gap), r3 random
+   pitch (its read rate), r4 random position (its playhead). None drawn otherwise. */
 #define SMP_ALGO_MASK       3u
 #define SMP_ALGO_NO_TRANSIENT (1u << 2) /* PV: no transient partial suppression             */
 /* Every slot runs a background phasor that always advances by PHASOR_INC (the sample

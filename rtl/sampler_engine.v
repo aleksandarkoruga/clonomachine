@@ -107,6 +107,17 @@ module sampler_engine #(
         end
     endfunction
 
+    function [26:0] pvrate40;                // the same for a PV grain's random pitch (s16.24)
+        input [39:0] p;
+        reg [39:0] a;
+        begin
+            a = p[39] ? -p : p;
+            if (a > 40'd67108864)     pvrate40 = 27'd67108864;
+            else if (a < 40'd1048576) pvrate40 = 27'd1048576;
+            else                      pvrate40 = a[26:0];
+        end
+    endfunction
+
     function [5:0] popcount32;
         input [31:0] x;
         integer k;
@@ -153,6 +164,10 @@ module sampler_engine #(
     reg [15:0] r_fxsend   [0:N_SLOTS-1];   // FX_SEND: u4.12 into the plate reverb
     reg [23:0] r_att      [0:N_SLOTS-1];   // ATTACK / RELEASE: the gate level's step per sample
     reg [23:0] r_rel      [0:N_SLOTS-1];   //   (full 2^24; reset 1366 << 8: the 1 ms ramp)
+    reg [13:0] r_pvhop    [0:N_SLOTS-1];   // PV_HOP: the PV's synthesis hop (reset 512)
+    reg [16:0] r_pvshare  [0:N_SLOTS-1];   // PV_SHARE: random phase share u1.16
+    reg [26:0] r_pvwin    [0:N_SLOTS-1];   // PV_WIN: analysis window 2^32 / length (0: the frame)
+    reg [15:0] r_pvamp    [0:N_SLOTS-1];   // PV_AMP: the PV path's AMP (AMP writes it too)
     reg [4:0]  pend_stb   [0:N_SLOTS-1];
     reg [15:0] g_master;
     reg [15:0] g_revret;                   // REV_RETURN: u4.12, the plate into the right output
@@ -280,7 +295,7 @@ module sampler_engine #(
         ST_PV0    = 6'd43, ST_PVJ    = 6'd44, ST_PVE    = 6'd45, ST_PVM0   = 6'd46, ST_PVM1   = 6'd47,
         ST_PVM2   = 6'd57, ST_PVM3   = 6'd62, ST_PVM4   = 6'd63,
         ST_FX     = 7'd64, ST_RVW    = 7'd65, ST_RV     = 7'd66, ST_SLOT1  = 7'd67, ST_TRGA   = 7'd68,
-        ST_AMPA   = 7'd69;
+        ST_AMPA   = 7'd69, ST_PVK    = 7'd70, ST_PVK2   = 7'd71;
 
     reg  [6:0]  state, mret;
     reg  [1:0]  mcnt;
@@ -469,6 +484,9 @@ module sampler_engine #(
     reg  signed [31:0] pj_inc;
     reg  [26:0]      pj_rate;
     reg  [23:0]      pj_base, pj_frames;
+    reg  [16:0]      pj_share;
+    reg  [26:0]      pj_wininc;
+    reg  [13:0]      pj_hop;
     wire             pj_ready;
     reg              em_req;
     wire             em_ack;
@@ -482,6 +500,7 @@ module sampler_engine #(
         .job_win(pj_win), .job_reset(pj_reset), .job_notr(pj_notr), .job_c(pj_c), .job_dl(pj_dl),
         .job_ph(pj_ph), .job_ahead(pj_ahead), .job_inc(pj_inc), .job_rate(pj_rate),
         .job_base(pj_base), .job_frames(pj_frames),
+        .job_share(pj_share), .job_wininc(pj_wininc), .job_hop(pj_hop),
         .em_req(em_req), .em_slot(cs), .em_addr(samples[11:0]), .em_ack(em_ack), .em_q(em_q),
         .clr_busy(pv_clr_busy),
         .req_valid(pv_req_valid), .req_ready(pv_req_ready), .req_addr(pv_req_addr),
@@ -494,6 +513,10 @@ module sampler_engine #(
     reg  [31:0]      pv_xfs [0:N_SLOTS-1];
     reg  [16:0]      pv_x   [0:N_SLOTS-1];
     reg  [31:0]      pv_nc  [0:N_SLOTS-1];
+    reg              pv_fst [0:N_SLOTS-1];   // the next steady grain is the first after a restart
+    // PV grains with the grain knobs: ST_PV0 -> the onset states (pvm) -> ST_PVK
+    reg              pvm;
+    reg  [16:0]      pv_hm;                  // separation: the time to the next grain, Q16
     // latency delay line {grain output 24, gate level 17}
     reg  [40:0]      dlm [0:N_SLOTS*128-1];
     reg  [SLOT_BITS+6:0] dl_ra, dl_wa;
@@ -520,7 +543,7 @@ module sampler_engine #(
     // The same for its enable and algorithm (r_* change only between samples, pv_alg[cs] only
     // in ST_PV0), and for ST_HOP1's onset tests: s_active[cs] holds from the grain loop's end to
     // ST_ALLOC, r2 is drawn in ST_RNG, several cycles before ST_HOP1.
-    reg              pv_due, pv_en, g_room, g_prob;
+    reg              pv_due, pv_en, g_room, g_prob, pv_knob;
     reg  [1:0]       pv_algn;
     always @(posedge clk) begin
         pv_due  <= $signed(samples - (pv_nc[cs] - 32'd1024 - 32'd512)) >= 0;
@@ -528,6 +551,7 @@ module sampler_engine #(
         pv_algn <= (c_ctrl[0] && c_frames >= 24'd128) ? r_algosel[cs][1:0] : 2'd0;
         g_room  <= ~s_active[cs] != 32'd0 && popcount32(s_active[cs]) < r_maxg[cs];
         g_prob  <= r_prob[cs] > {1'b0, r2[31:16]};
+        pv_knob <= r_prob[cs] < 17'd65536 || r_sep[cs] != 0 || r_randpos[cs] != 0 || r_randpit[cs] != 0;
     end
     wire   req_way   = e_la[0] ^ e_in2;        // e_lb = e_la + 1
     wire [1:0] req_seq = req_way ? e_sq1 : e_sq0;
@@ -651,12 +675,19 @@ module sampler_engine #(
                     5'd17: r_repeats[sl]  <= cmd_data[6:0];
                     5'd18: r_interval[sl] <= cmd_data[13:0];
                     5'd19: r_algosel[sl]  <= cmd_data[2:0];
-                    5'd20: r_amp[sl]      <= cmd_data[15:0];
+                    5'd20: begin
+                        r_amp[sl]   <= cmd_data[15:0];
+                        r_pvamp[sl] <= cmd_data[15:0];
+                    end
                     5'd21: r_algo[sl]     <= cmd_data[15:0];
                     5'd22: r_out[sl]      <= cmd_data[1:0];
                     5'd24: r_fxsend[sl]   <= cmd_data[15:0];
                     5'd25: r_att[sl]      <= cmd_data[23:0];
                     5'd26: r_rel[sl]      <= cmd_data[23:0];
+                    5'd27: r_pvhop[sl]    <= cmd_data[13:0];
+                    5'd28: r_pvshare[sl]  <= cmd_data[16:0];
+                    5'd29: r_pvwin[sl]    <= cmd_data[26:0];
+                    5'd30: r_pvamp[sl]    <= cmd_data[15:0];
                     default: ;
                     endcase
                 end
@@ -957,12 +988,17 @@ module sampler_engine #(
             reg fire;
             reg signed [67:0] hd;
             hd = mp >>> 15;
-            s_hop[cs] <= 17'd65536 + hd[16:0];
+            if (!pvm)
+                s_hop[cs] <= 17'd65536 + hd[16:0];
+            pv_hm <= 17'd65536 + hd[16:0];
             fm    = ~s_active[cs];
             fire  = g_prob && g_room;
             vfree <= lowest_one(fm);
             dcnt  <= 5'd0;
-            if (!fire)
+            if (pvm) begin                     // a PV grain: prob says if it plays
+                x_nj  <= g_prob ? 2'd1 : 2'd0;
+                state <= ST_E0;
+            end else if (!fire)
                 state <= ST_PH;
             else if (trig)
                 state <= ST_E0;
@@ -1046,7 +1082,7 @@ module sampler_engine #(
         ST_O4: begin : o4      // result of frac*readInc
             reg signed [67:0] fi;
             fi = mp >>> 16;
-            rp    <= $signed({2'b00, s_phasor[cs]}) + $signed({2'b00, off}) + fi[57:0];
+            rp    <= $signed({2'b00, pvph}) + $signed({2'b00, off}) + fi[57:0];   // pvph: s_phasor[cs] at an onset
             state <= ST_O5;
         end
         ST_O5: begin           // result of frac*winInc
@@ -1059,7 +1095,7 @@ module sampler_engine #(
             else if (rp < 0)
                 rp <= rp + c_FQ;
             else
-                state <= ST_ALLOC;
+                state <= pvm ? ST_PVK : ST_ALLOC;
         end
         ST_ALLOC: begin
             gm_we   <= 1'b1;
@@ -1157,7 +1193,7 @@ module sampler_engine #(
             if (alg != pv_alg[cs]) begin
                 pv_alg[cs] <= alg;
                 pv_xfs[cs] <= samples + 32'd128;
-                if (alg == 2'd1 && !act) begin
+                if (alg != 2'd0 && !act) begin
                     act = 1'b1;
                     rs  = 1'b1;
                 end
@@ -1169,12 +1205,20 @@ module sampler_engine #(
             x_act <= act;
             x_alg <= alg;
             x_ji  <= 2'd0;
+            pvm   <= 1'b0;
             if (rs) begin
                 x_nj <= 2'd3;
                 pv_nc[cs] <= samples + 32'd128 + 32'd1536;
+                pv_fst[cs] <= 1'b1;
             end else if (act && pv_due) begin
                 x_nj <= 2'd1;
-                pv_nc[cs] <= pv_nc[cs] + 32'd512;
+                pv_fst[cs] <= 1'b0;
+                if (pv_knob) begin             // the grain knobs: r1..r4 as an onset draws them
+                    pvm  <= 1'b1;
+                    rcnt <= 2'd0;
+                    frac <= 16'd0;
+                end else
+                    pv_nc[cs] <= pv_nc[cs] + {18'd0, r_pvhop[cs]};
             end else
                 x_nj <= 2'd0;
             // job fields common to all jobs of this sample
@@ -1189,6 +1233,25 @@ module sampler_engine #(
             pj_rs     <= rs;
             pj_c0     <= samples + 32'd128;
             pj_stc    <= pv_nc[cs];
+            // the synthesis hop from the grain before: 512 for the restart grains and the first after
+            pj_hop    <= (rs || pv_fst[cs]) ? 14'd512 : r_pvhop[cs];
+            pj_share  <= r_pvshare[cs];
+            pj_wininc <= r_pvwin[cs];
+            state <= (!rs && act && pv_due && pv_knob) ? ST_RNG : ST_PVJ;
+        end
+        ST_PVK: begin                          // a PV grain with the knobs: playhead, rate, next time
+            pj_ph   <= rp[55:0];
+            pj_rate <= pvrate40(rinc[47:8]);
+            ma      <= $signed({36'd0, r_pvhop[cs]});
+            mb      <= $signed({1'b0, pv_hm});
+            mret    <= ST_PVK2;
+            state   <= ST_MULW;
+        end
+        ST_PVK2: begin : pvk2
+            reg [15:0] h;
+            h = mp[31:16];                     // hop * (1 +- 0.9 sep r1), at least 64
+            pv_nc[cs] <= pv_nc[cs] + {16'd0, (h < 16'd64) ? 16'd64 : h};
+            pvm   <= 1'b0;
             state <= ST_PVJ;
         end
         ST_PVJ: begin
@@ -1238,7 +1301,7 @@ module sampler_engine #(
                 dl_wd  <= {gq, x_en ? s_level[cs][24:8] : 17'd0};
                 // crossfade position (from SMP_LATENCY after the switch)
                 if ($signed(samples - pv_xfs[cs]) >= 0) begin
-                    if (x_alg == 2'd1)
+                    if (x_alg != 2'd0)
                         x_xn <= (pv_x[cs] + 17'd256 > 17'd65536) ? 17'd65536 : pv_x[cs] + 17'd256;
                     else
                         x_xn <= (pv_x[cs] > 17'd256) ? pv_x[cs] - 17'd256 : 17'd0;
@@ -1250,12 +1313,12 @@ module sampler_engine #(
         ST_PVM0: begin
             dl_we <= 1'b0;
             pv_x[cs] <= x_xn;
-            if (x_act && x_alg != 2'd1 && x_xn == 17'd0) begin   // faded out: stop the PV
+            if (x_act && x_alg == 2'd0 && x_xn == 17'd0) begin   // faded out: stop the PV
                 pv_act[cs] <= 1'b0;
                 x_clr <= 1'b1;
             end
             ma    <= {{26{x_pvs[23]}}, x_pvs};
-            mb    <= $signed({2'b00, r_amp[cs]});
+            mb    <= $signed({2'b00, r_pvamp[cs]});
             mret  <= ST_PVM1;
             state <= ST_MULW;
         end
@@ -1449,6 +1512,11 @@ module sampler_engine #(
                 r_fxsend[i]   <= 16'd0;
                 r_att[i]      <= 24'd349696;
                 r_rel[i]      <= 24'd349696;
+                r_pvhop[i]    <= 14'd512;
+                r_pvshare[i]  <= 17'd0;
+                r_pvwin[i]    <= 27'd0;
+                r_pvamp[i]    <= 16'd4096;
+                pv_fst[i]     <= 1'b0;
                 pv_act[i]     <= 1'b0;
                 pv_alg[i]     <= 2'd0;
                 pv_xfs[i]     <= 32'd0;

@@ -51,6 +51,8 @@ void Slot::reset(int idx) {
     r[SMP_R_OUT] = 3;
     r[SMP_R_ATTACK] = kRampStep;
     r[SMP_R_RELEASE] = kRampStep;
+    r[SMP_R_PV_HOP] = PV_H;
+    r[SMP_R_PV_AMP] = 4096;
     rng = 0x9E3779B9u + static_cast<uint32_t>(idx);
 }
 
@@ -285,6 +287,12 @@ void Engine::write(uint32_t addr, uint32_t data) {
             rev.next.gain[r] = (int32_t)(data & 0x1FFFF);
         else if (reg < 16)
             rev.next.pole[r] = (int32_t)(data & 0x1FFFF);
+        else switch (reg & 3) { /* shimmer (page 1, 16..19): in effect at once */
+            case 0: rev.sh_fb = data & 0x1FFFF; break;
+            case 1: rev.sh_inc[0] = (int32_t)data; break;
+            case 2: rev.sh_inc[1] = (int32_t)data; break;
+            default: rev.sh_dual = data & 1; break;
+            }
         return;
     }
     if (s >= static_cast<uint32_t>(nSlots) || reg >= SMP_NUM_SLOT_REGS)
@@ -295,6 +303,8 @@ void Engine::write(uint32_t addr, uint32_t data) {
         return;
     }
     sl.r[reg] = data;
+    if (reg == SMP_R_AMP) // the PV path's amp follows (the firmware writes PV_AMP after it)
+        sl.r[SMP_R_PV_AMP] = data;
     if (reg == SMP_R_SEED)
         sl.rng = data ? data : 0x9E3779B9u;
 }
@@ -328,7 +338,7 @@ static inline int64_t wrapPos(int64_t p, int64_t F) {
     return p < 0 ? p + F : p;
 }
 
-void Engine::pvIssue(int s, uint32_t c, int64_t pos, int64_t inc, bool reset, int win) {
+void Engine::pvIssue(int s, uint32_t c, int64_t pos, int64_t inc, bool reset, int win, uint32_t hop, int64_t pitch) {
     const Slot& sl = slots[s];
     PvSlot& p = pvs[s];
     PvJob j;
@@ -336,10 +346,12 @@ void Engine::pvIssue(int s, uint32_t c, int64_t pos, int64_t inc, bool reset, in
     j.base = sl.r[SMP_R_BASE] & 0xFFFFFF;
     j.pos = wrapPos(pos, static_cast<int64_t>(j.frames) << 32);
     j.inc = inc;
-    const int32_t pitch = static_cast<int32_t>(sl.r[SMP_R_PITCH]);
-    j.rate = std::clamp<uint32_t>(static_cast<uint32_t>(pitch < 0 ? -int64_t(pitch) : pitch), 1u << 20, 1u << 26);
+    j.rate = static_cast<uint32_t>(std::clamp<int64_t>(pitch < 0 ? -pitch : pitch, 1 << 20, 1 << 26));
     j.reset = reset;
     j.win = win;
+    j.share = sl.r[SMP_R_PV_SHARE] & 0x1FFFF;
+    j.winInc = sl.r[SMP_R_PV_WIN] & 0x7FFFFFF;
+    j.hop = hop;
     pv.transientSuppression = !(sl.r[SMP_R_ALGO] & SMP_ALGO_NO_TRANSIENT);
     pv.run(j, p.st, mem);
     pv.accumulate(p.ring.data(), c, win);
@@ -366,7 +378,7 @@ int32_t Engine::mixSlot(int s) {
     if (algo != p.algo) {
         p.algo = algo;
         p.xfStart = e + SMP_LATENCY;
-        if (algo == SMP_ALGO_PV && !p.active) {
+        if (algo != SMP_ALGO_GRAIN && !p.active) {
             p.active = true;
             restart = true;
         }
@@ -378,6 +390,7 @@ int32_t Engine::mixSlot(int s) {
     const int64_t inc = (ctrl & SMP_CTRL_POS_PIN)
         ? ((ctrl & SMP_CTRL_POS_BG) ? static_cast<int64_t>(static_cast<int32_t>(sl.r[SMP_R_BG_INC])) << 8 : 0)
         : static_cast<int64_t>(static_cast<int32_t>(sl.r[SMP_R_PHASOR_INC])) << 8;
+    const int64_t pitch = static_cast<int32_t>(sl.r[SMP_R_PITCH]);
     if (restart) {
         // old content: fades out from c0, everything later is cleared
         const uint32_t c0 = e + SMP_LATENCY;
@@ -389,12 +402,45 @@ int32_t Engine::mixSlot(int s) {
         for (uint32_t tt = c0 + PV_FADE; tt != e + PV_RING; ++tt)
             p.ring[tt & mask] = 0;
         for (int k = 0; k < 3; ++k)
-            pvIssue(s, c0 + k * PV_H, sl.pvPh + int64_t(k) * PV_H * inc, inc, k == 0, PV_WIN_R0 + k);
+            pvIssue(s, c0 + k * PV_H, sl.pvPh + int64_t(k) * PV_H * inc, inc, k == 0, PV_WIN_R0 + k, PV_H, pitch);
         p.nextC = c0 + 3 * PV_H;
+        p.first = true;
     } else if (p.active && static_cast<int32_t>(e - (p.nextC - 2 * PV_H - SMP_PV_LOOKAHEAD)) >= 0) {
         const int32_t ahead = static_cast<int32_t>(p.nextC - SMP_LATENCY - e);
-        pvIssue(s, p.nextC, sl.pvPh + int64_t(ahead) * inc, inc, false, PV_WIN_NORMAL);
-        p.nextC += PV_H;
+        const uint32_t hopReg = sl.r[SMP_R_PV_HOP] & 0x3FFF;
+        // the synthesis hop from the grain before: 512 after the restart grains
+        const uint32_t jobHop = p.first ? PV_H : hopReg;
+        p.first = false;
+        int64_t ph = sl.pvPh;
+        int64_t pe = pitch;
+        uint32_t next = hopReg;
+        bool play = true;
+        const uint32_t prob = sl.r[SMP_R_PROB] & 0x1FFFF, sep = sl.r[SMP_R_SEPARATION] & 0xFFFF;
+        const uint32_t randPos = sl.r[SMP_R_RANDPOS] & 0xFFFFFF, randPit = sl.r[SMP_R_RANDPITCH] & 0xFFFF;
+        if (prob < 65536 || sep || randPos || randPit) {
+            // the grain knobs: r1..r4 from the slot's xorshift as a grain onset draws them
+            const uint32_t r1 = sl.xorshift(), r2 = sl.xorshift(), r3 = sl.xorshift(), r4 = sl.xorshift();
+            const int32_t sepT = static_cast<int32_t>((sep * 58982u) >> 16);
+            const uint32_t hm = static_cast<uint32_t>(65536 + ((sepT * static_cast<int16_t>(r1 >> 16)) >> 15));
+            const uint32_t h = static_cast<uint32_t>((static_cast<uint64_t>(hopReg) * hm) >> 16);
+            next = h < 64 ? 64 : h;
+            play = prob > (r2 >> 16);
+            const int32_t e12 = (static_cast<int16_t>(randPit) * static_cast<int16_t>(r3 >> 16)) >> 15;
+            const int ei = e12 >> 12;
+            const int ef = e12 & 0xFFF;
+            const int li = ef >> 4, lo = ef & 15;
+            const int32_t e0 = static_cast<int32_t>(tab.exp2[li]), e1 = static_cast<int32_t>(tab.exp2[li + 1]);
+            const int64_t m = e0 + (((e1 - e0) * lo) >> 4);
+            pe = (static_cast<int64_t>(pitch) * m) >> 16;
+            pe = ei >= 0 ? (pe << ei) : (pe >> -ei);
+            const int64_t F = static_cast<int64_t>(sl.r[SMP_R_FRAMES] & 0xFFFFFF) << 32;
+            ph += static_cast<int64_t>(static_cast<uint64_t>(r4) * randPos);
+            while (ph >= F)
+                ph -= F;
+        }
+        if (play)
+            pvIssue(s, p.nextC, ph + int64_t(ahead) * inc, inc, false, PV_WIN_NORMAL, jobHop, pe);
+        p.nextC += next;
     }
 
     int32_t pvOut = 0;
@@ -411,18 +457,18 @@ int32_t Engine::mixSlot(int s) {
 
     if (static_cast<int32_t>(e - p.xfStart) >= 0) {
         constexpr uint32_t step = 65536 / SMP_ALGO_XF;
-        if (algo == SMP_ALGO_PV)
+        if (algo != SMP_ALGO_GRAIN)
             p.x = std::min<uint32_t>(p.x + step, 65536);
         else
             p.x = p.x > step ? p.x - step : 0;
     }
-    if (p.active && p.algo != SMP_ALGO_PV && p.x == 0) {
+    if (p.active && p.algo == SMP_ALGO_GRAIN && p.x == 0) {
         p.active = false;
         p.st.valid = false;
         std::fill(p.ring.begin(), p.ring.end(), 0);
     }
 
-    int64_t o = (static_cast<int64_t>(pvOut) * (sl.r[SMP_R_AMP] & 0xFFFF)) >> 12;
+    int64_t o = (static_cast<int64_t>(pvOut) * (sl.r[SMP_R_PV_AMP] & 0xFFFF)) >> 12;
     o = (o * levelD) >> 16;
     o = (o * (sl.r[SMP_R_ALGO_AMP] & 0xFFFF)) >> 15;
     const int64_t op = sat(o, 24);

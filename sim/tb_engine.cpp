@@ -568,6 +568,85 @@ int main(int argc, char** argv) {
         }
     }});
 
+    // the PV's extensions: Paulstretch (random phase share), the synthesis hop, a short analysis
+    // window, the PV path's own amp (AMP writes it too)
+    scs.push_back({"pv_paulstretch_hop_win", 36000, 40, true, [](int n, std::vector<Write>& w) {
+        if (n == 0) {
+            slotSetup(w, 0, gBufA, 0.04, 4, 0.05, 1.0);
+            w.push_back({SMP_ADDR(0, SMP_R_ALGO), SMP_ALGO_PAUL | SMP_ALGO_NO_TRANSIENT});
+            w.push_back({SMP_ADDR(0, SMP_R_PV_SHARE), 65536});
+            w.push_back({SMP_ADDR(0, SMP_R_PV_HOP), 2048});
+            w.push_back({SMP_ADDR(0, SMP_R_STROBE), SMP_STROBE_TRIG});
+            slotSetup(w, 1, gBufB, 0.04, 4, -0.4, 1.2);
+            w.push_back({SMP_ADDR(1, SMP_R_ALGO), SMP_ALGO_PV_PAUL});
+            w.push_back({SMP_ADDR(1, SMP_R_PV_SHARE), 30000});
+            w.push_back({SMP_ADDR(1, SMP_R_PV_HOP), 683});
+            w.push_back({SMP_ADDR(1, SMP_R_PV_WIN), static_cast<uint32_t>(4294967296.0 / 1000)});
+            w.push_back({SMP_ADDR(1, SMP_R_AMP), 5000});
+            w.push_back({SMP_ADDR(1, SMP_R_PV_AMP), 7300});
+            w.push_back({SMP_ADDR(1, SMP_R_STROBE), SMP_STROBE_TRIG});
+        }
+        if (n == 9000) {
+            w.push_back({SMP_ADDR(0, SMP_R_PV_HOP), 256});              // overlap 8
+            w.push_back({SMP_ADDR(0, SMP_R_PV_WIN), static_cast<uint32_t>(4294967296.0 / 300)});
+        }
+        if (n == 15000) {
+            w.push_back({SMP_ADDR(0, SMP_R_PV_HOP), 8192});             // gaps
+            w.push_back({SMP_ADDR(0, SMP_R_PV_SHARE), 0});
+            w.push_back({SMP_ADDR(0, SMP_R_PV_WIN), 0});
+            w.push_back({SMP_ADDR(1, SMP_R_AMP), 4096});                // PV_AMP follows
+            w.push_back({SMP_ADDR(1, SMP_R_POS), (gBufB.frames / 3) << 8});
+            w.push_back({SMP_ADDR(1, SMP_R_STROBE), SMP_STROBE_TRIG});
+        }
+        if (n == 22000) w.push_back({SMP_ADDR(1, SMP_R_ALGO), SMP_ALGO_PAUL});   // PV algo to PV algo
+        if (n == 27000) w.push_back({SMP_ADDR(1, SMP_R_ALGO), SMP_ALGO_GRAIN}); // fades out, stops
+        if (n == 31000) w.push_back({SMP_ADDR(0, SMP_R_PV_HOP), 1365});
+    }});
+    // the grain knobs on PV grains: prob, separation, random position / pitch, drawn from the
+    // slot's xorshift (shared with the grain path through the crossfades)
+    scs.push_back({"pv_grain_knobs", 40000, 40, true, [](int n, std::vector<Write>& w) {
+        if (n == 0) {
+            slotSetup(w, 0, gBufA, 0.04, 4, 0.5, 1.0);
+            w.push_back({SMP_ADDR(0, SMP_R_ALGO), SMP_ALGO_PV});
+            w.push_back({SMP_ADDR(0, SMP_R_PROB), 39322});              // 0.6
+            w.push_back({SMP_ADDR(0, SMP_R_SEPARATION), 52429});        // 0.8
+            w.push_back({SMP_ADDR(0, SMP_R_RANDPOS), gBufA.frames / 4});
+            w.push_back({SMP_ADDR(0, SMP_R_RANDPITCH), 2048});          // +-half an octave
+            w.push_back({SMP_ADDR(0, SMP_R_PV_HOP), 1024});
+            w.push_back({SMP_ADDR(0, SMP_R_STROBE), SMP_STROBE_TRIG});
+            slotSetup(w, 1, gBufB, 0.03, 3, 1.0, -0.8);
+            w.push_back({SMP_ADDR(1, SMP_R_SEPARATION), 32768});
+            w.push_back({SMP_ADDR(1, SMP_R_RANDPITCH), 8192});
+            w.push_back({SMP_ADDR(1, SMP_R_STROBE), SMP_STROBE_TRIG});
+        }
+        if (n == 4000) w.push_back({SMP_ADDR(1, SMP_R_ALGO), SMP_ALGO_PAUL});    // grain -> PV, knobs on
+        if (n == 4000) w.push_back({SMP_ADDR(1, SMP_R_PV_SHARE), 65536});
+        if (n == 10000) {
+            w.push_back({SMP_ADDR(0, SMP_R_POS), (gBufA.frames / 2) << 8});
+            w.push_back({SMP_ADDR(0, SMP_R_STROBE), SMP_STROBE_TRIG});    // restart with the knobs on
+            w.push_back({SMP_ADDR(1, SMP_R_PV_HOP), 300});
+        }
+        if (n == 16000) w.push_back({SMP_ADDR(1, SMP_R_ALGO), SMP_ALGO_GRAIN}); // crossfade back
+        if (n == 18000) {
+            w.push_back({SMP_ADDR(0, SMP_R_PROB), 65536});              // knobs off: the plain path
+            w.push_back({SMP_ADDR(0, SMP_R_SEPARATION), 0});
+            w.push_back({SMP_ADDR(0, SMP_R_RANDPOS), 0});
+            w.push_back({SMP_ADDR(0, SMP_R_RANDPITCH), 0});
+        }
+        if (n == 24000) {
+            w.push_back({SMP_ADDR(0, SMP_R_PROB), 6554});               // mostly gaps
+            w.push_back({SMP_ADDR(0, SMP_R_PV_HOP), 256});
+            w.push_back({SMP_ADDR(1, SMP_R_ALGO), SMP_ALGO_PV});
+            w.push_back({SMP_ADDR(1, SMP_R_PITCH), q24(3.5)});          // rate clamps at 4 with the knobs
+        }
+        if (n == 30000) {
+            w.push_back({SMP_ADDR(0, SMP_R_CTRL), SMP_CTRL_ENABLE | SMP_CTRL_POS_PIN | SMP_CTRL_ENV_HOLD});
+            w.push_back({SMP_ADDR(0, SMP_R_POS), 7000u << 8});
+            w.push_back({SMP_ADDR(0, SMP_R_PROB), 65536});
+            w.push_back({SMP_ADDR(0, SMP_R_RANDPOS), gBufA.frames});    // frozen + random position
+        }
+    }});
+
     scs.push_back({"stress_64_grains", 12000, 40, true, [](int n, std::vector<Write>& w) {
         if (n == 0) {
             for (int s = 0; s < 2; ++s) {

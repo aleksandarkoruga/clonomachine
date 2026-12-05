@@ -73,6 +73,7 @@ struct PvSlot {
     uint32_t xfStart = 0;   // crossfade starts at this sample
     uint32_t x = 0;         // crossfade position u0.16 (0 grain, 65536 PV)
     uint32_t nextC = 0;     // centre (output sample) of the next steady grain
+    bool first = false;     // the next steady grain is the first after the restart grains
     PvSlotState st;
     std::vector<int32_t> ring = std::vector<int32_t>(PV_RING, 0);
     std::vector<int32_t> dlOut = std::vector<int32_t>(SMP_LATENCY, 0);
@@ -109,7 +110,7 @@ public:
 private:
     Tables tab;
     int32_t mixSlot(int s);
-    void pvIssue(int s, uint32_t c, int64_t pos, int64_t inc, bool reset, int win);
+    void pvIssue(int s, uint32_t c, int64_t pos, int64_t inc, bool reset, int win, uint32_t hop, int64_t pitch);
 };
 
 } // namespace smp
