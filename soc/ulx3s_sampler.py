@@ -232,10 +232,10 @@ def main():
         help="Synth frame cache size log2 (10: 1024-sample frames, 9: 512).")
     parser.add_target_argument("--synth-voices", default=3, type=int, choices=(2, 3),
         help="Synth voices (each: two oscillators and a filter lane).")
-    # With the synth the design needs 203 of the 208 block RAMs: the BIOS is built with LTO and
-    # without its console (that frees 9; the boot sequence, flash or serial, stays, the prompt
-    # goes). Seed 4: audio 55.2 / sys 51.6 / usb 72.2 MHz (the netlist with soc/sdcard_fix.py;
-    # seed 2 gave audio 51.0, the other six were stopped). Seeds:
+    # With the synth the BIOS is built with LTO, without its console and its commands and without
+    # SD-card boot (that frees 15 block RAMs; the boot sequence, flash or serial, stays, the prompt
+    # goes); the synth filter's register files use some of them. Seed 4: audio 55.2 / sys 51.6 /
+    # usb 72.2 MHz (the netlist with soc/sdcard_fix.py; seed 2 gave audio 51.0). Seeds:
     # scripts/seed_sweep.sh (a sweep keeps the routed configs, which pack into a bitstream without
     # routing again).
     # Without the synth: seed 9 (audio 62.4 / sys 49.4 MHz); a 9-seed sweep gave audio
@@ -258,6 +258,12 @@ def main():
         **parser.soc_argdict,
     )
     builder = Builder(soc, **parser.builder_argdict)
+    if synth:
+        # the BIOS without its (disabled) console's commands and without SD-card boot: 8 block
+        # RAMs instead of 14, for the synth filter's register files (soc/bios/Makefile)
+        soc.add_constant("SDCARD_BOOT_DISABLE")
+        bios_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bios")
+        builder.software_packages = [(n, bios_dir if n == "bios" else d) for n, d in builder.software_packages]
     if args.build:
         builder.build(**parser.toolchain_argdict)
     if getattr(args, "load", False):
