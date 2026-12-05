@@ -6,11 +6,12 @@
 // program once per sub-sample (two per output sample): at most 128 issue slots per run.
 //
 // Pipeline (edges counted from the thread's fetch F):
-//   F address -> F+1 the ROM's word -> F+2 decode, operands (LUT RAM register files, 3 read ports)
-//   -> F+3 partial products / ALU -> F+4 sum, saturate -> written at F+5 (functions: at F+9, the
-//   thread's skipped turn); the thread's next fetch is F+4, its operands F+6.
-// Registers: r0..r31 per instance {thread, lane} (128 per lane), r32..r63 constants shared by all,
-// all signed 32-bit Q8.24. The soft core writes coefficients and constants while the engine is
+//   F address -> F+1 the ROM's word -> F+2 the register files' read (block RAM, 3 read copies)
+//   -> F+3 decode, operands -> F+4 partial products / ALU -> F+5 sum, saturate -> written at F+6
+//   (functions: at F+10, the thread's skipped turn); the thread's next fetch is F+4, its read
+//   F+6: the write at that edge reaches it through a bypass (the block RAM's read-during-write).
+// Registers: r0..r31 per instance {thread, lane} (128 per lane), r32..r63 constants shared by all
+// (rows 128..159 of each lane's block RAMs), all signed 32-bit Q8.24. The soft core writes coefficients and constants while the engine is
 // idle (we is honoured only then: 'busy' low).
 //
 // Control writes (waddr): {2'b00, thread[1:0], lane[1:0], reg[4:0]} an instance register,
@@ -64,6 +65,8 @@ module synth_filt #(
     reg  [8:0]  rom_a;
     reg  [35:0] rom_q;
     always @(posedge clk) rom_q <= ucode[rom_a];
+    wire [3:0]  r_op = rom_q[35:32];
+    wire [5:0]  r_ra = rom_q[25:20], r_rb = rom_q[19:14], r_rc = rom_q[13:8];
 
     // ------------------------------------------------------------------ thread state
     reg  [1:0]  cnt;                // the thread whose turn it is
@@ -77,12 +80,12 @@ module synth_filt #(
     reg         half;               // output buffer being written
     wire        any_act = act[0] || act[1] || act[2] || act[3];
     // pipeline valid bits / tags
-    reg         f_v, r_v, d_v, e1_v, e2_v, w_v;
-    reg  [1:0]  f_t, r_t, d_t, e1_t, e2_t, w_t;
+    reg         f_v, r_v, r2_v, d_v, e1_v, e2_v, w_v;
+    reg  [1:0]  f_t, r_t, r2_t, d_t, e1_t, e2_t, w_t;
     reg         d_sub, e1_sub, e2_sub;
     reg  [3:0]  e1_op, e2_op;
     reg  [5:0]  e1_d, e2_d;
-    // function-unit pipeline (writes at F + 8)
+    // function-unit pipeline (writes at F + 10)
     reg  [6:0]  fv;                 // stage valid bits
     reg  [1:0]  ft [0:6];
     reg  [5:0]  fd [0:6];
@@ -94,6 +97,7 @@ module synth_filt #(
             cnt <= 0;
             f_v <= 0;
             r_v <= 0;
+            r2_v <= 0;
             half <= 0;
             cyc_max <= 0;
             for (i = 0; i < 4; i = i + 1) begin
@@ -117,7 +121,7 @@ module synth_filt #(
                 end
             end else if (run) begin
                 cyc <= cyc + 1'b1;
-                if (!any_act && !f_v && !r_v && !d_v && !e1_v && !e2_v && !w_v && fv == 0) begin
+                if (!any_act && !f_v && !r_v && !r2_v && !d_v && !e1_v && !e2_v && !w_v && fv == 0) begin
                     run <= 0;
                     if (cyc > cyc_max)
                         cyc_max <= cyc;
@@ -138,9 +142,12 @@ module synth_filt #(
             // F+1: the word arrives
             r_v <= f_v;
             r_t <= f_t;
+            // F+2: the register files are read
+            r2_v <= r_v;
+            r2_t <= r_t;
             // F+2: END restarts the program for the second sub-sample, then the thread is done;
             // a function takes the thread's next turn
-            if (r_v && rom_q[35:32] == OP_END) begin
+            if (r_v && r_op == OP_END) begin
                 if (sub[r_t])
                     act[r_t] <= 1'b0;
                 else begin
@@ -148,18 +155,22 @@ module synth_filt #(
                     pc[r_t] <= pstart[r_t];
                 end
             end
-            if (r_v && rom_q[35:32] == OP_FN)
+            if (r_v && r_op == OP_FN)
                 bub[r_t] <= 1'b1;
         end
     end
 
     // ------------------------------------------------------------------ register files
-    // per lane 128 x 32 (3 read copies), constants 32 x 32 (3 read copies)
-    wire [35:0] ins = rom_q;
+    // per lane 3 block RAMs (one per read port), 256 x 32: rows {0, thread, reg} the instance
+    // registers, {1, 00, reg} the constants. Read at F+2 from the ROM's word; the word moves on to
+    // D (ins). A write at the read's own edge is the same thread's last result (or its function's):
+    // the block RAM's read-during-write is undefined there, so that value is taken from the write.
+    reg  [35:0] ins;                      // the instruction at D
+    reg         r2_sub;
     wire [3:0]  d_op = ins[35:32];
-    wire [5:0]  rd = ins[31:26], ra = ins[25:20], rb = ins[19:14], rc = ins[13:8];
+    wire [5:0]  rd = ins[31:26];
     wire [7:0]  imm = ins[7:0];
-    // write port: engine results (W) or the soft core's writes while idle
+    // write port: engine results (W), the soft core's writes while idle (registers or constants)
     reg         wr_en;
     reg  [6:0]  wr_a;                     // {thread, reg}
     reg  [NL-1:0] wr_lanes;
@@ -167,16 +178,23 @@ module synth_filt #(
     reg         cw_en;
     reg  [4:0]  cw_a;
     reg  [31:0] cw_d;
-    reg  signed [31:0] ca_q, cb_q, cc_q;   // constants read
-    reg  [31:0] cst_a [0:31];
-    reg  [31:0] cst_b [0:31];
-    reg  [31:0] cst_c [0:31];
-    always @(posedge clk)
-        if (cw_en) begin
-            cst_a[cw_a] <= cw_d;
-            cst_b[cw_a] <= cw_d;
-            cst_c[cw_a] <= cw_d;
-        end
+    wire [7:0]  rf_wa = cw_en ? {3'b100, cw_a} : {1'b0, wr_a};
+    wire [7:0]  rf_aa = r_ra[5] ? {3'b100, r_ra[4:0]} : {1'b0, r_t, r_ra[4:0]};
+    wire [7:0]  rf_ab = r_rb[5] ? {3'b100, r_rb[4:0]} : {1'b0, r_t, r_rb[4:0]};
+    wire [7:0]  rf_ac = r_rc[5] ? {3'b100, r_rc[4:0]} : {1'b0, r_t, r_rc[4:0]};
+    reg         byp_a, byp_b, byp_c;      // the read's row is being written at the read's edge
+    reg  [NL-1:0] byp_l;
+    reg  signed [31:0] byp_d [0:NL-1];
+    always @(posedge clk) begin
+        ins    <= rom_q;
+        r2_sub <= sub[r_t];
+        byp_a  <= wr_en && rf_wa == rf_aa;
+        byp_b  <= wr_en && rf_wa == rf_ab;
+        byp_c  <= wr_en && rf_wa == rf_ac;
+        byp_l  <= wr_lanes;
+        for (i = 0; i < NL; i = i + 1)
+            byp_d[i] <= wr_d[i];
+    end
     // operands for each lane, registered at D
     reg  signed [31:0] opa [0:NL-1];
     reg  signed [31:0] opb [0:NL-1];
@@ -185,24 +203,30 @@ module synth_filt #(
     always @(posedge clk)
         if (in_we)
             xin[in_a] <= in_d;
-    wire f_sub_now = sub[r_t];
     genvar gl;
     generate for (gl = 0; gl < NL; gl = gl + 1) begin : lane
         localparam [1:0] LI = gl;
-        reg [31:0] rfa [0:127];
-        reg [31:0] rfb [0:127];
-        reg [31:0] rfc [0:127];
-        always @(posedge clk)
-            if (wr_en && wr_lanes[gl]) begin
-                rfa[wr_a] <= wr_d[gl];
-                rfb[wr_a] <= wr_d[gl];
-                rfc[wr_a] <= wr_d[gl];
-            end
+        (* ram_style = "block" *) reg [31:0] rfa [0:255];
+        (* ram_style = "block" *) reg [31:0] rfb [0:255];
+        (* ram_style = "block" *) reg [31:0] rfc [0:255];
+        reg  [31:0] qa, qb, qc;
+        wire        lw = cw_en || (wr_en && wr_lanes[gl]);
+        wire [31:0] lwd = cw_en ? cw_d : wr_d[gl];
         always @(posedge clk) begin
-            opa[gl] <= (d_op == OP_LDX) ? xin[{f_sub_now, LI}]
-                     : ra[5] ? cst_a[ra[4:0]] : rfa[{r_t, ra[4:0]}];
-            opb[gl] <= rb[5] ? cst_b[rb[4:0]] : rfb[{r_t, rb[4:0]}];
-            opc[gl] <= rc[5] ? cst_c[rc[4:0]] : rfc[{r_t, rc[4:0]}];
+            if (lw) begin
+                rfa[rf_wa] <= lwd;
+                rfb[rf_wa] <= lwd;
+                rfc[rf_wa] <= lwd;
+            end
+            qa <= rfa[rf_aa];
+            qb <= rfb[rf_ab];
+            qc <= rfc[rf_ac];
+        end
+        wire bl = byp_l[gl];
+        always @(posedge clk) begin
+            opa[gl] <= (d_op == OP_LDX) ? xin[{r2_sub, LI}] : (byp_a && bl) ? byp_d[gl] : qa;
+            opb[gl] <= (byp_b && bl) ? byp_d[gl] : qb;
+            opc[gl] <= (byp_c && bl) ? byp_d[gl] : qc;
         end
     end endgenerate
 
@@ -223,9 +247,9 @@ module synth_filt #(
             d_v <= 0; e1_v <= 0; e2_v <= 0; w_v <= 0;
         end else begin
             // D: operands registered (above); carry the instruction
-            d_v <= r_v && d_op != OP_END && d_op != OP_NOP && d_op != OP_FN;
-            d_t <= r_t;
-            d_sub <= sub[r_t];
+            d_v <= r2_v && d_op != OP_END && d_op != OP_NOP && d_op != OP_FN;
+            d_t <= r2_t;
+            d_sub <= r2_sub;
             e1_op <= d_op;
             e1_d  <= rd;
             // E1
@@ -275,8 +299,9 @@ module synth_filt #(
     // (the case above reads e2_op, which holds the op of the values in p_* / alu)
 
     // ------------------------------------------------------------------ function unit
-    // F+1 (D): operand; F+2: range reduction, table address; F+3: table read; F+4: the table
-    // step; F+5: interpolation product; F+6: value; F+7: scaled; written in the thread's own slot
+    // (stages counted from D) D: operand; D+1: range reduction, table address; D+2: table read;
+    // D+3: the table step; D+4: interpolation product; D+5: value; D+6: scaled; written in the
+    // thread's own slot
     reg         fn_v1, fn_v2, fn_v3, fn_v4, fn_v5, fn_v6, fn_v7;
     reg  [1:0]  fn_t1, fn_t2, fn_t3, fn_t4, fn_t5, fn_t6, fn_t7;
     reg  [5:0]  fn_d1, fn_d2, fn_d3, fn_d4, fn_d5, fn_d6, fn_d7;
@@ -310,11 +335,11 @@ module synth_filt #(
         if (rst) begin
             fn_v1 <= 0; fn_v2 <= 0; fn_v3 <= 0; fn_v4 <= 0; fn_v5 <= 0; fn_v6 <= 0; fn_v7 <= 0;
         end else begin
-            fn_v1 <= r_v && d_op == OP_FN;
-            fn_t1 <= r_t;
+            fn_v1 <= r2_v && d_op == OP_FN;
+            fn_t1 <= r2_t;
             fn_d1 <= rd;
             fn_k1 <= imm[0];
-            // F+2: operands are in opa (registered at D)
+            // D+1: operands are in opa (registered at D)
             fn_v2 <= fn_v1; fn_t2 <= fn_t1; fn_d2 <= fn_d1; fn_k2 <= fn_k1;
             for (i = 0; i < NL; i = i + 1) begin
                 if (!fn_k1) begin   // tanh: |x| x 32 -> index [26:19], fraction [18:3]
@@ -334,12 +359,12 @@ module synth_filt #(
                     fn_lz2[i*5 +: 5] <= lzv;
                 end
             end
-            // F+3: table read in flight
+            // D+2: table read in flight
             fn_v3 <= fn_v2; fn_t3 <= fn_t2; fn_d3 <= fn_d2; fn_k3 <= fn_k2;
             fn_neg3 <= fn_neg2; fn_big3 <= fn_big2; fn_lz3 <= fn_lz2;
             for (i = 0; i < NL; i = i + 1) fn_fr3[i] <= fn_fr2[i];
             // The data below run one stage ahead of the tags' numbering: the table words arrive
-            // with the *3 flags, and the result is ready with fn_v7 (written then: F+9, the
+            // with the *3 flags, and the result is ready with fn_v7 (written then: F+10, the
             // thread's skipped turn). One operation per cycle:
             // the table words -> their step registered (the block RAM's output goes to a subtract only)
             fn_v4 <= fn_v3; fn_t4 <= fn_t3; fn_d4 <= fn_d3; fn_k4 <= fn_k3;
@@ -380,7 +405,7 @@ module synth_filt #(
     always @(*) fv = {fn_v7, fn_v6, fn_v5, fn_v4, fn_v3, fn_v2, fn_v1};
 
     // ------------------------------------------------------------------ writes
-    // A MAC / ALU result is written at F+4 (from E2's registers), a function's at F+8: the function's
+    // A MAC / ALU result is written at F+6 (from E2's registers), a function's at F+10: the function's
     // slot is its thread's skipped turn, so they never collide. The soft core writes while idle.
     reg  signed [31:0] yb [0:63];          // {half, sub, thread, lane}
     always @(*) begin
