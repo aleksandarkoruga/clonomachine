@@ -65,7 +65,7 @@ struct wtl_head {
 #define WTL_MAGIC 0x54575953u /* "SYWT" */
 
 struct wt_entry {
-    char file[96];
+    char file[64];             /* 63 chars + NUL: the card's longest is 63, the PC tool now writes <= 48 (host/prepare_wt.cpp); longer ones are skipped with a console line */
     char name[28];
     uint16_t frames;           /* known once loaded (the header is read then); 0xFFFF: not a table */
     int num;                   /* the number before the name: the order */
@@ -137,8 +137,12 @@ static void scan_tables(void) {
         return;
     while (f_readdir(&dj, &fi) == FR_OK && fi.fname[0]) {
         const size_t L = strlen(fi.fname);
-        if ((fi.fattrib & AM_DIR) || fi.fname[0] < '0' || fi.fname[0] > '9' || L < 5 || L >= sizeof(g_cat[0].file))
+        if ((fi.fattrib & AM_DIR) || fi.fname[0] < '0' || fi.fname[0] > '9' || L < 5)
             continue;
+        if (L >= sizeof(g_cat[0].file)) {
+            printf("  skip (name too long): " WT_DIR "/%s\n", fi.fname);
+            continue;
+        }
         const char* e = fi.fname + L - 4;
         if (e[0] != '.' || (e[1] | 32) != 'w' || (e[2] | 32) != 't' || (e[3] | 32) != 'l')
             continue;
@@ -1289,6 +1293,11 @@ int32_t synth_source_value(int src) {
     return src == SYS_VEL ? v->vel : src == SYS_NOTE ? v->note * 65536 / 127 : src == SYS_RAND ? v->rnd : 0;
 }
 
+int synth_gen_trace(int l, uint8_t* v, int max, uint32_t* ver) {
+    *ver = 0;
+    return g_on ? sy_gen_trace(&g_sy, l, v, max, ver) : 0;
+}
+
 #else /* no synth in the gateware */
 
 int synth_present(void) { return 0; }
@@ -1309,6 +1318,7 @@ int synth_lfo_mode_states(int l) { (void)l; return 3; }
 int synth_keep(void) { return -1; }
 int synth_undo(void) { return -1; }
 int32_t synth_source_value(int src) { (void)src; return 0; }
+int synth_gen_trace(int l, uint8_t* v, int max, uint32_t* ver) { (void)l, (void)v, (void)max; *ver = 0; return 0; }
 const char* synth_table_name(int idx) { (void)idx; return 0; }
 int synth_table_count(void) { return 0; }
 int synth_table_view(int o, char* name, int nname, int* frame, int* frames, int16_t* x128) {

@@ -83,12 +83,19 @@
  *     STEPS  n per_beat cell*n             n <= 32 cells (0 empty, 1 hit, 2 accent, 3 held);
  *                                          the current one follows BEAT (per_beat cells a beat)
  *     TEXT   big small                     a large line (up to 10) and a small one (up to 21)
- *     LFO    shape14 unit p21 [bounce14]   a shape (0..16383 over E16_W_SINE..E16_W_SH, crossfaded
- *                                          between neighbours) drawn over one cycle, its phase
+ *     LFO    shape14 unit p21 [bounce14 [n v*n]]
+ *                                          the shape knob over its E16_LFO_SHAPES places (0..16383):
+ *                                          up to 5 the classic shapes E16_W_SINE..E16_W_SH, crossfaded
+ *                                          between neighbours, drawn over one cycle, the phase
  *                                          running at p21 (unit as PULSE); bounce: the cycle as a
  *                                          dropped ball (8192 none, 0 / 16383 -1 / +1: slowing
- *                                          down / speeding up, fw/synth_ctl.c bounce_warp); left
- *                                          out: none
+ *                                          down / speeding up, fw/synth_ctl.c bounce_warp), left
+ *                                          out: none. From 5.5 on a generator (E16_GEN_SHAPE on,
+ *                                          the nearest place): no cycle and no bounce (that knob is
+ *                                          its character); its last n steps (n <= E16_GEN_TRACE,
+ *                                          0..126, oldest first) as a stepped line, the newest at
+ *                                          the right. Sent again as steps come (about 10 a second
+ *                                          at most) while the view may show
  *     DECAY  low14 high14                  a reverb's decay: the lows' and the highs' T60, ms/4
  *     SCORE  n m flags note*(n m)          the harmony as voices: n chords (<= E16_SCORE_CHORDS),
  *                                          oldest first, m notes each (<= E16_SCORE_VOICES, the
@@ -175,6 +182,9 @@ enum { E16_T_DETENT = 1, E16_T_END = 2 };
 enum { E16_PU_OFF, E16_PU_MS, E16_PU_BEAT };
 #define E16_PU_BEAT_DIV 96
 enum { E16_W_PULSE, E16_W_SINE, E16_W_TRI, E16_W_SAWDN, E16_W_SAWUP, E16_W_SQUARE, E16_W_SH };
+#define E16_LFO_SHAPES 12 /* an LFO's shape knob: 6 classic shapes (E16_W_SINE..), then 6 generators */
+#define E16_GEN_SHAPE 6   /* the first generator's place: markov walk chaos net 1/f sieve */
+#define E16_GEN_TRACE 32  /* a generator's steps an LFO view draws */
 enum { E16_K_NONE, E16_K_WAVE, E16_K_TABLE, E16_K_ENV, E16_K_XY, E16_K_STEPS, E16_K_TEXT, E16_K_LFO, E16_K_DECAY,
        E16_K_SCORE, E16_K_ROUTES, E16_K_PLATE };
 #define E16_SC_NEXT 1

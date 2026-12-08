@@ -320,6 +320,12 @@ static void rx_view(const uint8_t* p, const uint8_t* end) {
         const int bounce = p < end ? v14(&p, end) : 8192;
         n.a[0] = (uint16_t)sh, n.b0 = (uint8_t)unit, n.p = (uint32_t)per;
         n.a[1] = (uint16_t)(bounce < 0 ? 8192 : bounce);
+        const int k = p < end ? byte(&p, end) : 0; /* a generator's last steps */
+        if (k > 0 && k <= E16_GEN_TRACE && p + k <= end) {
+            n.n = (uint8_t)k;
+            for (int j = 0; j < k; ++j)
+                n.d[j] = p[j] > 126 ? 126 : p[j];
+        }
         break;
     }
     case E16_K_DECAY: {
@@ -1055,9 +1061,36 @@ static float bounce1(float b, float x, float* w, int* k) {
     return rk;
 }
 
+/* a generator: its last steps as a stepped line, the newest at the right; dotted at the middle
+   until steps come */
+static void draw_gen(fb_t fb, const struct view* V) {
+    const int n = V->n;
+    if (!n) {
+        for (int x = 0; x < UI_WIDTH; x += 4)
+            px(fb, x, VB - 11);
+        return;
+    }
+    const int w = UI_WIDTH / E16_GEN_TRACE, x0 = UI_WIDTH - n * w;
+    int py = -1;
+    for (int j = 0; j < n; ++j) {
+        const int y = VB - (V->d[j] * 22 + 63) / 126, x = x0 + j * w;
+        if (py >= 0)
+            line(fb, x, py, x, y, 0);
+        line(fb, x, y, x + w - 1, y, 0);
+        py = y;
+    }
+}
+
 static void draw_lfo(fb_t fb, const struct view* V, uint32_t ms) {
-    const int base = V->a[0] * 5 / 16383, nx = base < 5 ? base + 1 : 5;
-    const float frac = (float)V->a[0] * 5.f / 16383.f - (float)base;
+    /* the shape knob's place, 0..E16_LFO_SHAPES - 1: classic up to 5, then the generators */
+    const float at = (float)V->a[0] * (E16_LFO_SHAPES - 1) / 16383.f;
+    if (at >= E16_GEN_SHAPE - 0.5f) {
+        draw_gen(fb, V);
+        return;
+    }
+    const float sh = at > 5.f ? 5.f : at;
+    const int base = (int)sh, nx = base < 5 ? base + 1 : 5;
+    const float frac = sh - (float)base;
     const float bounce = ((float)V->a[1] - 8192.f) / 8191.f;
     int py = -1;
     for (int x = 0; x < UI_WIDTH; ++x) {

@@ -1,7 +1,6 @@
-The ULX3S's on-board ESP32 (as read through passthru.v):
-  ESP32 with PSRAM ("ESP32 module (spiram)", ~4 MB heap), 4 MB flash, MicroPython v1.14
-  (2021-02-02, the version esp32ecp5 recommends) with only the default boot.py (no esp32ecp5
-  files on the filesystem), CPU at 160 MHz, unique id c88541c9c368.
+The ULX3S's on-board ESP32: ESP32-D0WD-V3 with PSRAM and 16 MB flash, CPU at 160 MHz. It runs
+our own MicroPython build with the break cutter (esp/, README.nfo section 09). As shipped it had
+MicroPython v1.14 (the version esp32ecp5 recommends) with only the default boot.py.
 
 Board revision: the pins behave like ULX3S v3.1.6+ (emard/ulx3s doc/constraints/prototype/
 ulx3s_v316.lpf): wifi_en = J5, wifi_gpio0 = F1 (wifi_en on v3.0.x), wifi_gpio22 = L2
@@ -10,13 +9,15 @@ GPIO0 (it followed RTS through the EN logic) and L2 drove GPIO22: that is why es
 failed. The official flow (emard/ulx3s-passthru, ulx3s_v20_passthru_wifi.vhd): DTR/RTS -> EN/GPIO0
 as in passthru.v, BTN0 also holds GPIO0 low, GPIO2 (sd_d0) low while entering programming;
 then esptool / Arduino ("WEMOS LOLIN32") on the USB serial port.
-The sampler gateware also drives L2 low ("wifi_gpio0"), which on this board is GPIO22.
+The sampler gateware leaves EN and GPIO0 as inputs with pull-ups (soc/ulx3s_sampler.py).
 
 Official ESP32 software: esp32ecp5 (MicroPython): ecp5.prog / ecp5.flash, FTP server (put x.bit
 fpga | flash@0x... | sd@0x...), SD over SPI, WebREPL. The ESP32 reaches the FPGA's JTAG directly
 (tms=5 tck=18 tdi=23 tdo=34), so it can program SRAM / config flash whatever bitstream runs.
 
 Tools here:
+  setup_toolchain.sh      ESP-IDF + MicroPython into tools/esp (once)
+  build.sh, flash_esp.sh  our MicroPython build (build/esp32), flashed through the pass-through
   esp.sh <esptool args>   builds/loads the pass-through into the FPGA's SRAM, runs esptool
   esptool_ftdi.py         esptool over pyftdi (the FT231X is in bit-bang mode after
                           openFPGALoader); classic DTR/RTS reset instead of the tty-only one

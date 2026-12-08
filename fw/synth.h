@@ -36,6 +36,8 @@ void synth_state_restore(int n, const int* p, const int32_t* knob);
 int synth_keep(void);
 int synth_undo(void);
 int32_t synth_source_value(int src);   /* a mod source now (the newest voice's own), -65536..65536 */
+/* LFO l's generator's last steps for the E16 (fw/synth_ctl.c sy_gen_trace) */
+int synth_gen_trace(int l, uint8_t* v, int max, uint32_t* ver);
 const char* synth_table_name(int idx); /* a wavetable by index (bank * 128 + table), NULL none */
 int synth_table_count(void);           /* the catalogue's length (its last number + 1; the built-ins'), 0 none */
 /* oscillator o's table now, for the E16's view: name, the frame at its position, 128 samples; 0 none */

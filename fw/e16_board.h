@@ -27,5 +27,8 @@ int e16b_table(int o, char* name, int nname, int* frame, int* frames, uint8_t da
 void e16b_plate(uint32_t rails[16], uint32_t* t60_lo_ms, uint32_t* t60_hi_ms);
 /* a mod source's value now, -65536..65536 (LFOs, macros; 0 where the board can't tell) */
 int32_t e16b_source(int src);
+/* LFO l's (0..3) generator's last steps, oldest first, 0..126: how many (0: a classic shape or
+   none yet); *ver changes with them (fw/synth_ctl.c sy_gen_trace) */
+int e16b_gen_trace(int l, uint8_t* v, int max, uint32_t* ver);
 
 #endif

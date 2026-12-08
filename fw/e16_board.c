@@ -136,3 +136,4 @@ int e16b_table(int o, char* name, int nname, int* frame, int* frames, uint8_t da
 void e16b_plate(uint32_t rails[16], uint32_t* lo, uint32_t* hi) { reverb_view(rails, lo, hi); }
 
 int32_t e16b_source(int src) { return synth_source_value(src); }
+int e16b_gen_trace(int l, uint8_t* v, int max, uint32_t* ver) { return synth_gen_trace(l, v, max, ver); }

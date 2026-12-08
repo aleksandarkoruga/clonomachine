@@ -61,6 +61,8 @@ struct sy_voice {
 
 struct sy_envp { int32_t atk_step, sus; uint32_t hold, dec_ticks, rel_ticks; int32_t dec_k, rel_k; };
 
+#define SY_GEN_TRACE 32            /* the steps a generator keeps for the E16's LFO view */
+
 /* An LFO playing a generator (its shape 6..11: esp/gen/gen.h's markov walk chaos net 1/f sieve;
    its mode the generator's, its phase the seed, its bounce the character). The ESP computes the
    stream (include/sampler_events.h EV_GEN_*); the synth steps it, one step a cycle of the LFO's
@@ -75,6 +77,10 @@ struct sy_gen {
     uint32_t ph, steps;            /* its own phase (not synced), the steps in this epoch */
     int32_t cur, nxt;              /* Q16 0..1 */
     uint8_t have_nxt;
+    /* its last steps for the E16's view (0..126, a ring: tpos the next place); tver counts the
+       changes (a step, a late value, a new stream) */
+    uint8_t trace[SY_GEN_TRACE], tn, tpos;
+    uint16_t tver;
 };
 enum { SYG_CONF = 1, SYG_CHAR = 2, SYG_STEP = 4 };
 #define SY_GEN_SHAPE 6             /* lfoNShape from 5.5 on: a generator, round(shape) - 6 */
@@ -159,6 +165,9 @@ int sy_lfo_mode_states(const struct sy_state* s, int l);
    restarts it (no delay or rise either); classic shapes on a free phase of their own (synced:
    set from the 32nd ticks of sy_gen_tick32, the phase knob the offset); a generator its value */
 int32_t sy_lfo_global(const struct sy_state* s, int l);
+/* LFO l's generator's last steps (oldest first, 0..126) into v (up to max), how many (0: a
+   classic shape, or nothing yet); *ver changes with them */
+int sy_gen_trace(const struct sy_state* s, int l, uint8_t* v, int max, uint32_t* ver);
 int sy_param_of(const char* name);                 /* -1 if unknown (case-insensitive) */
 const char* sy_param_name(int p);
 const char* sy_source_name(int src);

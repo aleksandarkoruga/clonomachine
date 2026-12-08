@@ -180,6 +180,16 @@ def text():
     names.update({"lfomode": "EL_LFOMODE", "gens": "EL_GENS", "shapes": "EL_SHAPES", "gen0": "EL_GEN0"})
     names.update({"~" + k: "EL_" + k.upper() + "_SHORT" for k in ("src", "syssrc", "dst", "sysdst")})
     out.append("enum { " + ", ".join(f"{names[k]} = {index[k]}" for k in names) + " };")
+    gd = es.gen_descs()
+    out += ["/* an LFO's rate, sync, mode, phase and bounce while its shape is a generator (include/param_info.txt's",
+            "   G lines), by generator (" + " ".join(es.GENS) + "); # its number */",
+            "enum { " + ", ".join(f"EG_{p.upper()}" for p in es.GEN_PARTS) + ", EG_NUM };",
+            f"static const char* const E16_GEN_DESC[EG_NUM][{len(es.GENS)}] = {{"]
+    for part in es.GEN_PARTS:
+        texts = [es.gen_desc(gd, part, g) for g in range(len(es.GENS))]
+        assert all(texts), (part, texts)
+        out.append("    {" + ", ".join(cstr(t) for t in texts) + "},")
+    out.append("};")
     out += [
         "",
         "struct e16_cinfo {",

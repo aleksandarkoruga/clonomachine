@@ -46,11 +46,12 @@
   <div id="grid"></div>
 </div>
 <table class="g">
-  <tr><td>wheel</td><td>turn (quick turns go further)</td></tr>
+  <tr><td>Ctrl held</td><td>turns only, never a push: drag, or just move up / down over an encoder; clicks and taps do nothing</td></tr>
+  <tr><td>wheel, two-finger scroll, or drag</td><td>turn (quick turns go further); a list one entry at a time</td></tr>
   <tr><td>click</td><td>tap: switches an on / off</td></tr>
   <tr><td>double click</td><td>double tap: back to the default</td></tr>
   <tr><td>hold still</td><td>long push: pins the control's view; on an LFO's destination slot or a route: assign by turning the targets</td></tr>
-  <tr><td>hold and drag</td><td>push + turn: fine steps (in a list: by group)</td></tr>
+  <tr><td>hold still a moment, then drag (or Alt + drag)</td><td>push + turn: fine steps (in a long list: by group)</td></tr>
   <tr><td>Shift held</td><td>instruments, keep / undo, pages: click one</td></tr>
   <tr><td>Shift alone</td><td>the way back: out of assign, a pinned view unpinned</td></tr>
 </table>
@@ -83,8 +84,42 @@ post({t: 'reset'}); /* a new page: nothing is held */
 /* one mouse: the encoder it holds, followed at the window's level (a drag off the encoder keeps
    turning it, a release anywhere lets go), whether or not the browser grants pointer capture */
 const held = new Set();
-let drag = null; /* {i, lastY, acc} */
+/* the hand on an encoder: a drag right away turns it (as the wheel); held still HOLD_MS (or with
+   Alt) the push goes down, and a drag from there turns it pushed; let go before either: a tap */
+const HOLD_MS = 250;
+let drag = null; /* {i, lastY, acc, pushed, moved, timer, pushedAt} */
+/* Ctrl held: turns only, never a push (clicks, double clicks, holds, drags, a trackpad's taps):
+   a drag turns, and so does moving up or down over an encoder without a click */
+let ctrlHeld = false, hover = null; /* hover: {i, lastY, acc} */
+const STEP_PX = 6; /* a drag's pixels a step */
+function turnOnly(e) { return ctrlHeld || (e && e.ctrlKey); }
+function press(d) {
+  if (d.pushed || d.only) return;
+  d.pushed = true; d.pushedAt = performance.now(); held.add(d.i); post({t: 'push', i: d.i, down: 1});
+}
+/* Ctrl came while a hand holds an encoder: from now on only turns; a push already down is let go
+   at once if it has turned, else no sooner than a tap's length after it went down (so it isn't
+   read as a tap), the turns made meanwhile held back till then (plain, not pushed) */
+function onlyTurns(d) {
+  if (!d || d.only) return;
+  clearTimeout(d.timer);
+  d.only = d.moved = true;
+  if (!d.pushed) return;
+  d.pushed = false; held.delete(d.i);
+  const wait = d.turned ? 0 : Math.max(0, d.pushedAt + 420 - performance.now());
+  if (!wait) { post({t: 'push', i: d.i, down: 0}); return; }
+  d.later = [];
+  setTimeout(() => {
+    post({t: 'push', i: d.i, down: 0});
+    for (const x of d.later) post({t: 'turn', i: d.i, d: x});
+    d.later = null;
+  }, wait);
+}
 function letGo() {
+  if (drag) {
+    clearTimeout(drag.timer);
+    if (!drag.pushed && !drag.moved) { post({t: 'push', i: drag.i, down: 1}); post({t: 'push', i: drag.i, down: 0}); } /* a click: a tap */
+  }
   drag = null;
   for (const i of [...held]) { held.delete(i); post({t: 'push', i, down: 0}); }
 }
@@ -92,24 +127,48 @@ for (let i = 0; i < 16; i++) {
   const c = document.createElement('canvas');
   c.width = c.height = 96 * devicePixelRatio; c.style.width = c.style.height = '96px'; c.className = 'enc';
   grid.appendChild(c); rings.push(c.getContext('2d'));
+  let wacc = 0; /* a trackpad's small scroll steps, gathered */
   c.addEventListener('wheel', e => { /* with Shift held the browser turns the wheel sideways: deltaX */
     e.preventDefault();
     const dv = e.deltaY || e.deltaX;
-    if (dv) post({t: 'turn', i, d: dv < 0 ? 1 : -1});
+    if (!dv) return;
+    if (e.deltaMode !== 0 || Math.abs(dv) >= 50) { wacc = 0; post({t: 'turn', i, d: dv < 0 ? 1 : -1}); return; } /* a wheel's notch: a step */
+    if ((wacc < 0) !== (dv < 0)) wacc = 0; /* a trackpad: a step every 20 pixels of scrolling */
+    wacc += dv;
+    while (Math.abs(wacc) >= 20) { const d = wacc < 0 ? 1 : -1; wacc += d * 20; post({t: 'turn', i, d}); }
   }, {passive: false});
+  c.addEventListener('contextmenu', e => e.preventDefault());
   c.addEventListener('pointerdown', e => {
-    if (e.button !== 0) return;
+    const only = turnOnly(e);
+    if (e.button !== 0 && !only) return;
+    e.preventDefault();
     letGo(); /* a release that never came: that one first */
     try { c.setPointerCapture(e.pointerId); } catch (err) {} /* releases outside the window, where granted */
-    held.add(i); drag = {i, lastY: e.clientY, acc: 0};
-    post({t: 'push', i, down: 1});
+    const d = drag = {i, lastY: e.clientY, acc: 0, pushed: false, moved: only, only};
+    if (only) return; /* Ctrl: a turn if it moves, else nothing */
+    if (e.altKey) press(d);
+    else d.timer = setTimeout(() => { if (drag === d && !d.moved) press(d); }, HOLD_MS);
   });
+  c.addEventListener('pointermove', e => { /* Ctrl held, no click: moving over it turns it */
+    if (drag || e.buttons || !turnOnly(e)) { hover = null; return; }
+    if (!hover || hover.i !== i) { hover = {i, lastY: e.clientY, acc: 0}; return; }
+    hover.acc += hover.lastY - e.clientY; hover.lastY = e.clientY;
+    while (Math.abs(hover.acc) >= STEP_PX) { const d = hover.acc > 0 ? 1 : -1; hover.acc -= d * STEP_PX; post({t: 'turn', i, d}); }
+  });
+  c.addEventListener('pointerleave', () => { if (hover && hover.i === i) hover = null; });
 }
 window.addEventListener('pointermove', e => {
   if (!drag) return;
   if (e.buttons === 0) { letGo(); return; } /* the release wasn't seen (let go outside the window) */
   drag.acc += drag.lastY - e.clientY; drag.lastY = e.clientY;
-  while (Math.abs(drag.acc) >= 6) { const d = drag.acc > 0 ? 1 : -1; drag.acc -= d * 6; post({t: 'turn', i: drag.i, d}); }
+  if (turnOnly(e)) onlyTurns(drag);
+  while (Math.abs(drag.acc) >= STEP_PX) {
+    const d = drag.acc > 0 ? 1 : -1; drag.acc -= d * STEP_PX;
+    if (!drag.pushed) { drag.moved = true; clearTimeout(drag.timer); } /* a plain turn: no push at all */
+    else drag.turned = true;
+    if (drag.later) drag.later.push(d); /* Ctrl came while pushed: after the push is let go */
+    else post({t: 'turn', i: drag.i, d});
+  }
 });
 window.addEventListener('pointerup', letGo);
 window.addEventListener('pointercancel', letGo);
@@ -125,7 +184,9 @@ shiftBtn.addEventListener('pointerdown', e => {
 window.addEventListener('pointerup', () => { if (shiftByMouse) { shiftByMouse = false; setShift(false); } });
 window.addEventListener('keydown', e => { if (e.key === 'Shift' && !e.repeat) setShift(true); });
 window.addEventListener('keyup', e => { if (e.key === 'Shift') setShift(false); });
-window.addEventListener('blur', () => { shiftByMouse = false; setShift(false); letGo(); }); /* the window lost the hands */
+window.addEventListener('keydown', e => { if (e.key === 'Control') { ctrlHeld = true; onlyTurns(drag); } });
+window.addEventListener('keyup', e => { if (e.key === 'Control') { ctrlHeld = false; hover = null; } });
+window.addEventListener('blur', () => { shiftByMouse = false; setShift(false); ctrlHeld = false; hover = null; letGo(); }); /* the window lost the hands */
 
 function hex(s) { const b = new Uint8Array(s.length / 2); for (let i = 0; i < b.length; i++) b[i] = parseInt(s.substr(2 * i, 2), 16); return b; }
 

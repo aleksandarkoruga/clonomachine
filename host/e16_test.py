@@ -757,6 +757,81 @@ def long_push_on_an_lfo_pins_its_view():
 
 
 @test
+def generator_lfo_view_draws_its_steps():
+    """an LFO on a generator: its view names it and draws its last steps as they come (the ESP's
+    esp/gen/gen.c, run by the PC's boards), no cycle and no bounce (that knob is its character);
+    a classic shape's view reads its own LFO's bounce (LFO 2 here) -- on both boards"""
+    syn = list(E.synth_table())
+    for board in ("py", "c"):
+        sim = E.Sim(None, virtual=True, board=board)
+        h, got = E.Hands(sim), []
+        orig = sim.board.send
+        sim.board.send = lambda m: (got.append(list(m)), orig(m))
+        h.wait(600)
+        h.shift_pick(INST["synth mod"], 13)  # LFO 2's page: its own view the LFO's
+
+        def knob(name, x):
+            q = round((x - E.synth_table()[name][2]) / (E.synth_table()[name][3] - E.synth_table()[name][2]) * 65536)
+            if board == "c":
+                sim.board.c.synth_knob_set(syn.index(name), q)
+            else:
+                sim.board.ctl_of("S", name).q = q
+
+        def lfo_views():
+            return [m for m in got if m[4] == P.VIEW and m[6] == P.K_LFO]
+
+        knob("LFO2BOUNCE", 0.5)
+        knob("LFO2SHAPE", 1.0)
+        h.push(1)  # Rate: touched, its view sent
+        h.wait(100)
+        m = lfo_views()[-1]
+        d = m[8 + m[7]:-1]
+        eq(bytes(m[8:8 + m[7]]).decode(), "lfo 2", f"{board}: a triangle's caption")
+        eq(len(d), 8, f"{board}: a classic shape: no steps")
+        assert abs((d[6] << 7 | d[7]) - 12287) <= 1, (board, "LFO 2's bounce", d[6] << 7 | d[7])
+        knob("LFO2SHAPE", 7.0)
+        got.clear()
+        h.wait(1500)
+        views = lfo_views()
+        assert 3 <= len(views) <= 16, (board, "sent again as steps come, at most 10 a second", len(views))
+        m = views[-1]
+        d = m[8 + m[7]:-1]
+        eq(bytes(m[8:8 + m[7]]).decode(), "lfo 2 walk", f"{board}: the generator by name")
+        assert 4 <= d[8] <= P.GEN_TRACE and len(d) == 9 + d[8], (board, "its steps", d)
+        assert all(0 <= v <= 126 for v in d[9:]) and len(set(d[9:])) > 1, (board, "they walk", d[9:])
+        scr = Screen(bytes.fromhex(sim.state()["fb"]))
+        eq(scr.left_tag(), "lfo 2 walk", f"{board}: the caption on the screen")
+        knob("LFO2SHAPE", 0.0)
+        knob("LFO2BOUNCE", 0.0)
+
+
+@test
+def outside_changes_reach_the_e16():
+    """a value moved elsewhere (the Twister, MIDI): the page shows it within 0.1 s, and what depends
+    on it too (fw/e16.c fp_check) -- on both boards"""
+    syn = list(E.synth_table())
+    for board in ("py", "c"):
+        sim = E.Sim(None, virtual=True, board=board)
+        h, got = E.Hands(sim), []
+        orig = sim.board.send
+        sim.board.send = lambda m: (got.append(list(m)), orig(m))
+        h.wait(600)
+        h.shift_pick(INST["synth mod"], 13)  # LFO 2's page: shape, rate, sync, mode ...
+        h.wait(300)
+        got.clear()
+        q = round(7.0 / 11 * 65536)  # LFO 2 on the walk
+        if board == "c":
+            sim.board.c.synth_knob_set(syn.index("LFO2SHAPE"), q)
+        else:
+            sim.board.ctl_of("S", "LFO2SHAPE").q = q
+        h.wait(120)
+        vals = {m[6]: bytes(m[11:11 + m[10]]).decode() for m in got if m[4] == P.VALUE and m[5] == 0}
+        ctrls = {m[6]: m[8] for m in got if m[4] == P.CTRL and m[5] == 0}
+        eq(vals.get(0), "walk", f"{board}: the shape's value")
+        eq((ctrls.get(3), vals.get(3)), (2, "1st order"), f"{board}: the mode follows: the walk's two")
+
+
+@test
 def slots_show_the_lfos_routes():
     """the synth's patch routes LFO 1 to pitch and LFO 2 to aPos (amount 0): their pages show them"""
     t = Bench()
@@ -1459,7 +1534,8 @@ def monkey(seed, steps, card=None, log=None):
                     want = " ".join(c.text()[:12].split())
                     if c.items():  # a list: its selected row
                         got = [r for p, r in enumerate(scr.rows()) if scr.inverted(p, 0, 124)]
-                        sel = " ".join(c.items()[c.st][:P.ITEM_MAX].split())
+                        k = c.st if c.count else E.shape_mark(c.natural(), len(c.items()))  # a shape: continuous
+                        sel = " ".join(c.items()[k][:P.ITEM_MAX].split())
                         assert got == [sel], f"the list shows {got!r} selected, the board says {sel!r}"
                     elif c.view == E.V_ROUTES and t.b.view_ctx[E.V_ROUTES][2] == P.RP_AMT:  # in its lane
                         got = scr.text(i // 4, 23, 128, inv=True)

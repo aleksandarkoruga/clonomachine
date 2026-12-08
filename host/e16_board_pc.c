@@ -288,6 +288,63 @@ int32_t e16b_source(int src) { /* the LFOs as sines at their rate (synced: a bea
     return 0;
 }
 
+/* ---- the generators: the ESP's own (esp/gen/gen.c), a step a cycle of the LFO's rate (fw/e16.c
+   lfo_period) on a phase that runs at the rate now (as fw/synth_ctl.c's: a new rate takes the rest
+   of the cycle at once), their last steps kept as fw/synth_ctl.c keeps them for the LFO view ---- */
+static struct {
+    struct gen g;
+    int type1, mode; /* type + 1, 0 a classic shape */
+    uint32_t seed;
+    float ch;
+    double ph; /* cycles, a step at 1 */
+    uint8_t tr[SY_GEN_TRACE], tn, tpos;
+    uint32_t ver;
+} g_gen[4];
+static void gens(uint32_t dt) {
+    for (int l = 0; l < 4; ++l) {
+        const int b = SP_LFO1SHAPE + 7 * l, type = lfo_gen(l + 1);
+        const int nm = type >= 0 ? gen_nmodes(type) : 1, m = ctl_syn_int(b + 3);
+        const int mode = m < 0 ? 0 : m > nm - 1 ? nm - 1 : m;
+        const uint32_t seed = (uint32_t)g_knob[b + 6] + 1; /* fw/synth_ctl.c gen_config */
+        const float ch = (float)sy_natural_of(SP_LFO1BOUNCE + l, g_knob[SP_LFO1BOUNCE + l]);
+        if (type + 1 != g_gen[l].type1 || (type >= 0 && (mode != g_gen[l].mode || seed != g_gen[l].seed))) {
+            g_gen[l].type1 = type + 1, g_gen[l].mode = mode, g_gen[l].seed = seed, g_gen[l].ch = ch;
+            g_gen[l].tn = g_gen[l].tpos = 0, ++g_gen[l].ver, g_gen[l].ph = 1; /* its first step now */
+            if (type >= 0)
+                gen_init(&g_gen[l].g, type, mode, ch, seed);
+        }
+        if (type < 0)
+            continue;
+        if (ch != g_gen[l].ch)
+            g_gen[l].ch = ch, gen_set_character(&g_gen[l].g, ch);
+        int unit;
+        int32_t per;
+        lfo_period(l + 1, &unit, &per);
+        double p = unit == E16_PU_BEAT ? per * 60000000.0 / E16_PU_BEAT_DIV / g_bpm_milli : per;
+        p = p < 5 ? 5 : p;
+        g_gen[l].ph += dt / p;
+        for (int k = 0; k < SY_GEN_TRACE && g_gen[l].ph >= 1; ++k) {
+            const float v = gen_step(&g_gen[l].g);
+            g_gen[l].tr[g_gen[l].tpos] = (uint8_t)lround((v < 0 ? 0 : v > 1 ? 1 : v) * 126);
+            g_gen[l].tpos = (uint8_t)((g_gen[l].tpos + 1) % SY_GEN_TRACE);
+            g_gen[l].tn = (uint8_t)(g_gen[l].tn < SY_GEN_TRACE ? g_gen[l].tn + 1 : SY_GEN_TRACE);
+            ++g_gen[l].ver, g_gen[l].ph -= 1;
+        }
+        if (g_gen[l].ph >= 1) /* far behind (the clock jumped): from now */
+            g_gen[l].ph = 0;
+    }
+}
+int e16b_gen_trace(int l, uint8_t* v, int max, uint32_t* ver) {
+    l &= 3;
+    *ver = g_gen[l].ver;
+    if (!g_gen[l].type1)
+        return 0;
+    const int n = g_gen[l].tn < max ? g_gen[l].tn : max;
+    for (int j = 0; j < n; ++j)
+        v[j] = g_gen[l].tr[(g_gen[l].tpos + SY_GEN_TRACE - n + j) % SY_GEN_TRACE];
+    return n;
+}
+
 /* ---- the world: a clock, notes ----------------------------------------------------------------- */
 static uint32_t g_step, g_next_step_us, g_seed = 7;
 static uint64_t g_us;
@@ -329,10 +386,27 @@ void pc_tick(uint32_t now) {
                 sixteenth(g_step / 2);
             ++g_step;
         }
+    gens(dt);
     e16_poll();
     if (g_us > 0xF0000000u) /* keep the counters small */
         g_us -= 0x80000000u, g_next_step_us -= 0x80000000u;
 }
+
+/* host/ctl_rules_test.py's oracle: what a fresh page would tell the E16 of each encoder now (CTRL,
+   VALUE, PULSE, BAND, then DESC), sent as they are; nothing the board keeps changes */
+void pc_fresh(void) {
+    static uint32_t fp[16][FP_N];
+    const uint16_t due = g_e.desc_due;
+    memcpy(fp, g_fp, sizeof(fp));
+    for (int i = 0; i < 16; ++i) {
+        struct ec e;
+        if (ctl_at(i, &e))
+            ctl_msgs(&e, 1), desc_msg(&e);
+    }
+    g_e.desc_due = due;
+    memcpy(g_fp, fp, sizeof(fp));
+}
+int pc_desc_due(void) { return g_e.desc_due; }
 
 void pc_world(int on, int playing) { g_world = on, g_playing = playing; }
 void pc_set_bpm(uint32_t milli) { g_bpm_milli = milli; }

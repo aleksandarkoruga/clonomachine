@@ -28,14 +28,13 @@
  ║  ENGINE RATE .... 48014.3 Hz, 2nd-order delta-sigma out (4-bit R-2R or   ║
  ║                   1-bit)                                                 ║
  ║  CONTROL ........ USB-MIDI (Machinedrum), Midi Fighter Twister, OXI E16  ║
- ║                   (our firmware, in progress), OSC via a PC bridge, the  ║
- ║                   console                                                ║
+ ║                   (our firmware), OSC via a PC bridge, the console       ║
  ║  SOC ............ VexRiscv on LiteX: SDRAM, SD card, SPI flash, USB host ║
  ║                   (OHCI) on US2                                          ║
  ║  TOOLCHAIN ...... yosys + nextpnr-ecp5 + prjtrellis, Verilator, riscv    ║
  ║                   gcc, ESP-IDF + MicroPython                             ║
  ║  <a href="LICENSE">LICENSE</a> ........ MIT, with exceptions (see 13)                          ║
- ║  PROTECTION ..... none. it's open source.                                ║
+ ║  PROTECTION ..... none (open source)                                     ║
  ╚══════════════════════════════════════════════════════════════════════════╝
 
  ╔══════════════════════════════════════════════════════════════════════════╗
@@ -70,11 +69,12 @@
      filter (clean SVF, Moog, TB-303, low-pass gate), envelopes, LFOs with a
      bounce, a mod matrix, presets on the card that morph;
    · a PMWave plate reverb;
-   · a break cutter and a harmony generator on the on-board ESP32;
+   · a break cutter, a harmony generator and the generator LFOs' streams on
+     the on-board ESP32;
    · a VexRiscv / LiteX SoC: SD sample library, USB-MIDI host (a Machinedrum,
-     a Midi Fighter Twister; our own firmware for the OXI E16 in progress),
-     the playing state kept through power cycles, status LEDs, OSC control
-     (through a PC bridge for now, see 10), delta-sigma audio out.
+     a Midi Fighter Twister, an OXI E16 with our own firmware), the playing
+     state kept through power cycles, status LEDs, OSC control through a PC
+     bridge (see 10), delta-sigma audio out.
 
    # tools/ (yosys, nextpnr, verilator, openFPGALoader, riscv gcc) and .venv
    # (LiteX) on the path
@@ -128,15 +128,16 @@
                          + MIDI pages (/midimap.json), Monomachine map, the
                          Twister and the E16's pages (twister.c,
                          e16_layout.h), the E16's layer (e16.c,
-                         e16_board.c), ESP link (esplink.c), reverb control
-                         (reverb_ctl.c), playing state (state.c), LEDs
+                         e16_board.c), ESP link (esplink.c), system routes
+                         (sysroute.c), reverb control (reverb_ctl.c),
+                         playing state (state.c), LEDs
                          (leds.c), shell; the synth's control (synth_ctl.c,
                          synth_filt_ctl.c), wavetable levels (synth_wt.c),
                          presets (synth_preset.c), scales and tunings
                          (scales.c), its board glue (synth.c)
    <a href="esp/">esp/</a>                  the ESP32's MicroPython with our C module: the break
                          cutter (<a href="esp/cutter">esp/cutter</a>), the harmony generator
-                         (<a href="esp/harmony">esp/harmony</a>)
+                         (<a href="esp/harmony">esp/harmony</a>), the LFO generators (<a href="esp/gen">esp/gen</a>)
    <a href="e16/">e16/</a>                  our firmware for the OXI E16, on OXI's SDK
    <a href="scripts/">scripts/</a>              ROM generators, the synth microcode assembler, the
                          nextpnr seed sweep (seed_sweep.sh), out-of-context
@@ -201,8 +202,9 @@
    # synthesis (~5 min)
      (cd build/ulx3s_sampler/gateware &amp;&amp; yosys -q -l radiona_ulx3s.rpt \
          radiona_ulx3s.ys)
-   # 8 seeds in parallel -&gt; build/seeds/&lt;tag&gt;_s&lt;N&gt;.log / .config
-     <a href="scripts/seed_sweep.sh">scripts/seed_sweep.sh</a> build/ulx3s_sampler/gateware &lt;tag&gt; 1 2 3 4 5 6 7 8
+   # 4 seeds in parallel (a few GB of RAM each) -&gt;
+   # build/seeds/&lt;tag&gt;_s&lt;N&gt;.log / .config
+     <a href="scripts/seed_sweep.sh">scripts/seed_sweep.sh</a> build/ulx3s_sampler/gateware &lt;tag&gt; 1 2 3 4
    # the bitstream of the seed that passes
      ecppack --bootaddr 0 --compress build/seeds/&lt;tag&gt;_s&lt;N&gt;.config --bit \
          build/ulx3s_sampler/gateware/radiona_ulx3s.bit
@@ -229,9 +231,10 @@
      output has a constant 2.7 ms latency (the PV start-up time), so grain and
      PV voices stay in sync. Pinned pos + PV = spectral freeze.
    · /slot/n/paulstretch 1 / 2: Paulstretch in the same unit (random phases
-     for every bin: the smooth wash instead of the PV's buzzy freeze); 1 takes
+     for every bin: a frozen sound without the PV's periodic buzz); 1 takes
      over as the playhead slows (none at 0.25x, all of it at 0.05x), 2 always.
-     85 ms frames (the FFT's), so grainier than the classic long windows.
+     Its frames are the FFT's 85 ms, shorter than Paulstretch's usual
+     windows, so it is grainier.
    · The grain knobs work on the PV and Paulstretch too, on its grains (one
      per 512-sample hop, four overlapped): prob drops grains, separation
      jitters their times, randPos and randomPitch move each one, overlap sets
@@ -271,7 +274,8 @@
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
    FAT32 or exFAT, MBR or GPT. Folders are libraries: /drums -&gt; voice 0,
-   /melody -&gt; voices 1 and 2 (/bass, /kick indexed for later). WAV PCM
+   /melody -&gt; voices 1 and 2 (/bass and /kick are indexed too, no voice
+   plays them). WAV PCM
    8/16/24/32-bit or float 32/64-bit, 1-8 channels (mixed to mono), any rate.
    · BANKS: every subfolder is a bank; loose files are packed in name order
      into banks of up to 5.5 MB / 127 files (4 banks resident with the synth,
@@ -303,7 +307,7 @@
      is cut short. Console sdc: counters, the card's state and the last
      faults; sdtest: the dropped-response fault made on purpose on /sdwt.bin's
      first block, then the recovery. Reads ~7 MB/s raw.
-   · SEAMLESS SWITCHING: every grain keeps reading the buffer it started in,
+   · SAMPLE SWITCHES: every grain keeps reading the buffer it started in,
      the playhead moves to the same sixteenth of the bar in the new loop:
      switches crossfade, no gap.
    · BACKUP: <a href="host/sd_backup.sh">host/sd_backup.sh</a> copies the whole card to
@@ -349,10 +353,11 @@
 
    ░▒▓ MIDI FIGHTER TWISTER ▓▒░ ··············································
 
-   A Midi Fighter Twister there is a port of its own (<a href="fw/twister.c">fw/twister.c</a>, never the
-   MIDI pages: its channels would collide with them), with MIDI out to it. Its
-   encoders set to relative (Enc 3FH/41H in its configuration, <a href="host/mft_web.sh">host/mft_web.sh</a>
-   serves a browser editor for it), the board owns every value: the left side
+   A Midi Fighter Twister gets a port of its own (<a href="fw/twister.c">fw/twister.c</a>, never the
+   MIDI pages: its channels would collide with them), with MIDI out to it.
+   With its encoders set to relative (Enc 3FH/41H in its configuration;
+   <a href="host/mft_web.sh">host/mft_web.sh</a> serves a browser editor for it), the board owns every
+   value: the left side
    buttons step through the instruments (drums, melody 1, melody 2, synth osc
    / filter+env / mod / routes, harmony, cutter, reverb), its four banks are
    their pages, the E16's (<a href="fw/e16_layout.h">fw/e16_layout.h</a>: related controls in one row, never
@@ -370,33 +375,32 @@
    Choices step (the reverb's glide mode too, and the cutter's phrase bars,
    phrases per section, silences, sample switch, preset, complexity,
    principles and cycle, sent as the values the ESP reads as those states),
-   and a list only as far as there is something to pick, on the Twister as
-   on the E16 (<a href="fw/ctl.c">fw/ctl.c</a> ctl_steps: a voice's banks and its bank's
-   samples, the 109 scales, the 35 tunings, the card's wavetable banks and a
-   bank's tables), its ring full at the last one; the Machinedrum's CCs still
-   wrap over the library as before. A
-   tap on an encoder flips an on / off (the cutter's banks 2 and 3 have
-   theirs bottom right), a double tap sets the default (on the cutter's banks
-   2 and 3: the knobs at rest, the switches on). On synth
-   mod, bank n is LFO n with four destination slots (the routes from that LFO:
-   turning an empty one up makes a route, down to none frees it); the eight
-   routes are synth routes, with the four macros (knobs that act only as a
-   route's source) on its bank 3 and the system routes (below) on bank 4.
-   After a bank or instrument change the encoder with the bank's number
-   blinks; <a href="host/twister_layout.py">host/twister_layout.py</a> prints the layout, with a page of what
-   each cutter knob does and its values (from <a href="include/param_info.txt">include/param_info.txt</a>);
-   <a href="host/test_twister.c">host/test_twister.c</a> checks the controls on the PC. The right top
-   button keeps the synth's patch (synth keep, see 07), the right bottom one
-   undoes it. Console twister (status, fine / coarse ticks for a whole range,
-   in to feed it a message).
+   and a list only as far as there is something to pick, on the Twister as on
+   the E16 (<a href="fw/ctl.c">fw/ctl.c</a> ctl_steps: a voice's banks and its bank's samples, the
+   109 scales, the 35 tunings, the card's wavetable banks and a bank's
+   tables), its ring full at the last one; the Machinedrum's CCs wrap over the
+   library. A tap on an encoder flips an on / off (the cutter's banks 2 and 3
+   have theirs bottom right), a double tap sets the default (on the cutter's
+   banks 2 and 3: the knobs at rest, the switches on). On synth mod, bank n is
+   LFO n with four destination slots (the routes from that LFO: turning an
+   empty one up makes a route, down to none frees it); the eight routes are on
+   synth routes, with the four macros (knobs that act only as a route's
+   source) on its bank 3 and the system routes (below) on bank 4. After a bank
+   or instrument change the encoder with the bank's number blinks;
+   <a href="host/twister_layout.py">host/twister_layout.py</a> prints the layout, with a page of what each cutter
+   knob does and its values (from <a href="include/param_info.txt">include/param_info.txt</a>); <a href="host/test_twister.c">host/test_twister.c</a>
+   checks the controls on the PC. The right top button keeps the synth's patch
+   (synth keep, see 07), the right bottom one undoes it. Console twister
+   (status, fine / coarse ticks for a whole range, in to feed it a message).
 
    ░▒▓ OXI E16 ▓▒░ ···························································
 
-   The OXI E16 takes over from it with our own firmware (<a href="e16/README.md">e16/README.md</a>):
-   the E16's side, a PC simulator, and the board's layer (<a href="fw/e16.c">fw/e16.c</a>: the
-   E16 on the USB host's second port, its pages, values, lists and views).
-   The layer is built and tested on the PC against the simulator's
-   stand-in (<a href="host/e16_cboard_test.py">host/e16_cboard_test.py</a>); on the unit once the E16 is here.
+   The OXI E16 runs our own firmware (<a href="e16/README.md">e16/README.md</a>) and has the Twister's
+   banks as its pages, with names, values, lists and views: the E16's side,
+   a PC simulator, and the board's layer (<a href="fw/e16.c">fw/e16.c</a>: the E16 on the USB
+   host's second port). The layer is tested on the PC against the
+   simulator's stand-in (<a href="host/e16_cboard_test.py">host/e16_cboard_test.py</a>; the controls' rules on
+   every control: <a href="host/ctl_rules_test.py">host/ctl_rules_test.py</a>).
 
    ░▒▓ MIDI PAGES ▓▒░ ························································
 
@@ -439,9 +443,8 @@
    · CH345 CABLES: running-status messages arrive without their status byte
      (the firmware puts it back), and the input is not opto-isolated: with the
      board's audio going into the Machinedrum it drops out for 40-400 ms
-     whenever the board plays (notes in the gap are lost). An isolated MIDI
-     input fixes that (audio isolation transformer, an opto-isolated
-     interface, or a DIN opto input on a GPIO).
+     whenever the board plays (notes in the gap are lost). The U2MIDI Pro
+     (above) stays clean in the same setup.
    · The host keeps 8 IN transfers queued and also collects them inside SD
      reads (time-stamped), so loading banks doesn't drop or delay-stamp MIDI.
    · EDITOR IN THE BROWSER: .venv/bin/python3 <a href="host/midimap_web.py">host/midimap_web.py</a>, then
@@ -452,7 +455,7 @@
      light up). It holds the console like the other tools; --mock works
      without the board. <a href="host/midimap-ui">host/midimap-ui</a> start (runs it in the background if it
      isn't running, opens the browser) / <a href="host/midimap-ui">host/midimap-ui</a> stop (frees the
-     console), handy for desktop shortcuts.
+     console), for desktop shortcuts.
    · Console: usb, usbdesc, midimon 1 (decoded) / 2 (raw, timestamped) / 3
      (raw incl. clock), midimap [reload], midiin &lt;st&gt; &lt;d1&gt; &lt;d2&gt; (hex).
 
@@ -475,9 +478,10 @@
      folders] writes the built-ins (basic, saw, square, pwm, sine, formant,
      fold) and any wavetable WAVs (frames from the "clm " chunk, else 2048
      samples; other sizes resampled, up to 256 frames) as
-     /wavetables/NN_name.wtl: their band-limited levels, ready for SDRAM. The
-     card holds as many as you like: the file's number is its index, aBank /
-     bBank pick a bank of 128 (up to 16 banks) and aTable / bTable the table
+     /wavetables/NNN_name.wtl: their band-limited levels, ready for SDRAM.
+     The board takes up to 2048 (names up to 63 characters; a longer one is
+     skipped with a console line): the file's number is its index, aBank /
+     bBank pick a bank of 128 (16 banks) and aTable / bTable the table
      in it (two MIDI controls, like the sample banks). The chosen table loads
      in the background while the old one plays, the next one ahead; four stay
      in the 8 MB. The board only reads them. <a href="host/wt_banks.sh">host/wt_banks.sh</a> &lt;clone&gt; &lt;dir&gt;
@@ -686,7 +690,7 @@
    ░▒▓ THE MODEL ▓▒░ ·························································
 
    model/synth_engine.* is the synth's model, written before its hardware (in
-   the style of today's software wavetable synths): 2 wavetable oscillators
+   the style of software wavetable synths): 2 wavetable oscillators
    per voice (256 frames x 2048 samples, octave mip levels in SDRAM played
    from block-RAM frame caches, 2x oversampled with an 8-tap sinc read and a
    half-band decimator), stepped or smooth table position, two warp slots per
@@ -713,16 +717,17 @@
    alone on the left. The soft core runs its control every 256 samples
    (<a href="fw/reverb_ctl.c">fw/reverb_ctl.c</a>: glide, wander, decay tables), MIDI channel 8 is its page
    (all controls on CCs 16..29: size decay damp diffusion wander return send0
-   send1 send2 glide spread glideMode shimmer shimInterval; the pitch bend sets
-   its control in all 14 bits), the console has rev [&lt;control&gt; &lt;0..127&gt;] and
-   revq &lt;control&gt; &lt;0..65536&gt;. The knobs hold 16 bits (the playing state keeps
-   them so).
+   send1 send2 glide spread glideMode shimmer shimInterval; the pitch bend
+   sets its control in all 14 bits), the console has rev [&lt;control&gt; &lt;0..127&gt;]
+   and revq &lt;control&gt; &lt;0..65536&gt;. The knobs hold 16 bits (the playing state
+   keeps them so).
    Shimmer: a pitch shifter in the plate's loop, every pass another interval
    up (an octave; an octave and a fifth; an octave up and one down), with a
-   low-pass, a high-pass and a soft clip in the loop. The knob is its feedback:
-   from about a third the octaves build up; up + down turns into a drone near
-   the top. Its own multiplier and 2 block RAMs, run while the plate works.
-   host/shimmer_lab --hw renders a file through it (the bit-exact model).
+   low-pass, a high-pass and a soft clip in the loop. The knob is its
+   feedback: from about a third the octaves build up; up + down turns into a
+   drone near the top. Its own multiplier and 2 block RAMs, run while the
+   plate works. build/host/shimmer_lab --hw (<a href="host/shimmer_lab.cpp">host/shimmer_lab.cpp</a>) renders a
+   file through it (the bit-exact model).
 
    # float vs fixed -&gt; build/reverb/
      build/host/test_reverb loop.wav 4 1 0.3 0.25 0.005
@@ -821,10 +826,9 @@
    page 1's is the cutter's own; on at start-up): off, the page is at rest and
    its knobs stay where they are; switched in a phrase it acts from the
    current bar, off bringing back the phrase's own bars (as they were before
-   the tala), on growing a tala from this bar. CC 35-45 are reserved (CC 39-42
-   did a Risset accelerando on the hits' rate, taken out: it pulled breakbeats
-   off their grid; they do nothing now). <a href="host/test_cutter_rhythm.c">host/test_cutter_rhythm.c</a> checks each
-   principle against its definition, that CC 39-42 change nothing, and the
+   the tala), on growing a tala from this bar. CC 35-45 are free.
+   <a href="host/test_cutter_rhythm.c">host/test_cutter_rhythm.c</a> checks each principle against its definition,
+   that the free CCs 39-42 change nothing, and the
    switch; <a href="host/cutter_gaps.c">host/cutter_gaps.c</a> how long voice 0 goes without a hit or a held
    gate; <a href="host/test_cutter_voices.c">host/test_cutter_voices.c</a> the three cutters (each on its own voice,
    the same phrase grid, their own dice and history).
@@ -855,9 +859,9 @@
    <a href="host/test_cutter_time.c">host/test_cutter_time.c</a> checks the rest, the grid, each knob and the
    switch.
 
-   The core is the SC cutters' arrangement: every hit reads from (progress +
+   The core is the arrangement: every hit reads from (progress +
    bar offset + metric stability) rounded to 1/16 of the buffer, so the loop's
-   pieces come in a new order, and the cuts act on that. Hits come from the SC
+   pieces come in a new order, and the cuts act on that. Hits come from a
    pattern generator: density hits, the bits of an intensity number (the
    syncopation knob, randomised within its step) on the 16ths in bit-reversal
    order (downbeat, half bar, quarters, 8ths, 16ths). A voice's sample knob
@@ -865,7 +869,7 @@
    (volume) and gate stay MIDI's, so the gate knob sets how long each cut
    sounds; stutters, freezes and tape stops hold the gate open until they
    return, and a phrase's release that lets the loop run holds it till the
-   phrase's one (before, voice 0 went silent there once the gate ran out).
+   phrase's one.
    After a stutter, a ratchet or a silence the arrangement comes back on the
    next 16th, at full volume.
 
@@ -876,7 +880,7 @@
  █▓▒░ 10 ░▒▓█  O S C  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-   Today <a href="host/osc_bridge.py">host/osc_bridge.py</a> runs on the PC and turns OSC (UDP 57130) into the
+   <a href="host/osc_bridge.py">host/osc_bridge.py</a> runs on the PC and turns OSC (UDP 57130) into the
    board's 8-byte control events over the USB console: /slot/&lt;n&gt;/&lt;param&gt; (the
    BufGrainPlay argument names plus the sampler's own: bank, algo, noteMode,
    fxSend, trig, ...), /midi/note|noteoff|cc|pc|bend, /bpm,
@@ -897,25 +901,13 @@
    parameters as they change ("Follow the board") and shows its presets A and
    B and the morph (<a href="host/test_synth_editor.scd">host/test_synth_editor.scd</a> checks it headless).
 
-   Planned:
-   · OSC ON THE BOARD: the on-board ESP32 receives OSC over WiFi and sends the
-     same events to the FPGA over the link the cutter already uses, so no PC
-     is needed.
-   · WIRELESS CONTROLLERS OVER ESP-NOW: ESP32-based controllers talk to the
-     board's ESP32 directly, peer to peer: no WiFi router or network needed.
-   · SELF-DESCRIBING PARAMETERS: the board announces its address space
-     (OSCQuery-style: every voice parameter with its range, the banks and
-     samples, the MIDI pages, the reverb and the cutter), so a controller sets
-     itself up instead of every address being typed by hand.
-   · Possibly a small REST API for the same (MIDI map, presets, status).
-
 
  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
  █▓▒░ 11 ░▒▓█  P L A Y I N G  S T A T E  &amp;  L E D S  ░░░░░░░░░░░░░░░░░░░░░░░░
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-   The board has no shutdown, it gets unplugged, so it keeps its playing state
-   on its own: every synth knob (presets A / B and the morph too, so tweaks
+   The board has no shutdown (it is unplugged), so it keeps its playing state
+   itself: every synth knob (presets A / B and the morph too, so tweaks
    never kept come back), each sampler voice's controls (bank and sample
    included), the reverb, the cutter channel's CCs (sent to the ESP when its
    link comes up), the Twister's instrument and bank, MIDI clock follow. About
@@ -957,8 +949,8 @@
           along (an LFO on a CC: saved every 30 s)
      all  a bank taking longer than 150 ms to load: a bar
 
-   WITH 5 AND 7 DARK, UNPLUGGING LOSES NOTHING. Console leds prints what they
-   show.
+   With 5 and 7 dark, unplugging loses nothing. Console leds prints what
+   they show.
 
 
  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
@@ -1002,7 +994,7 @@
  █▓▒░ 14 ░▒▓█  G R E E T Z  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-   The shoulders this stands on:
+   Built on:
 
    BufGrainPlay ........ <a href="https://github.com/aleksandarkoruga/BufGrainPlay">https://github.com/aleksandarkoruga/BufGrainPlay</a>
    Bungee .............. <a href="https://github.com/bungee-audio-stretch/bungee">https://github.com/bungee-audio-stretch/bungee</a>

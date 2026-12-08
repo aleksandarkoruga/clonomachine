@@ -15,9 +15,10 @@ oscillators' views those tables. Without it, made-up ones.
 --onsets NAME: whose transients the sample view shows: flux (default: what host/prepare_sd.cpp
 writes to the card) or flux+kick (a candidate, host/onset_lab.py); the page has a switch for it.
 
-In the page: the mouse wheel over an encoder turns it; a click pushes it (a tap); two quick clicks
-are a double tap (back to the default); holding still is a long push; holding and dragging up or
-down turns it while pushed (the fine steps). The Shift key (or the round button) is Shift: the
+In the page: the mouse wheel (a trackpad's two-finger scroll) over an encoder turns it, and so does
+dragging it up or down (with Ctrl held only turns, never a push); a click
+pushes it (a tap); two quick clicks are a double tap (back to the default); holding still is a long
+push; holding still a moment (or Alt) and then dragging turns it while pushed (the fine steps). The Shift key (or the round button) is Shift: the
 instruments, keep / undo and the pages are there, pick one with a click while it's held; Shift on
 its own is the way back (out of assign, a pinned view unpinned).
 
@@ -77,8 +78,15 @@ def proto():
 P = proto()
 
 TR_WRAP = r"""
+#include <stdlib.h>
 #include "transients.h"
 #include "reverb_ctl.h"
+#include "gen.h"
+/* the ESP's generators (esp/gen/gen.c) for the stand-in's LFOs, by handle */
+void* pcgen_new(void) { return calloc(1, sizeof(struct gen)); }
+void pcgen_init(void* g, int type, int mode, float ch, uint32_t seed) { gen_init((struct gen*)g, type, mode, ch, seed); }
+void pcgen_character(void* g, float ch) { gen_set_character((struct gen*)g, ch); }
+float pcgen_step(void* g) { return gen_step((struct gen*)g); }
 static const int16_t* g_x;
 static int16_t get(void* c, uint32_t i) { (void)c; return g_x[i]; }
 int tr_array(const int16_t* x, uint32_t n, uint32_t* pos) { g_x = x; return tr_analyse(get, 0, n, TR_BINS, pos, 0); }
@@ -115,14 +123,15 @@ def build_core():
         with open(wrap, "w") as f:
             f.write(TR_WRAP)
     srcs = [os.path.join(ROOT, "e16", "core", "ui.c"), os.path.join(ROOT, "fw", "transients.c"),
-            os.path.join(ROOT, "fw", "reverb_ctl.c"), wrap]
+            os.path.join(ROOT, "fw", "reverb_ctl.c"), os.path.join(ROOT, "esp", "gen", "gen.c"), wrap]
     deps = srcs + [os.path.join(ROOT, p) for p in ("e16/core/ui.h", "e16/proto.h", "fw/transients.h",
-                                                   "fw/reverb_ctl.h", "fw/dmath.h")]
+                                                   "fw/reverb_ctl.h", "fw/dmath.h", "esp/gen/gen.h")]
     if not os.path.exists(so) or any(os.path.getmtime(d) > os.path.getmtime(so) for d in deps):
         san = ["-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if asan else []
         subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-shared", "-fPIC"] + san +
                        ["-I", os.path.join(ROOT, "deps", "E16-SDK", "examples", "common"),
-                        "-I", os.path.join(ROOT, "fw"), "-o", so] + srcs, check=True)
+                        "-I", os.path.join(ROOT, "fw"), "-I", os.path.join(ROOT, "esp", "gen"), "-o", so] + srcs + ["-lm"],
+                       check=True)
     lib = ctypes.CDLL(so)
     u32, i = ctypes.c_uint32, ctypes.c_int
     lib.ui_usb.argtypes = [i, u32]
@@ -138,6 +147,11 @@ def build_core():
     lib.tr_array.argtypes = [ctypes.c_void_p, u32, ctypes.POINTER(u32)]
     lib.tr_array.restype = i
     lib.rvw_params.argtypes = [ctypes.c_int32] * 7 + [i]
+    lib.pcgen_new.restype = ctypes.c_void_p
+    lib.pcgen_init.argtypes = [ctypes.c_void_p, i, i, ctypes.c_float, u32]
+    lib.pcgen_character.argtypes = [ctypes.c_void_p, ctypes.c_float]
+    lib.pcgen_step.argtypes = [ctypes.c_void_p]
+    lib.pcgen_step.restype = ctypes.c_float
     lib.rvw_blocks.argtypes = [i, ctypes.POINTER(u32)]
     return lib
 
@@ -187,6 +201,13 @@ def shape_gen(x):
     return min(5, int(x + 0.5) - 6) if x >= 5.5 else None
 
 
+def shape_mark(x, n):
+    """the shape an LFO's shape value names first (value_text's @shape: a crossfade "A>B" is A until
+    0.95 of the way; from 5.5 on the generator), as the menu's mark (fw/e16.c send_list)"""
+    k = int(x + 0.5) if x >= 5.5 else min(5, int(max(0.0, x) + 0.05))
+    return max(0, min(n - 1, k))
+
+
 def lists():
     """the firmware's names for @warp @src @dst @scale @tuning @note, and the scales' steps"""
     w = re.search(r'static const char\* n\[\] = \{(.*?)\};', tl.read("model/synth_warp.h"), re.S).group(1)
@@ -228,7 +249,29 @@ def param_info():
     return out
 
 
+GEN_PARTS = ("Rate", "Sync", "Mode", "Phase", "Bounce")  # an LFO's controls whose words change on a generator
+
+
+def gen_descs():
+    """include/param_info.txt's G lines: {(an LFO control's part, generator or None for all): its
+    description while the LFO's shape is a generator}"""
+    out = {}
+    for line in tl.read("include/param_info.txt").splitlines():
+        m = re.match(r"^G\s+lfo#(\w+)\s+(\S+)\s+(.*)$", line)
+        if m:
+            assert m.group(1) in GEN_PARTS, line
+            out[(m.group(1), None if m.group(2) == "*" else GENS.index(m.group(2)))] = m.group(3)
+    return out
+
+
+def gen_desc(gd, part, g):
+    """an LFO control's description on generator g (gen_descs): its own, else all generators', else None"""
+    return gd.get((part, g)) or gd.get((part, None))
+
+
 # ---- names on the E16 ----
+
+FP_KINDS = {P.CTRL: P.CTRL, P.VALUE: P.VALUE, P.PULSE: P.PULSE, P.BAND: P.BAND, P.DESC: P.DESC}  # fingerprinted
 
 def short(name, n=6):
     """a label of up to n characters: the name, else its words with the inner vowels left out, cut evenly"""
@@ -629,6 +672,17 @@ class Control:
     def count(self, n):
         self._count = n
 
+    def desc_now(self):
+        """its description now: an LFO's rate, sync, mode, phase and bounce say what they do while
+        its shape is a generator (include/param_info.txt's G lines; fw/e16.c desc_of)"""
+        m = re.match(r"lfo(\d)(" + "|".join(GEN_PARTS) + r")$", self.sname or "")
+        if m and self.kind == "S" and getattr(self.X, "board", None):
+            g = shape_gen(self.X.board.ctl_of("S", f"LFO{m.group(1)}SHAPE").natural())
+            d = gen_desc(self.X.gdesc, m.group(2), g) if g is not None else None
+            if d:
+                return d.replace("#", m.group(1))
+        return self.desc
+
     def lfo_modes(self):
         """an LFO's mode: the names of its shape's modes now, else None"""
         if self.fmt != "@lfomode" or not getattr(self.X, "board", None):
@@ -789,14 +843,19 @@ class Control:
         X = self.X
         if self.lfo_modes():
             return self.lfo_modes()
+        if self.fmt == "@shape":  # the shapes, then the generators (continuous: the menu marks the nearest)
+            return SHAPES + GENS
         if self.fmt.startswith("@") and self.fmt[1:] in X.L and self.fmt != "@shape":
             return X.L[self.fmt[1:]][: self.count]
         if self.fmt.startswith("{") and self.count >= 2:  # every choice by name (on/off is a switch)
             return self.fmt.strip("{}").split(",")
-        if self.kind == "V" and self.id == "BUFNUM" and X.card.path:
+        if self.kind == "V" and self.id == "BUFNUM":  # by name; without one (no card) its number, as the board's
             folder = "drums" if self.voice == 0 else "melody"
             bank = X.board.ctl_of("V", "BANK", self.voice).st if X.board else 0
-            return [os.path.splitext(X.card.sample_name(folder, bank * 128 + j) or "-")[0] for j in range(self.count)]
+            name = lambda j: X.card.sample_name(folder, bank * 128 + j) if X.card.path else None
+            return [os.path.splitext(name(j))[0] if name(j) else str(j) for j in range(self.count)]
+        if self.kind == "S" and self.id in ("A_TABLE", "B_TABLE") and not X.card.tables:
+            return [str(j) for j in range(self.count)]
         if self.kind == "S" and self.id in ("A_TABLE", "B_TABLE") and X.card.tables:
             bank = X.board.ctl_of("S", self.id[0] + "_BANK").st if X.board else 0
             out = []
@@ -822,6 +881,8 @@ class Control:
             names = self.items()
             return [i for i, n in enumerate(names) if n == "none" or n.endswith(" rate") or n in
                     ("reverb size", "cut energy")] or [0]
+        if self.count <= 16:  # a short list without groups: one by one, pushed or not (fw/e16.c group_next)
+            return list(range(self.count))
         return list(range(0, self.count, 8))
 
     def detents(self):
@@ -947,7 +1008,8 @@ class Control:
         ev = []
         if self.count:
             n = self.count
-            if fine and self.items():
+            library = (self.kind == "V" and self.id == "BUFNUM") or (self.kind == "S" and self.id in ("A_TABLE", "B_TABLE"))
+            if fine and self.items() and not library:  # a list by its groups (samples, tables: one by one, fw/e16.c)
                 g = self.groups()
                 nxt = [x for x in g if x > self.st] if d > 0 else [x for x in g if x < self.st]
                 to = (nxt[0] if d > 0 else nxt[-1]) if nxt else (n - 1 if d > 0 else 0)
@@ -1099,7 +1161,7 @@ class Board:
         X.syn = synth_table()
         X.sp4 = {k: v[:4] for k, v in X.syn.items()}
         X.mt, X.rk = tl.names("mm_target_names"), tl.names("rk_names")
-        X.info, X.L = param_info(), lists()
+        X.info, X.L, X.gdesc = param_info(), lists(), gen_descs()
         X.card = Card(card_path, lib, background)
         self.lib = lib
         X.bpm = 120.0
@@ -1137,6 +1199,11 @@ class Board:
         self.rails, self.rv_ms, self.rv_frac, self.rv_dirty, self.next_plate = [960 << 20] * 16, 0, 0.0, True, 0
         self.plate_t60 = (4.0, 1.0)
         self.rng = random.Random(7)
+        # the generator LFOs: (type, mode, seed), the handle, character, last steps, their version, next step
+        self.gens = [{"conf": (None, 0, 0), "g": None, "ch": 0.0, "trace": [], "ver": 0, "ph": 0.0} for _ in range(4)]
+        self.gen_sent, self.next_gen, self.gen_at = -1, 0, 0
+        self.own, self.tview, self.tview_at = P.NO_VIEW, P.NO_VIEW, 0
+        self.fp, self.dry, self.fp_j, self.next_fp = {}, None, 0, 0  # what the E16 holds (sx, fp_check)
 
     def ctl_of(self, kind, ident, voice=None):
         return self.ctl.get((kind, ident, voice))
@@ -1169,7 +1236,43 @@ class Board:
         bad = [b for b in data if not 0 <= b <= 127]
         if bad:
             raise ValueError(f"SysEx {cmd:02X}: data bytes must be 7-bit: {bad[:4]}")
-        self.send(SX + [cmd] + list(data) + [0xF7])
+        m = SX + [cmd] + list(data) + [0xF7]
+        # what the E16 holds of each encoder (fw/e16.c g_fp): the last CTRL, VALUE, PULSE, BAND, DESC
+        k = FP_KINDS.get(cmd) if len(data) > 2 and data[0] == 0 and data[1] < 16 else None
+        fp = None if k is None or (cmd == P.BAND and data[2] == 0) else tuple(m)  # a BAND off: none
+        if self.dry is not None:  # a dry run (fp_check): what would be sent now
+            if k is not None:
+                self.dry[(data[1], k)] = fp
+            return
+        if k is not None:
+            self.fp[(data[1], k)] = fp
+        self.send(m)
+
+    def fp_check(self, j):
+        """encoder j as the E16 holds it against what it would be told now: what differs goes
+        again, whatever moved it (fw/e16.c fp_check)"""
+        shown = self.shown()
+        if j >= len(shown) or not shown[j].on:
+            return
+        c, due, saved = shown[j], j in self.descs, dict(self.descs)
+        self.dry = {}
+        self.ctl_msgs(j, c)
+        desc = self.descs.get(j, "")
+        if not due:
+            self.sx(P.DESC, [0, j] + self.s(desc, P.DESC_MAX))
+        dry, self.dry, self.descs = self.dry, None, saved
+        differs = lambda k: self.fp.get((j, k)) != dry.get((j, k))
+        if differs(P.CTRL):  # all of it, its description at the next touch
+            self.ctl_msgs(j, c)
+            return
+        if differs(P.VALUE):
+            self.send_value(j, c)
+        if differs(P.PULSE):
+            self.send_pulse(j, c)
+        if differs(P.BAND):
+            self.send_band(j, c)
+        if not due and differs(P.DESC):
+            self.sx(P.DESC, [0, j] + self.s(desc, P.DESC_MAX))
 
     @staticmethod
     def s(text, n):
@@ -1207,7 +1310,8 @@ class Board:
         if not c.on:
             return
         r, g, b = self.colour()
-        flags, style, v14, text, desc = P.F_ON, self.tys_style(c), c.v14(), c.text(), c.desc
+        flags, style, v14, text = P.F_ON, self.tys_style(c), c.v14(), c.text()
+        desc = c.desc_now() if isinstance(c, Control) else c.desc
         if c.bipolar:
             flags |= P.F_BIPOLAR
         if c.items():
@@ -1277,6 +1381,8 @@ class Board:
         name, r, g, b = self.insts[self.inst][:4]
         pages = self.pages[self.inst]
         own = self.own_view()
+        self.own = own
+        self.fp = {}  # PAGE clears the E16's controls
         self.sx(P.PAGE, [0, r, g, b] + self.s(f"{name}  {self.page + 1}/{len(pages)}", P.TITLE_MAX) + [own])
         if self.assign:
             self.send_title()
@@ -1499,10 +1605,16 @@ class Board:
         elif v == V_LFO:
             n = self.view_ctx[V_LFO]
             sh = self.ctl_of("S", f"LFO{n}SHAPE")
-            bc = self.ctl_of("S", f"LFO{n}BOUNCE")
+            bc = self.ctl_of("S", f"LFO{n}BOUNCE")  # a generator's character
+            g = shape_gen(sh.natural())
             unit, per = self.lfo_period(n)
-            self.sx(P.VIEW, [v, P.K_LFO] + self.s(f"lfo {n}", P.CAPTION_MAX) + self.b14(sh.v14()) + [unit] + self.b21(per)
-                    + self.b14(bc.v14()))
+            data = self.b14(sh.v14()) + [unit] + self.b21(per) + self.b14(bc.v14())
+            if g is not None:  # a generator: its last steps
+                tr = self.gens[n - 1]["trace"][-P.GEN_TRACE:]
+                data += [len(tr)] + tr
+                self.gen_sent = self.gens[n - 1]["ver"]
+            cap = f"lfo {n} {GENS[g]}" if g is not None else f"lfo {n}"
+            self.sx(P.VIEW, [v, P.K_LFO] + self.s(cap, P.CAPTION_MAX) + data)
         elif v == V_HARM:  # the voices: the last chords and the next one, bass first
             chords = self.score[-(P.SCORE_CHORDS - 1):] + ([self.score_next] if self.score_next else [])
             m = min(P.SCORE_VOICES, max((len(c) for c in chords), default=0))
@@ -1561,6 +1673,7 @@ class Board:
 
     def view_for(self, c):
         self.view_ctx_for(c)
+        self.tview, self.tview_at = c.view, self.ms
         if c.view != P.NO_VIEW:
             self.send_view(c.view)
 
@@ -1647,6 +1760,53 @@ class Board:
                             q(0.001 * 10000.0 ** k("GLIDE")), q(2 * k("SPREAD")), 1 if self.ctl_of("R", "GLIDEMODE").st else 0)
         self.plate_t60 = (decay, min(hf, decay))
         self.rv_dirty = False
+
+    # ---- the generators (fw/synth_ctl.c steps them, the ESP computes them: esp/gen/gen.c here) ----
+    def gen_tick(self, now):
+        """a step a cycle of each generator LFO's rate on a phase at the rate now (a new rate takes the
+        rest of the cycle at once, fw/synth_ctl.c), its last steps kept (host/e16_board_pc.c gens); the
+        LFO view sent again as steps come, at most 10 times a second, while it may show"""
+        dt, self.gen_at = now - self.gen_at, now
+        for n in range(1, 5):
+            G = self.gens[n - 1]
+            t = shape_gen(self.ctl_of("S", f"LFO{n}SHAPE").natural())
+            mode = int(round(self.ctl_of("S", f"LFO{n}MODE").natural())) if t is not None else 0
+            mode = max(0, min(len(gen_modes(t)) - 1, mode)) if t is not None else 0
+            seed = self.ctl_of("S", f"LFO{n}PHASE").q + 1
+            ch = self.ctl_of("S", f"LFO{n}BOUNCE").natural()
+            if (t, mode, seed) != G["conf"] and (t is not None or G["conf"][0] is not None):
+                G.update(conf=(t, mode, seed), ch=ch, trace=[], ph=1.0)  # its first step now
+                G["ver"] += 1
+                if t is not None:
+                    G["g"] = G["g"] or self.lib.pcgen_new()
+                    self.lib.pcgen_init(G["g"], t, mode, ch, seed)
+            if t is None:
+                continue
+            if ch != G["ch"]:
+                G["ch"] = ch
+                self.lib.pcgen_character(G["g"], ch)
+            unit, per = self.lfo_period(n)
+            p = max(5.0, per * 60000 / self.X.bpm / P.PU_BEAT_DIV if unit == P.PU_BEAT else per)
+            G["ph"] += dt / p
+            for _ in range(P.GEN_TRACE):
+                if G["ph"] < 1:
+                    break
+                x = self.lib.pcgen_step(G["g"])
+                G["trace"] = (G["trace"] + [int(round(max(0.0, min(1.0, x)) * 126))])[-P.GEN_TRACE:]
+                G["ver"] += 1
+                G["ph"] -= 1
+            if G["ph"] >= 1:  # far behind (the clock jumped): from now
+                G["ph"] = 0.0
+        n = self.view_ctx[V_LFO]
+        if now >= self.next_gen and self.lfo_may_show(now) and self.gens[n - 1]["conf"][0] is not None and \
+                self.gens[n - 1]["ver"] != self.gen_sent:
+            self.next_gen = now + 100
+            self.send_view(V_LFO)
+
+    def lfo_may_show(self, now):
+        """the LFO view may be on the screen: pinned, the page's own, or a control's touched lately"""
+        return self.pinned == V_LFO or self.own == V_LFO or \
+            (self.tview == V_LFO and (self.pressed or now - self.tview_at < 2000))
 
     def plate_shown(self):
         return self.insts[self.inst][0] == "reverb" or self.pinned == V_PLATE
@@ -1757,6 +1917,8 @@ class Board:
     def send_list(self, i, c):
         items = c.items()
         n, sel = len(items), c.st
+        if not c.count:  # an LFO's shape (continuous): the one its text names first (between two: the lower)
+            sel = shape_mark(c.natural(), n)
         first = max(0, min(sel - 1, n - P.LIST_ROWS))
         rows = items[first:first + P.LIST_ROWS]
         self.sx(P.LIST, [0, i] + self.b14(sel) + self.b14(n) + self.b14(first) + [len(rows)] +
@@ -1947,6 +2109,11 @@ class Board:
             if self.plate_shown():
                 self.plate_tick(now)
         self.live_tick(now)
+        if now >= self.next_fp:  # an encoder every 5 ms: the page every 80 (fw/e16.c e16_poll)
+            self.next_fp = now + 5
+            self.fp_check(self.fp_j)
+            self.fp_j = (self.fp_j + 1) % 16
+        self.gen_tick(now)
         if now < self.next_step:
             return
         step_ms = 60000 / self.X.bpm / 4
@@ -2062,7 +2229,8 @@ class Board:
 
 # ---- the board's own E16 layer (fw/e16.c) on the PC ----
 
-BOARD_SRCS = ["host/e16_board_pc.c", "fw/ctl.c", "fw/synth_ctl.c", "fw/synth_filt_ctl.c", "fw/scales.c", "fw/reverb_ctl.c"]
+BOARD_SRCS = ["host/e16_board_pc.c", "fw/ctl.c", "fw/synth_ctl.c", "fw/synth_filt_ctl.c", "fw/scales.c", "fw/reverb_ctl.c",
+              "esp/gen/gen.c"]
 
 
 _BOARD_LOADS = [0]  # boards built in this process

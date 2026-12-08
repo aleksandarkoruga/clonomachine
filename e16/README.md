@@ -1,6 +1,6 @@
 # Our firmware for the OXI E16
 
-The E16 (16 push encoders with RGB rings, a 128×64 screen, Shift) is the board's controller. It
+The E16 (16 push encoders with RGB rings, a 128×64 screen, Shift) is a controller for the board. It
 runs our own firmware, built with OXI's open SDK ([E16-SDK](https://github.com/OXI-Instruments/E16-SDK),
 MIT). The SDK is a dependency, not a fork: `deps/E16-SDK` at the revision pinned in `deps.lock`.
 Its drivers, start-up code, bootloader handshake and uploader are used as they are, and our code
@@ -40,7 +40,7 @@ the board and the E16 are one instrument: the E16's screen is the system's scree
 - **Lower half: the 16 labels, always,** as the encoders sit, each with its value as a thin bar,
   the touched one inverted.
 - **No view at all** (views off, or none sent): the title, the description scrolling and the
-  value large in the upper half, as before.
+  value large in the upper half.
 - **Shift held:** the board's second page below: instruments (their rings flash with their notes),
   in rows: drums, melody 1 and 2, harmony / synth osc, filter, mod, routes / cutter, reverb, keep,
   undo / the pages; the tempo in the title tag.
@@ -54,7 +54,7 @@ The board sends their content; the E16 draws and animates them.
 | table | an oscillator's controls, the osc pages | the frame at the table position |
 | envelope | an envelope's controls | its shape; the touched segment shaded |
 | filter XY | the filter's controls | the morph's cursor, the four slots beside the box |
-| LFO | an LFO's controls, its mod page | its shape (the crossfade between shapes), its phase running at its rate |
+| LFO | an LFO's controls, its mod page | a classic shape: the shape (the crossfade between shapes) as its bounce makes it, the phase running at its rate; a generator: its name, and its last 32 steps as a stepped line, the newest at the right, sent again as steps come (up to 10 a second; no bounce there, that knob is its character) |
 | harmony (SCORE) | the harmony page | the voices chord by chord: time across, pitch up (a pixel a semitone where it fits), each voice held through its chord and joined to its next note (held flat, steps short, leaps long); the bass in its own strip at the foot; the next chord dotted; the chord's name, bass and step as the caption |
 | routes (ROUTES) | the routes pages | a lane a route, in the row of the encoders that set it: the source as a block at the left, its live signal flowing out of it to the right (the board reads the sources every 5 ms and sends each lane's span 25 times a second, VLIVE: a fast LFO is a band, not a slow wave; the envelopes, velocity, note and random draw are the newest voice's), upside down for a negative amount, only a dotted rest line at amount 0; the amount, then the destination in a column at the right (short names: `mac1`, `aWr2Amt`, `drRndPtc`). Touching an amount inverts it in its lane (no value tag over the lanes). Page 1 routes 1-4, page 2 routes 5-8, page 3 the macros (each lane what its macro moves: the first destination, +n more), page 4 the system routes |
 | plate (PLATE) | the reverb page | the 2x2 torus: the four junctions placed by the rails' current lengths (each row's and column's two waveguides share the width / height, the inner one between the junctions, the wrap-around through the edges, dotted), breathing as the board's control glides and wanders them (~10 updates a second); a note with a send puts pulses in at junction 0 that run along the rails (slowed: 40 ms of rail take a second) and split at each junction, the dot fading with the lows' T60, its trail with the highs'; with the shimmer up, climbers rise from the pickups |
@@ -81,7 +81,7 @@ The board sends their content; the E16 draws and animates them.
 | Gesture | What it does |
 |---|---|
 | turn | the value; quick turns go further |
-| push + turn | fine steps (a tenth of a plain step); in a list, by group |
+| push + turn | fine steps (a tenth of a plain step); in the sources' and destinations' lists by group, in another long list by 8, a short one one by one |
 | tap | switches an on / off |
 | double tap | back to the default |
 | long push | pins the control's view, or unpins it; on an LFO's destination slot or a route's row: assign (below) |
@@ -148,12 +148,14 @@ host/e16_sim.py [--card DIR]
 ```
 Then open http://127.0.0.1:8716/ in Brave. The core is built for the PC; a stand-in for the board
 serves the pages with the real names, ranges and formats, and values, a clock and notes of its own.
-It does what the board's E16 layer is meant to do: gestures, detents, lists, pulses, assign, the
+It does what the board's E16 layer does: gestures, detents, lists, pulses, assign, the
 modulation's band and dot, the views. `--card` points at a copy of the SD card: the views then show
 its samples (with the board's own transient detector, `fw/transients.c`) and tables.
 
-- **Wheel:** turn. **Click:** tap. **Double click:** double tap. **Hold still:** long push.
-- **Hold and drag:** push + turn.
+- **Wheel, two-finger scroll, or drag:** turn. **Click:** tap. **Double click:** double tap. **Hold
+  still:** long push.
+- **Hold still a moment, then drag (or Alt + drag):** push + turn.
+- **Ctrl held:** turns only, never a push (a drag, or moving up or down over an encoder).
 - **Shift key:** Shift; on its own, the way back.
 
 `host/e16_sim.py --png DIR` runs scripted scenes and saves each as a picture, with a sheet of all.
@@ -200,6 +202,22 @@ byte out of 7 bits. Where they may differ (a step of rounding in the ring, the l
 voice's value the board keeps in its own units) is listed in the script.
 
 ```bash
+host/ctl_rules_test.py           # host/ctl_rules_test.py --rules: the rules alone
+```
+The controls' rules, in plain words at the top of the script, each checked on every control of
+every page on both: a discrete control steps one state a tick to its last and not past it; a
+control whose values have names shows a menu while it turns (an LFO's shape too: the menu marks
+the nearest shape), and the menu marks the value; every control has a label, a name and a
+description; the board and the stand-in agree on all of it; and whatever a control is turned to,
+every control on its page shows within 0.1 s what a fresh page would (steps, menu, label, value,
+pulse, reach, the description its next touch brings: an LFO's mode, rate, sync, phase and bounce
+on a generator say what they do there, from `param_info.txt`'s `G` lines). The board keeps that
+by itself: it holds a fingerprint of what the E16 last took for each encoder and checks one
+encoder every 5 ms against what it would send now, sending again what differs (whatever moved it:
+a control it depends on, the Twister, MIDI, a dropped message). A newly found inconsistency goes
+in as a rule, and every control is swept for it.
+
+```bash
 host/e16_page_test.py
 ```
 The simulator's web page in a real browser: headless Brave with a throwaway profile, driven over
@@ -210,24 +228,16 @@ for the state, and what the stand-in board saw (`/debug`: held encoders, Shift, 
 page that fails reports itself in the simulator's log (its errors, when it stopped asking).
 
 ## On the board
-Built and tested on the PC, not yet on the unit:
+The board's side of the link:
 - SysEx both ways on the USB host (`fw/usbh.c`): the E16 recognised by its USB ID (`28E9:1112`,
   the same as OXI's firmware) on a second MIDI-out port next to the Twister's, then our HELLO.
 - The layer (`fw/e16.c`), with the board's notes, the voices' triggers and the clock feeding the
   views; the console has `e16` (its state, the messages sent, dropped and held back).
-- A voice's bank and sample count what the library has (the drums' banks on today's card: 52, not
-  128); 128 while the card says none. The same for the scales (109), the tunings (35), the
+- A voice's bank and sample count what the library has (52 drum banks, say, not 128); 128 while
+  the card says none. The same for the scales (109), the tunings (35), the
   card's wavetable banks and a bank's tables, shared with the Twister (`fw/ctl.c` ctl_steps).
 - The cutter's stepped CCs sent as the ESP reads them (`fw/ctl.c`, tested against
   `esp/cutter/cutter.c`), its defaults the ESP's own (4 bars, 4 phrases a section).
 - A page switch sends ~1–2 KB, the USB queue holds 3 KB: the extras (playheads, flashes, beats,
   marks, the plate's and the steps' updates) wait while it's short of room for a page's values.
 
-## Still to do
-- **On the unit:**
-  - The HELLO handshake and a page switch over the board's USB host with the real E16 (how fast
-    it takes the SysEx; whether extras are held back in practice: `e16` on the console).
-  - Where each ring's LED 0 sits (`ARC_START`, `ARC_DIR` in `core/ui.c`).
-  - Steps per detent, and how the push timings feel (`TAP_MAX`, `DOUBLE_GAP`, `LONG_MS`).
-  - Brightness and how the screen reads.
-  - The haptic motor's pin.

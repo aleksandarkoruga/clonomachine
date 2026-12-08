@@ -62,13 +62,17 @@ static struct {
     /* the views' contexts: which voice's sample, envelope n and its touched segment, oscillator,
        LFO, the routes' lanes (RB_*), the touched lane (-1 none) and what of it (E16_RP_*) */
     int vx_voice, vx_env, vx_seg, vx_osc, vx_lfo, vx_rbank, vx_lane, vx_part;
+    int own, tview;               /* the page's own view; the last touched control's, when */
+    uint32_t tview_at, gen_ver, next_gen; /* a generator LFO's view: its trace's version sent, when next */
+    uint32_t next_fp;             /* the next encoder's check (fp_check), which */
+    int fp_j;
     int sample_pending;           /* the sample view waits for its file: the voice, -1 none */
     uint32_t next_mark, next_plate, next_cut, next_live, hello_at;
     uint32_t step;                /* the 32nd clock */
     int beat_sent;
     uint32_t sent, dropped, rx, errors, held;
     int monitor;
-} g_e = {.pinned = E16_NO_VIEW, .shift_for = -1, .sample_pending = -1, .vx_env = 1, .vx_seg = 0x7F, .vx_lfo = 1,
+} g_e = {.pinned = E16_NO_VIEW, .own = E16_NO_VIEW, .tview = E16_NO_VIEW, .shift_for = -1, .sample_pending = -1, .vx_env = 1, .vx_seg = 0x7F, .vx_lfo = 1,
          .vx_lane = -1};
 
 static struct {
@@ -129,19 +133,51 @@ static void str(const char* s, int max) {
     for (int i = 0; i < n; ++i)
         b7(s[i] >= 32 && s[i] <= 126 ? s[i] : '?');
 }
+/* What the E16 holds of each encoder on the page: a fingerprint of the last CTRL, VALUE, PULSE,
+   BAND and DESC it took (a BAND off counts as none: PAGE clears it). A dry run fingerprints what
+   would be sent now instead of sending it: e16_poll checks an encoder at a time (fp_check) and sends
+   again what isn't so any more, whatever moved it (a control it depends on, the Twister, MIDI, a
+   message the link dropped). */
+enum { FP_CTRL, FP_VALUE, FP_PULSE, FP_BAND, FP_DESC, FP_N };
+static uint32_t g_fp[16][FP_N], g_fpdry[16][FP_N];
+static int g_dry;
+static int fp_kind(int cmd) {
+    switch (cmd) {
+    case E16_CTRL: return FP_CTRL;
+    case E16_VALUE: return FP_VALUE;
+    case E16_PULSE: return FP_PULSE;
+    case E16_BAND: return FP_BAND;
+    case E16_DESC: return FP_DESC;
+    default: return -1;
+    }
+}
 static void end(void) {
+    g_tx[g_txn++] = 0xF7;
+    const int k = g_txn > 8 && g_tx[5] == 0 && g_tx[6] < 16 ? fp_kind(g_tx[4]) : -1;
+    uint32_t h = 0;
+    if (k >= 0 && !(k == FP_BAND && g_tx[7] == 0)) {
+        h = 2166136261u;
+        for (int j = 0; j < g_txn; ++j)
+            h = (h ^ g_tx[j]) * 16777619u;
+    }
+    if (g_dry) {
+        if (k >= 0)
+            g_fpdry[g_tx[6]][k] = h;
+        return;
+    }
     if (g_txbad)
         ++g_e.errors;
-    g_tx[g_txn++] = 0xF7;
     if (!g_e.attached)
         return;
     if (g_extra && e16b_room() < E16_RESERVE + g_txn) {
         ++g_e.held;
         return;
     }
-    if (e16b_send(g_tx, g_txn))
+    if (e16b_send(g_tx, g_txn)) {
         ++g_e.sent;
-    else
+        if (k >= 0)
+            g_fp[g_tx[6]][k] = h;
+    } else
         ++g_e.dropped;
 }
 static void note(int tenths, const char* text) {
@@ -436,7 +472,9 @@ static int mode_list(int lfo) { /* lfoNMode's list for its shape now */
 }
 
 /* the list's names (0 none): a choice, a firmware list, a sample's or a table's names */
-enum { IT_NONE, IT_LIST, IT_SAMPLES, IT_TABLES };
+enum { IT_NONE, IT_LIST, IT_SAMPLES, IT_TABLES, IT_SHAPES }; /* IT_SHAPES: an LFO's shapes, then its
+                                                                 generators (a continuous control: the
+                                                                 menu marks the nearest) */
 static int items(const struct ec* e, int* list) {
     *list = 0;
     if (e->slot == 1) {
@@ -458,6 +496,8 @@ static int items(const struct ec* e, int* list) {
         return IT_SAMPLES;
     if (e->c->kind == TK_SYN && (e->c->id == SP_A_TABLE || e->c->id == SP_B_TABLE))
         return IT_TABLES;
+    if (f == EF_SHAPE)
+        return IT_SHAPES;
     return IT_NONE;
 }
 static const char* number(int k) { /* a name that isn't there: its number (a few at a time) */
@@ -468,6 +508,11 @@ static const char* number(int k) { /* a name that isn't there: its number (a few
     return o;
 }
 static const char* item(const struct ec* e, int it, int list, int k) {
+    if (it == IT_SHAPES) {
+        const int ns = E16_LISTS[EL_SHAPES].n;
+        return k < 0 ? "" : k < ns ? E16_LISTS[EL_SHAPES].item[k]
+               : k - ns < E16_LISTS[EL_GENS].n ? E16_LISTS[EL_GENS].item[k - ns] : "";
+    }
     if (it == IT_LIST)
         return k >= 0 && k < E16_LISTS[list].n ? E16_LISTS[list].item[k] : "";
     if (it == IT_SAMPLES) {
@@ -482,6 +527,8 @@ static const char* item(const struct ec* e, int it, int list, int k) {
     return "";
 }
 static int item_count(const struct ec* e, int it, int list) {
+    if (it == IT_SHAPES)
+        return E16_LISTS[EL_SHAPES].n + E16_LISTS[EL_GENS].n;
     if (it == IT_LIST)
         return list == e->in->list || e->slot == 1 || lfo_of_mode(e) ? (count_of(e) < E16_LISTS[list].n && count_of(e)
                                                                             ? count_of(e) : E16_LISTS[list].n)
@@ -706,6 +753,33 @@ static const struct e16_cinfo* route_amt_info(int r) { /* route r's amount, as t
 static void send_pulse(const struct ec* e);
 static void send_band(const struct ec* e, int fresh);
 
+/* LFO n's generator (0..5: its place from SY_GEN_SHAPE), -1 a classic shape */
+static int lfo_gen(int n) {
+    const double x = sy_natural_of(SP_LFO1SHAPE + 7 * (n - 1), synth_knob_get(SP_LFO1SHAPE + 7 * (n - 1)));
+    if (x < SY_GEN_SHAPE - 0.5)
+        return -1;
+    const int g = (int)round_ll(x) - SY_GEN_SHAPE;
+    return g > 5 ? 5 : g;
+}
+/* an LFO's control whose words change on a generator (EG_*), its LFO in *n; -1 none */
+static int gen_part(const struct ec* e, int* n) {
+    if (!e->c || e->c->kind != TK_SYN)
+        return -1;
+    const int p = e->c->id;
+    if (p >= SP_LFO1BOUNCE && p <= SP_LFO4BOUNCE)
+        return *n = 1 + p - SP_LFO1BOUNCE, EG_BOUNCE;
+    if (p < SP_LFO1SHAPE || p > SP_LFO4PHASE)
+        return -1;
+    *n = 1 + (p - SP_LFO1SHAPE) / 7;
+    switch ((p - SP_LFO1SHAPE) % 7) {
+    case 1: return EG_RATE;
+    case 2: return EG_SYNC;
+    case 3: return EG_MODE;
+    case 6: return EG_PHASE;
+    default: return -1;
+    }
+}
+
 static const char* desc_of(const struct ec* e, char* buf) {
     if (e->slot) {
         const int n = e->lay->id, k = (e->lay->voice & (SLOT_AMT - 1)) + 1;
@@ -726,6 +800,10 @@ static const char* desc_of(const struct ec* e, char* buf) {
         return buf;
     }
     const char* d = e->in->desc;
+    int ln;
+    const int gp = gen_part(e, &ln);
+    if (gp >= 0 && lfo_gen(ln) >= 0) /* on a generator: what it does there */
+        d = E16_GEN_DESC[gp][lfo_gen(ln)];
     if (!strchr(d, '#'))
         return d;
     /* a family's (env#, mod#): its number from the name (host/e16_info_gen.py checks the rule) */
@@ -814,6 +892,18 @@ static void ctl_msgs(const struct ec* e, int fresh) {
     send_band(e, fresh);
 }
 
+static void desc_msg(const struct ec* e) {
+    char d[200];
+    const char* desc = desc_of(e, d);
+    if (g_e.assign) {
+        if (dst_of(e))
+            snprintf(d, sizeof(d), "%s > %s: turn sets the amount, double tap removes it", src_name(g_e.assign), e->in->name);
+        else
+            snprintf(d, sizeof(d), "not a modulation target of %s", src_name(g_e.assign));
+        desc = d;
+    }
+    sx(E16_DESC), b7(0), b7(e->i), str(desc, E16_DESC_MAX), end();
+}
 static void send_desc(int i) {
     if (!(g_e.desc_due & (1u << i)))
         return;
@@ -821,16 +911,37 @@ static void send_desc(int i) {
     struct ec e;
     if (!ctl_at(i, &e) && !(e.lay && e.lay->kind == TK_SLOT && e.in->label))
         return;
-    char d[200];
-    const char* desc = desc_of(&e, d);
-    if (g_e.assign) {
-        if (dst_of(&e))
-            snprintf(d, sizeof(d), "%s > %s: turn sets the amount, double tap removes it", src_name(g_e.assign), e.in->name);
-        else
-            snprintf(d, sizeof(d), "not a modulation target of %s", src_name(g_e.assign));
-        desc = d;
+    desc_msg(&e);
+}
+
+/* encoder j as the E16 holds it against what it would be told now: what differs goes again (a
+   description not sent yet goes at the next touch anyway) */
+static void fp_check(int j) {
+    struct ec e;
+    if (!ctl_at(j, &e))
+        return;
+    const uint16_t due = g_e.desc_due, bit = (uint16_t)(1u << j);
+    memset(g_fpdry[j], 0, sizeof(g_fpdry[j]));
+    g_dry = 1;
+    ctl_msgs(&e, 0);
+    if (!(due & bit))
+        desc_msg(&e);
+    g_dry = 0;
+    g_e.desc_due = due;
+    const uint32_t* a = g_fp[j];
+    const uint32_t* b = g_fpdry[j];
+    if (a[FP_CTRL] != b[FP_CTRL]) { /* all of it, its description at the next touch */
+        ctl_msgs(&e, 0);
+        return;
     }
-    sx(E16_DESC), b7(0), b7(i), str(desc, E16_DESC_MAX), end();
+    if (a[FP_VALUE] != b[FP_VALUE])
+        send_value(&e);
+    if (a[FP_PULSE] != b[FP_PULSE])
+        send_pulse(&e);
+    if (a[FP_BAND] != b[FP_BAND])
+        send_band(&e, 0);
+    if (!(due & bit) && a[FP_DESC] != b[FP_DESC])
+        desc_msg(&e);
 }
 
 /* ---- pulses: the rings breathe with rates and periods ----------------------------------------- */
@@ -958,6 +1069,7 @@ static void view_ctx_for(const struct ec* e, int own) {
 }
 static void view_for(const struct ec* e) {
     view_ctx_for(e, 0);
+    g_e.tview = e->in->view, g_e.tview_at = ms();
     if (e->in->view != E16_NO_VIEW)
         send_view(e->in->view);
 }
@@ -1057,16 +1169,31 @@ static void view_table(void) {
 }
 
 static void view_lfo(void) {
-    const int n = shown_lfo();
+    const int n = shown_lfo(), g = lfo_gen(n);
     int unit;
     int32_t per;
     lfo_period(n, &unit, &per);
-    char cap[12];
-    sprintf(cap, "lfo %d", n);
+    char cap[E16_CAPTION_MAX + 1];
+    if (g >= 0)
+        snprintf(cap, sizeof(cap), "lfo %d %s", n, list_item(EL_GENS, g));
+    else
+        sprintf(cap, "lfo %d", n);
     sx(E16_VIEW), b7(E16V_LFO), b7(E16_K_LFO), str(cap, E16_CAPTION_MAX);
-    /* the shape as the stand-in's Q16 over its range (its knob) */
-    b14(syn_v14(SP_LFO1SHAPE + 7 * (n - 1))), b7(unit), b21(per), b14(syn_v14(SP_LFO1BOUNCE + 7 * (n - 1)));
+    /* the shape knob over its places (E16_LFO_SHAPES), the bounce (a generator's character) */
+    b14(syn_v14(SP_LFO1SHAPE + 7 * (n - 1))), b7(unit), b21(per), b14(syn_v14(SP_LFO1BOUNCE + (n - 1)));
+    if (g >= 0) { /* a generator: its last steps */
+        uint8_t v[E16_GEN_TRACE];
+        const int k = e16b_gen_trace(n - 1, v, E16_GEN_TRACE, &g_e.gen_ver);
+        b7(k);
+        for (int j = 0; j < k; ++j)
+            b7(v[j]);
+    }
     end();
+}
+/* the LFO view may be on the screen: pinned, the page's own, or a control's touched lately */
+static int lfo_may_show(uint32_t t) {
+    return g_e.pinned == E16V_LFO || g_e.own == E16V_LFO ||
+           (g_e.tview == E16V_LFO && (g_e.pressed || t - g_e.tview_at < 2000));
 }
 
 static void view_harm(void) {
@@ -1324,9 +1451,11 @@ static void send_shift_page(int full) {
 
 static void send_page(void) {
     g_e.desc_due = 0;
+    memset(g_fp, 0, sizeof(g_fp)); /* PAGE clears the E16's controls */
     memset(g_enc, 0, sizeof(g_enc));
     const struct e16_inst* in = &g_e16_inst[g_e.inst];
     const int own = own_view();
+    g_e.own = own;
     char t[40];
     snprintf(t, sizeof(t), "%s  %d/%d", in->name, g_e.page + 1, npages(g_e.inst));
     sx(E16_PAGE), b7(0), b7(in->r), b7(in->g), b7(in->b), str(t, E16_TITLE_MAX), b7(own), end();
@@ -1359,7 +1488,15 @@ static void send_list(const struct ec* e) {
     const int it = items(e, &list);
     if (!it)
         return;
-    const int n = item_count(e, it, list), sel = st_of(e);
+    const int n = item_count(e, it, list);
+    int sel = st_of(e);
+    if (it == IT_SHAPES) { /* the shape its text names first (a crossfade "A>B": A until 0.95 of the
+                              way, as value_text's EF_SHAPE); from 5.5 on the generator */
+        const double x = sy_natural_of(e->c->id, synth_knob_get(e->c->id));
+        int k = x >= 5.5 ? (int)(x + 0.5) : (int)((x < 0 ? 0 : x) + 0.05);
+        k = x < 5.5 && k > 5 ? 5 : k;
+        sel = k < 0 ? 0 : k > n - 1 ? n - 1 : k;
+    }
     int first = sel - 1;
     first = first > n - E16_LIST_ROWS ? n - E16_LIST_ROWS : first;
     first = first < 0 ? 0 : first;
@@ -1378,10 +1515,13 @@ static void send_list(const struct ec* e) {
     end();
 }
 
-/* where push + turn jumps in a list */
+/* where push + turn jumps in a list: the named groups (sources, destinations), else every 8th in a
+   long list; a short one steps one by one */
 static int group_next(const struct ec* e, int list, int st, int d) {
     const struct e16_list* L = &E16_LISTS[list];
     const int n = count_of(e);
+    if (n <= 16 && list != EL_DST && list != EL_SRC && list != EL_SYSSRC && list != EL_SYSDST)
+        return st + d; /* a short list without groups: one by one, pushed or not */
     int prev = -1, next = -1;
     for (int k = 0; k < n; ++k) {
         int g;
@@ -1971,6 +2111,20 @@ void e16_poll(void) {
         g_e.next_cut = t + 250;
         if (view_shown(E16V_CUT))
             send_view(E16V_CUT);
+    }
+    if (t - g_e.next_fp < 0x80000000u) { /* an encoder every 5 ms: the page every 80 */
+        g_e.next_fp = t + 5;
+        fp_check(g_e.fp_j);
+        g_e.fp_j = (g_e.fp_j + 1) & 15;
+    }
+    if (t - g_e.next_gen < 0x80000000u && lfo_may_show(t) && lfo_gen(shown_lfo()) >= 0) {
+        uint8_t v[1];
+        uint32_t ver;
+        e16b_gen_trace(shown_lfo() - 1, v, 0, &ver);
+        if (ver != g_e.gen_ver) { /* new steps: the trace again, at most 10 times a second */
+            g_e.next_gen = t + 100;
+            send_view(E16V_LFO);
+        }
     }
     if (view_shown(E16V_ROUTES)) {
         live_read(t);

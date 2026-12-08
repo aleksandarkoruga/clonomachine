@@ -197,12 +197,24 @@ static void gen_config(struct sy_state* s, int l) {
         G->epoch = (uint8_t)((G->epoch + 1) & 63);
         G->steps = 0, G->have_nxt = 0;
         G->flags |= SYG_CONF;
+        G->tn = 0, G->tpos = 0, ++G->tver; /* a new stream: its own trace */
     }
     const int32_t ch = lin_q16(SP_LFO1BOUNCE + l, s->knob[SP_LFO1BOUNCE + l]);
     if (ch != G->character) {
         G->character = ch;
         G->flags |= SYG_CHAR;
     }
+}
+/* the trace: a step's value (new: a place of its own; else the newest place, a late value) */
+static void gen_trace(struct sy_gen* G, int fresh) {
+    const uint8_t v = (uint8_t)((clampi(G->cur, 0, 65536) * 126 + 32768) >> 16);
+    if (fresh || !G->tn) {
+        G->trace[G->tpos] = v;
+        G->tpos = (uint8_t)((G->tpos + 1) % SY_GEN_TRACE);
+        G->tn = (uint8_t)(G->tn < SY_GEN_TRACE ? G->tn + 1 : SY_GEN_TRACE);
+    } else
+        G->trace[(G->tpos + SY_GEN_TRACE - 1) % SY_GEN_TRACE] = v;
+    ++G->tver;
 }
 /* a step: the next value becomes the one now (if it came; else the value holds till it does) */
 static void gen_advance(struct sy_state* s, int l) {
@@ -211,6 +223,7 @@ static void gen_advance(struct sy_state* s, int l) {
     if (G->have_nxt)
         G->cur = G->nxt, G->have_nxt = 0;
     G->flags |= SYG_STEP;
+    gen_trace(G, 1);
 }
 static int gen_on_grid(const struct sy_state* s, int l) { /* synced, a step at least a 32nd */
     return s->lfo_sync[l] <= 3 && s->lfo_sync[l] >= -12;
@@ -1268,13 +1281,25 @@ int32_t sy_lfo_global(const struct sy_state* s, int l) {
     bounce_warp(lfo_bounce(s, l), s->glfo_ph[l], s->lfo_inc[l], &wph, &amp);
     return 2 * mul16(lfo_shape(lin_q16(b, s->knob[b]), wph, s->glfo_held[l]), amp) - 65536;
 }
+int sy_gen_trace(const struct sy_state* s, int l, uint8_t* v, int max, uint32_t* ver) {
+    const struct sy_gen* G = &s->gen[l & 3];
+    *ver = G->tver;
+    if (G->type < 0)
+        return 0;
+    const int n = G->tn < max ? G->tn : max;
+    for (int j = 0; j < n; ++j)
+        v[j] = G->trace[(G->tpos + SY_GEN_TRACE - n + j) % SY_GEN_TRACE];
+    return n;
+}
 void sy_gen_in(struct sy_state* s, int chan, int seq8, int32_t v) {
     struct sy_gen* G = &s->gen[chan & 3];
     if (G->type < 0 || (chan >> 2) != G->epoch)
         return; /* a stream that's over */
     v = clampi(v, 0, 65536);
-    if ((uint8_t)seq8 == (uint8_t)G->steps) /* the value now: it came late (or it's the first) */
+    if ((uint8_t)seq8 == (uint8_t)G->steps) { /* the value now: it came late (or it's the first) */
         G->cur = v;
+        gen_trace(G, 0);
+    }
     else if ((uint8_t)seq8 == (uint8_t)(G->steps + 1))
         G->nxt = v, G->have_nxt = 1;
 }

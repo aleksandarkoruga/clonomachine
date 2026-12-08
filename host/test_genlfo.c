@@ -167,6 +167,22 @@ int main(void) {
         const int wrong = run_steps(0, 200, NULL);
         snprintf(what, sizeof(what), "%-6s 200 steps, each the generator's value when taken (%d not)", gen_name(t), wrong);
         check(wrong == 0, what);
+        { /* the E16's LFO view: the last steps as they were taken, 0..126 */
+            struct gen G2;
+            gen_init(&G2, t, mode, (float)((double)S.gen[0].character / 65536.0), S.gen[0].seed);
+            uint8_t want[SY_GEN_TRACE], got[SY_GEN_TRACE];
+            uint32_t ver;
+            const uint32_t N = S.gen[0].steps;
+            for (uint32_t k = 0; k <= N; ++k) {
+                if (k)
+                    gen_step(&G2);
+                if (k + SY_GEN_TRACE > N)
+                    want[k + SY_GEN_TRACE - 1 - N] = (uint8_t)((q16(gen_value(&G2)) * 126 + 32768) >> 16);
+            }
+            const int n = sy_gen_trace(&S, 0, got, SY_GEN_TRACE, &ver);
+            snprintf(what, sizeof(what), "%-6s the E16's view: its last %d steps", gen_name(t), SY_GEN_TRACE);
+            check(n == SY_GEN_TRACE && !memcmp(got, want, SY_GEN_TRACE), what);
+        }
     }
 
     /* the grid: 2^e steps a beat, on the 32nds */

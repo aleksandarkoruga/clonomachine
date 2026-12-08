@@ -162,11 +162,30 @@ S macro#       %                               Macro #: a mod source to route an
 S lfo#Shape    @shape     <0 1 2 3 4 5 6 7 8 9 10 11> LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold, between them a crossfade; then the generators, a value a cycle: markov, walk, chaos, net, 1/f, sieve (its mode, phase and bounce are theirs).
 S lfo#Rate     Hz~                             LFO #'s speed; synced: cycles per beat.
 S lfo#Sync     on/off                          LFO # follows the clock: its rate in cycles per beat, powers of two.
-S lfo#Mode     @lfomode                        LFO # restarts with each note, runs one cycle, or runs free; a generator's variant: the markov's states, the walk's order, the chaos map, the net's neurons, the 1/f's octaves, the sieve's moduli.
+S lfo#Mode     @lfomode                        LFO # restarts with each note, runs one cycle, or runs free.
 S lfo#Rise     s                               LFO #'s fade-in after its delay.
 S lfo#Delay    s                               Time before LFO # starts after a note.
-S lfo#Phase    %                               LFO #'s start phase; a generator's seed (the same seed, the same stream).
-S lfo#Bounce   +-%                             LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier. A generator's character: from tame to wild.
+S lfo#Phase    %                               LFO #'s start phase.
+S lfo#Bounce   +-%                             LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier.
+# G: an LFO control's description while its shape is a generator (esp/gen/gen.h): for one
+# generator (markov walk chaos net 1/f sieve) or all of them (*); the S line's is the classic shapes'.
+G lfo#Rate     *       LFO #'s steps per second, a new value each (rise and delay still per note); synced: steps per beat.
+G lfo#Sync     *       LFO #'s steps follow the clock: so many a beat, powers of two, landing on the beat.
+G lfo#Mode     markov  The markov chain's states, 2 to 16: the values it moves between, evenly spaced.
+G lfo#Mode     walk    The walk's order: 1st, the value walks; 2nd, its step walks and then the value (momentum, moods).
+G lfo#Mode     chaos   The chaos map: logistic, sine or tent.
+G lfo#Mode     net     The net's neurons a layer: 4, 8 or 16; settled, it repeats a row of that many steps.
+G lfo#Mode     1/f     The noise's octaves, 4 to 12: source k changes every 2^k steps; more reach slower changes.
+G lfo#Mode     sieve   The sieve's moduli: small primes, metric, odd, large primes or Fibonacci; it repeats after their lcm.
+G lfo#Phase    *       LFO #'s seed: the same seed and knobs, the same stream from its start.
+G lfo#Phase    chaos   LFO #'s seed and the map's starting value: the same seed and knobs, the same stream.
+G lfo#Phase    sieve   LFO #'s seed for the sieve's residues: the same seed and knobs, the same pattern.
+G lfo#Bounce   markov  The chain's character: + punishes the paths it takes (rare ones come out), - rewards them (habits).
+G lfo#Bounce   walk    The walk's character: its steps grow away from 0; + its edges mirror it, - it sticks at them.
+G lfo#Bounce   chaos   The map's character: from a fixed point at -100% through period doubling to chaos at +100%.
+G lfo#Bounce   net     The net's plasticity: at -100% its weights stay and it settles into a repeating row; toward + it rewires.
+G lfo#Bounce   1/f     The noise's colour: white at -100%, 1/f (pink) at 0, brown at +100%.
+G lfo#Bounce   sieve   The sieve's classes: 1 at -100% up to 6 at +100%; more classes, denser and longer patterns.
 S mod#Src      @src                            Route #'s source.
 S mod#Dst      @dst                            Route #'s destination.
 S mod#Amt      +-%                             Route #'s amount, either way.

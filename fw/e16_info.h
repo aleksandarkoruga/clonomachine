@@ -107,6 +107,16 @@ static const struct e16_list E16_LISTS[] = {
     {E16_L38, 3},
 };
 enum { EL_WARP = 0, EL_SRC = 1, EL_DST = 2, EL_SCALE = 3, EL_TUNING = 4, EL_NOTE = 5, EL_SYSSRC = 6, EL_SYSDST = 7, EL_LFOMODE = 12, EL_GENS = 19, EL_SHAPES = 20, EL_GEN0 = 13, EL_SRC_SHORT = 8, EL_SYSSRC_SHORT = 9, EL_DST_SHORT = 10, EL_SYSDST_SHORT = 11 };
+/* an LFO's rate, sync, mode, phase and bounce while its shape is a generator (include/param_info.txt's
+   G lines), by generator (markov walk chaos net 1/f sieve); # its number */
+enum { EG_RATE, EG_SYNC, EG_MODE, EG_PHASE, EG_BOUNCE, EG_NUM };
+static const char* const E16_GEN_DESC[EG_NUM][6] = {
+    {"LFO #'s steps per second, a new value each (rise and delay still per note); synced: steps per beat.", "LFO #'s steps per second, a new value each (rise and delay still per note); synced: steps per beat.", "LFO #'s steps per second, a new value each (rise and delay still per note); synced: steps per beat.", "LFO #'s steps per second, a new value each (rise and delay still per note); synced: steps per beat.", "LFO #'s steps per second, a new value each (rise and delay still per note); synced: steps per beat.", "LFO #'s steps per second, a new value each (rise and delay still per note); synced: steps per beat."},
+    {"LFO #'s steps follow the clock: so many a beat, powers of two, landing on the beat.", "LFO #'s steps follow the clock: so many a beat, powers of two, landing on the beat.", "LFO #'s steps follow the clock: so many a beat, powers of two, landing on the beat.", "LFO #'s steps follow the clock: so many a beat, powers of two, landing on the beat.", "LFO #'s steps follow the clock: so many a beat, powers of two, landing on the beat.", "LFO #'s steps follow the clock: so many a beat, powers of two, landing on the beat."},
+    {"The markov chain's states, 2 to 16: the values it moves between, evenly spaced.", "The walk's order: 1st, the value walks; 2nd, its step walks and then the value (momentum, moods).", "The chaos map: logistic, sine or tent.", "The net's neurons a layer: 4, 8 or 16; settled, it repeats a row of that many steps.", "The noise's octaves, 4 to 12: source k changes every 2^k steps; more reach slower changes.", "The sieve's moduli: small primes, metric, odd, large primes or Fibonacci; it repeats after their lcm."},
+    {"LFO #'s seed: the same seed and knobs, the same stream from its start.", "LFO #'s seed: the same seed and knobs, the same stream from its start.", "LFO #'s seed and the map's starting value: the same seed and knobs, the same stream.", "LFO #'s seed: the same seed and knobs, the same stream from its start.", "LFO #'s seed: the same seed and knobs, the same stream from its start.", "LFO #'s seed for the sieve's residues: the same seed and knobs, the same pattern."},
+    {"The chain's character: + punishes the paths it takes (rare ones come out), - rewards them (habits).", "The walk's character: its steps grow away from 0; + its edges mirror it, - it sticks at them.", "The map's character: from a fixed point at -100% through period doubling to chaos at +100%.", "The net's plasticity: at -100% its weights stay and it settles into a repeating row; toward + it rewires.", "The noise's colour: white at -100%, 1/f (pink) at 0, brown at +100%.", "The sieve's classes: 1 at -100% up to 6 at +100%; more classes, denser and longer patterns."},
+};
 
 struct e16_cinfo {
     const char *label, *name, *desc; /* NULL: no control there */
@@ -311,11 +321,11 @@ static const struct e16_cinfo E16_CINFO[] = {
     {"shape", "lfo1 shape", "LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold, between them a crossfade; then the generators, a value a cycle: markov, walk, chaos, net, 1/f, sieve (its mode, phase and bounce are theirs).", EF_SHAPE, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 0: lfo1Shape */
     {"rate", "lfo1 rate", "LFO #'s speed; synced: cycles per beat.", EF_HZ, 0, EI_PULSE, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 1: lfo1Rate */
     {"sync", "lfo1 sync", "LFO # follows the clock: its rate in cycles per beat, powers of two.", EF_ONOFF, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 2: lfo1Sync */
-    {"mode", "lfo1 mode", "LFO # restarts with each note, runs one cycle, or runs free; a generator's variant: the markov's states, the walk's order, the chaos map, the net's neurons, the 1/f's octaves, the sieve's moduli.", EF_LFOMODE, 12, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 3: lfo1Mode */
+    {"mode", "lfo1 mode", "LFO # restarts with each note, runs one cycle, or runs free.", EF_LFOMODE, 12, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 3: lfo1Mode */
     {"rise", "lfo1 rise", "LFO #'s fade-in after its delay.", EF_S, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 4: lfo1Rise */
     {"delay", "lfo1 delay", "Time before LFO # starts after a note.", EF_S, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 5: lfo1Delay */
-    {"phase", "lfo1 phase", "LFO #'s start phase; a generator's seed (the same seed, the same stream).", EF_PCT, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 6: lfo1Phase */
-    {"bounce", "lfo1 bounce", "LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier. A generator's character: from tame to wild.", EF_PMPCT, 0, EI_BIPOLAR | EI_NEG, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 7: lfo1Bounce */
+    {"phase", "lfo1 phase", "LFO #'s start phase.", EF_PCT, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 6: lfo1Phase */
+    {"bounce", "lfo1 bounce", "LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier.", EF_PMPCT, 0, EI_BIPOLAR | EI_NEG, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 7: lfo1Bounce */
     {"", "dest 1", "", EF_SLOT_DST, 2, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 8: lfo1Dst1 */
     {"", "amount 1", "", EF_SLOT_AMT, 2, EI_BIPOLAR, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 9: lfo1Amt1 */
     {"", "dest 2", "", EF_SLOT_DST, 2, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 10: lfo1Dst2 */
@@ -327,11 +337,11 @@ static const struct e16_cinfo E16_CINFO[] = {
     {"shape", "lfo2 shape", "LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold, between them a crossfade; then the generators, a value a cycle: markov, walk, chaos, net, 1/f, sieve (its mode, phase and bounce are theirs).", EF_SHAPE, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 16: lfo2Shape */
     {"rate", "lfo2 rate", "LFO #'s speed; synced: cycles per beat.", EF_HZ, 0, EI_PULSE, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 17: lfo2Rate */
     {"sync", "lfo2 sync", "LFO # follows the clock: its rate in cycles per beat, powers of two.", EF_ONOFF, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 18: lfo2Sync */
-    {"mode", "lfo2 mode", "LFO # restarts with each note, runs one cycle, or runs free; a generator's variant: the markov's states, the walk's order, the chaos map, the net's neurons, the 1/f's octaves, the sieve's moduli.", EF_LFOMODE, 12, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 19: lfo2Mode */
+    {"mode", "lfo2 mode", "LFO # restarts with each note, runs one cycle, or runs free.", EF_LFOMODE, 12, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 19: lfo2Mode */
     {"rise", "lfo2 rise", "LFO #'s fade-in after its delay.", EF_S, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 20: lfo2Rise */
     {"delay", "lfo2 delay", "Time before LFO # starts after a note.", EF_S, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 21: lfo2Delay */
-    {"phase", "lfo2 phase", "LFO #'s start phase; a generator's seed (the same seed, the same stream).", EF_PCT, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 22: lfo2Phase */
-    {"bounce", "lfo2 bounce", "LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier. A generator's character: from tame to wild.", EF_PMPCT, 0, EI_BIPOLAR | EI_NEG, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 23: lfo2Bounce */
+    {"phase", "lfo2 phase", "LFO #'s start phase.", EF_PCT, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 22: lfo2Phase */
+    {"bounce", "lfo2 bounce", "LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier.", EF_PMPCT, 0, EI_BIPOLAR | EI_NEG, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 23: lfo2Bounce */
     {"", "dest 1", "", EF_SLOT_DST, 2, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 24: lfo2Dst1 */
     {"", "amount 1", "", EF_SLOT_AMT, 2, EI_BIPOLAR, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 25: lfo2Amt1 */
     {"", "dest 2", "", EF_SLOT_DST, 2, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 26: lfo2Dst2 */
@@ -343,11 +353,11 @@ static const struct e16_cinfo E16_CINFO[] = {
     {"shape", "lfo3 shape", "LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold, between them a crossfade; then the generators, a value a cycle: markov, walk, chaos, net, 1/f, sieve (its mode, phase and bounce are theirs).", EF_SHAPE, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 32: lfo3Shape */
     {"rate", "lfo3 rate", "LFO #'s speed; synced: cycles per beat.", EF_HZ, 0, EI_PULSE, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 33: lfo3Rate */
     {"sync", "lfo3 sync", "LFO # follows the clock: its rate in cycles per beat, powers of two.", EF_ONOFF, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 34: lfo3Sync */
-    {"mode", "lfo3 mode", "LFO # restarts with each note, runs one cycle, or runs free; a generator's variant: the markov's states, the walk's order, the chaos map, the net's neurons, the 1/f's octaves, the sieve's moduli.", EF_LFOMODE, 12, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 35: lfo3Mode */
+    {"mode", "lfo3 mode", "LFO # restarts with each note, runs one cycle, or runs free.", EF_LFOMODE, 12, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 35: lfo3Mode */
     {"rise", "lfo3 rise", "LFO #'s fade-in after its delay.", EF_S, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 36: lfo3Rise */
     {"delay", "lfo3 delay", "Time before LFO # starts after a note.", EF_S, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 37: lfo3Delay */
-    {"phase", "lfo3 phase", "LFO #'s start phase; a generator's seed (the same seed, the same stream).", EF_PCT, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 38: lfo3Phase */
-    {"bounce", "lfo3 bounce", "LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier. A generator's character: from tame to wild.", EF_PMPCT, 0, EI_BIPOLAR | EI_NEG, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 39: lfo3Bounce */
+    {"phase", "lfo3 phase", "LFO #'s start phase.", EF_PCT, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 38: lfo3Phase */
+    {"bounce", "lfo3 bounce", "LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier.", EF_PMPCT, 0, EI_BIPOLAR | EI_NEG, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 39: lfo3Bounce */
     {"", "dest 1", "", EF_SLOT_DST, 2, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 40: lfo3Dst1 */
     {"", "amount 1", "", EF_SLOT_AMT, 2, EI_BIPOLAR, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 41: lfo3Amt1 */
     {"", "dest 2", "", EF_SLOT_DST, 2, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 42: lfo3Dst2 */
@@ -359,11 +369,11 @@ static const struct e16_cinfo E16_CINFO[] = {
     {"shape", "lfo4 shape", "LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold, between them a crossfade; then the generators, a value a cycle: markov, walk, chaos, net, 1/f, sieve (its mode, phase and bounce are theirs).", EF_SHAPE, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 48: lfo4Shape */
     {"rate", "lfo4 rate", "LFO #'s speed; synced: cycles per beat.", EF_HZ, 0, EI_PULSE, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 49: lfo4Rate */
     {"sync", "lfo4 sync", "LFO # follows the clock: its rate in cycles per beat, powers of two.", EF_ONOFF, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 50: lfo4Sync */
-    {"mode", "lfo4 mode", "LFO # restarts with each note, runs one cycle, or runs free; a generator's variant: the markov's states, the walk's order, the chaos map, the net's neurons, the 1/f's octaves, the sieve's moduli.", EF_LFOMODE, 12, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 51: lfo4Mode */
+    {"mode", "lfo4 mode", "LFO # restarts with each note, runs one cycle, or runs free.", EF_LFOMODE, 12, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 51: lfo4Mode */
     {"rise", "lfo4 rise", "LFO #'s fade-in after its delay.", EF_S, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 52: lfo4Rise */
     {"delay", "lfo4 delay", "Time before LFO # starts after a note.", EF_S, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 53: lfo4Delay */
-    {"phase", "lfo4 phase", "LFO #'s start phase; a generator's seed (the same seed, the same stream).", EF_PCT, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 54: lfo4Phase */
-    {"bounce", "lfo4 bounce", "LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier. A generator's character: from tame to wild.", EF_PMPCT, 0, EI_BIPOLAR | EI_NEG, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 55: lfo4Bounce */
+    {"phase", "lfo4 phase", "LFO #'s start phase.", EF_PCT, 0, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 54: lfo4Phase */
+    {"bounce", "lfo4 bounce", "LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier.", EF_PMPCT, 0, EI_BIPOLAR | EI_NEG, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 55: lfo4Bounce */
     {"", "dest 1", "", EF_SLOT_DST, 2, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 56: lfo4Dst1 */
     {"", "amount 1", "", EF_SLOT_AMT, 2, EI_BIPOLAR, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 57: lfo4Amt1 */
     {"", "dest 2", "", EF_SLOT_DST, 2, 0, 4, EC_NONE, 0, 0, 0, 0.0f}, /* 58: lfo4Dst2 */
