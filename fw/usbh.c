@@ -19,7 +19,8 @@
  * the events, all devices merged, to mapping_midi_at(); a Midi Fighter Twister is a port of its
  * own instead (fw/twister.c: its channels 1..8 would collide with the MIDI pages), with MIDI out
  * to it (its colours and rings): a bulk OUT endpoint after the IN ones, NOTD transfers of up to
- * 16 packets, fed from a packet queue.
+ * 16 packets, fed from a packet queue. The OXI E16 running our firmware (fw/e16.c, e16/) is another
+ * port of its own, with a MIDI out of its own the same way (SysEx both ways: its pages and views).
  */
 #include "usbh.h"
 
@@ -32,6 +33,7 @@
 
 #include "../include/sampler_regs.h"
 #include "engine.h"
+#include "e16.h"
 #include "mapping.h"
 #include "twister.h"
 
@@ -93,10 +95,15 @@ struct td { volatile uint32_t ctrl, cbp, next, be; };
 #define NHUB  3
 #define NPORT 7  /* ports per hub (its status-change bitmap's first byte) */
 #define NBTD  8
-#define NOTD  4   /* MIDI out transfers queued (the Twister) */
-#define NOQ   512 /* MIDI out packets waiting */
+#define NOTD  4   /* MIDI out transfers queued per port with MIDI out */
+#define NOQ   1024 /* MIDI out packets waiting per port (the E16's page: ~1.5 KB of SysEx, 3 bytes a packet) */
+#define NOUT  2   /* ports with MIDI out: the Twister, the E16 */
+enum { OUT_TWISTER, OUT_E16 };
 #define TWISTER_VID 0x2580
 #define TWISTER_PID 0x0007
+#define E16_VID 0x28E9    /* OXI E16 (our firmware keeps OXI's USB ID) */
+#define E16_PID 0x1112
+#define E16_SXMAX 256     /* a SysEx from the E16, reassembled */
 
 static uint8_t g_hcca[256] __attribute__((aligned(256)));
 static struct ed g_ed_ctrl __attribute__((aligned(16)));
@@ -109,17 +116,22 @@ static uint8_t g_setup[8] __attribute__((aligned(4)));
 static uint8_t g_cbuf[512] __attribute__((aligned(4)));           /* control data (config descriptor)        */
 static uint8_t g_bbuf[NDEV][NBTD + 1][64] __attribute__((aligned(4))); /* bulk IN buffers, one per TD      */
 static uint8_t g_ibuf[NHUB][8] __attribute__((aligned(4)));       /* hubs' port bitmaps                       */
-static struct ed g_ed_out __attribute__((aligned(16)));           /* MIDI out (the Twister), after the IN EDs */
-static struct td g_otd[NOTD + 1] __attribute__((aligned(16)));    /* MIDI out ring: NOTD + dummy              */
-static uint8_t g_obuf[NOTD + 1][64] __attribute__((aligned(4)));
-static uint8_t g_oq[NOQ][4];                                      /* packets waiting for a transfer          */
-static uint32_t g_oq_r, g_oq_w;
+static struct ed g_ed_out[NOUT] __attribute__((aligned(16)));     /* MIDI out (Twister, E16), after the IN EDs */
+static struct td g_otd[NOUT][NOTD + 1] __attribute__((aligned(16))); /* MIDI out rings: NOTD + dummy          */
+static uint8_t g_obuf[NOUT][NOTD + 1][64] __attribute__((aligned(4)));
+static uint8_t g_oq[NOUT][NOQ][4];                                /* packets waiting for a transfer          */
+static uint32_t g_oq_r[NOUT], g_oq_w[NOUT];
 static struct {
-    int dev;                              /* the slot with MIDI out (the Twister), -1 none */
+    int dev;                              /* the slot with this MIDI out, -1 none          */
     int head, tail;                       /* oldest queued TD, the dummy                   */
     uint16_t mps;
     uint32_t packets, errors, drops;
-} g_out = {-1, 0, 0, 64, 0, 0, 0};
+} g_out[NOUT] = {{-1, 0, 0, 64, 0, 0, 0}, {-1, 0, 0, 64, 0, 0, 0}};
+static struct {                           /* the E16's SysEx coming in                      */
+    uint8_t b[E16_SXMAX];
+    int n, bad;
+    uint32_t whole, lost;
+} g_e16rx;
 static struct { uint32_t t; uint8_t b[4]; uint8_t dev; } g_ev[256]; /* events in arrival order            */
 static uint32_t g_ev_r, g_ev_w;
 
@@ -139,6 +151,7 @@ static struct {
 static struct dev {
     int used, on, hub;                    /* hub: its index in g_hub, else -1               */
     int twister;                          /* a Midi Fighter Twister: its own port           */
+    int e16;                              /* an OXI E16 (our firmware): its own port        */
     int parent, port;                     /* the hub it is on (-1: the root port), its port  */
     int lowspeed, bhead, btail;           /* bulk ring: oldest queued TD, the dummy at the tail */
     uint8_t addr, in_ep, out_ep, iface, cfg, cls, devcls;
@@ -290,14 +303,17 @@ static void dev_free(int di) {
     struct dev* d = &g_dev[di];
     if (d->on) {
         g_ed_bulk[di].ctrl |= ED_SKIP;
-        if (g_out.dev == di) {
-            g_ed_out.ctrl |= ED_SKIP;
-            g_out.dev = -1;
-        }
+        for (int o = 0; o < NOUT; ++o)
+            if (g_out[o].dev == di) {
+                g_ed_out[o].ctrl |= ED_SKIP;
+                g_out[o].dev = -1;
+            }
         d->on = 0;
         busy_wait(2);
         if (d->twister)
             twister_attach(0);
+        if (d->e16)
+            e16_attach(0);
     }
     if (d->hub >= 0)
         hub_free(d->hub);
@@ -463,21 +479,26 @@ static int enumerate(int di, int parent, int port, int lowspeed) {
         bulk_append(di);
     d->on = 1;
     d->twister = d->vid == TWISTER_VID && d->pid == TWISTER_PID;
-    if (d->twister && out_ep) { /* MIDI out to it: an empty ring, the queue cleared */
-        g_ed_out.ctrl = ED_SKIP;
+    d->e16 = d->vid == E16_VID && d->pid == E16_PID;
+    const int o = d->twister ? OUT_TWISTER : d->e16 ? OUT_E16 : -1;
+    if (o >= 0 && out_ep) { /* MIDI out to it: an empty ring, the queue cleared */
+        struct ed* oe = &g_ed_out[o];
+        oe->ctrl = ED_SKIP;
         busy_wait(2);
-        g_out.mps = out_mps >= 4 && out_mps <= 64 ? out_mps : 64;
-        g_ed_out.ctrl = ED_SKIP | (lowspeed ? ED_LOWSPEED : 0) | ((uint32_t)g_out.mps << 16) |
-                        ((uint32_t)(out_ep & 0xF) << 7) | (uint32_t)d->addr;
-        memset((void*)g_otd, 0, sizeof(g_otd));
-        g_ed_out.headp = ptr(&g_otd[0]);
-        g_ed_out.tailp = ptr(&g_otd[0]);
-        g_out.head = g_out.tail = 0;
-        g_oq_r = g_oq_w = 0;
-        g_out.dev = di;
+        g_out[o].mps = out_mps >= 4 && out_mps <= 64 ? out_mps : 64;
+        oe->ctrl = ED_SKIP | (lowspeed ? ED_LOWSPEED : 0) | ((uint32_t)g_out[o].mps << 16) |
+                   ((uint32_t)(out_ep & 0xF) << 7) | (uint32_t)d->addr;
+        memset((void*)g_otd[o], 0, sizeof(g_otd[o]));
+        oe->headp = ptr(&g_otd[o][0]);
+        oe->tailp = ptr(&g_otd[o][0]);
+        g_out[o].head = g_out[o].tail = 0;
+        g_oq_r[o] = g_oq_w[o] = 0;
+        g_out[o].dev = di;
         mb();
-        g_ed_out.ctrl &= ~ED_SKIP;
+        oe->ctrl &= ~ED_SKIP;
     }
+    if (d->e16)
+        g_e16rx.n = 0, g_e16rx.bad = 0;
     mb();
     ed->ctrl &= ~ED_SKIP;
     R(HC_CMDSTATUS) = CMD_BLF;
@@ -487,9 +508,11 @@ static int enumerate(int di, int parent, int port, int lowspeed) {
         printf("USB: ");
     printf("%04x:%04x \"%s\", MIDI in on EP%u (%s interface %u, %u-byte packets)%s\n", d->vid, d->pid, d->product,
            in_ep & 0xF, d->cls == 1 ? "MIDIStreaming" : "vendor", d->iface, d->in_mps,
-           d->twister ? ", its own port, MIDI out" : "");
+           o >= 0 && out_ep ? ", its own port, MIDI out" : o >= 0 ? ", its own port, NO MIDI out" : "");
     if (d->twister)
         twister_attach(1);
+    if (d->e16)
+        e16_attach(1);
     return 0;
 }
 
@@ -660,6 +683,30 @@ static void hub_poll(int h) {
     }
 }
 
+/* A SysEx packet from the E16 (CIN 4: three bytes on; 5, 6, 7: the end with 1, 2, 3 bytes): the
+   whole message, F0 .. F7, to fw/e16.c */
+static void e16_rx(const uint8_t* p, int cin) {
+    const int k = cin == 0x4 ? 3 : cin - 0x4;
+    for (int i = 1; i <= k; ++i) {
+        const uint8_t b = p[i];
+        if (b == 0xF0)
+            g_e16rx.n = 0, g_e16rx.bad = 0;
+        else if (!g_e16rx.n) /* not inside one: a single-byte common message (CIN 5), or a piece lost */
+            continue;
+        if (g_e16rx.n < E16_SXMAX)
+            g_e16rx.b[g_e16rx.n++] = b;
+        else
+            g_e16rx.bad = 1;
+        if (b == 0xF7) {
+            if (g_e16rx.bad)
+                ++g_e16rx.lost;
+            else
+                ++g_e16rx.whole, e16_sysex(g_e16rx.b, g_e16rx.n);
+            g_e16rx.n = 0;
+        }
+    }
+}
+
 /* One USB-MIDI event packet [cable << 4 | CIN, MIDI bytes] from device di that arrived at t.
    The CH345 (1a86:752d) sends a running-status message without its status byte (09 00 01 00
    after 09 94 00 00) and puts a clock that came inside it in a data slot (09 10 f8 00): the
@@ -671,6 +718,10 @@ static void event(int di, const uint8_t* p, uint32_t t) {
         printf("[usb %6lu.%lu ms  %02x %02x %02x %02x  dev %d]\n", (unsigned long)(t / 48),
                (unsigned long)(t % 48 * 10 / 48), p[0], p[1], p[2], p[3], di);
     uint8_t st = p[1], d1 = p[2], d2 = p[3];
+    if (d->e16 && cin >= 0x4 && cin <= 0x7) { /* its SysEx: 3 bytes a packet, the end 1..3 */
+        e16_rx(p, cin);
+        return;
+    }
     if (st >= 0xF8) { /* realtime, whatever the CIN */
         d1 = d2 = 0;
     } else if (cin >= 0x8 && cin <= 0xE) {
@@ -682,7 +733,7 @@ static void event(int di, const uint8_t* p, uint32_t t) {
             for (int i = 1; i < 4; ++i) {
                 if (p[i] >= 0xF8) {
                     ++d->msgs;
-                    if (!d->twister)
+                    if (!d->twister && !d->e16)
                         mapping_midi_at(p[i], 0, 0, t);
                 } else if (p[i] >= 0x80)
                     return;
@@ -705,26 +756,57 @@ static void event(int di, const uint8_t* p, uint32_t t) {
         twister_midi(st, d1, d2);
         return;
     }
+    if (d->e16) { /* its own port too (its clock and others ignored) */
+        if (st < 0xF0)
+            e16_midi(st, d1, d2);
+        return;
+    }
     if (g_midi_monitor == 1 && st != 0xF8)
         printf("[midi %02x %3u %3u  ch %u]\n", st, d1, d2, (st & 0xF) + 1); /* host/midimap_web.py reads it */
     mapping_midi_at(st, d1, d2, t);
 }
 
-/* ---- MIDI out (the Twister) ------------------------------------------------------------------ */
+/* ---- MIDI out (the Twister, the E16) ---------------------------------------------------------- */
+static inline int oq_room(int o) { return NOQ - (int)(g_oq_w[o] - g_oq_r[o]); }
+static inline void oq_put(int o, uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
+    uint8_t* q = g_oq[o][g_oq_w[o] & (NOQ - 1)];
+    q[0] = a, q[1] = b, q[2] = c, q[3] = d;
+    ++g_oq_w[o];
+}
+
 int usbh_twister_send(uint8_t st, uint8_t d1, uint8_t d2) {
-    if (g_out.dev < 0)
+    if (g_out[OUT_TWISTER].dev < 0)
         return 0;
-    if (g_oq_w - g_oq_r >= NOQ) {
-        ++g_out.drops;
+    if (oq_room(OUT_TWISTER) < 1) {
+        ++g_out[OUT_TWISTER].drops;
         return 0;
     }
-    uint8_t* q = g_oq[g_oq_w & (NOQ - 1)];
     const uint8_t cin = (st & 0xF0) >> 4; /* channel messages: CIN = the status's high nibble */
-    q[0] = cin, q[1] = st, q[2] = d1, q[3] = (cin == 0xC || cin == 0xD) ? 0 : d2;
-    ++g_oq_w;
+    oq_put(OUT_TWISTER, cin, st, d1, (cin == 0xC || cin == 0xD) ? 0 : d2);
     return 1;
 }
-int usbh_twister_ok(void) { return g_out.dev >= 0; }
+int usbh_twister_ok(void) { return g_out[OUT_TWISTER].dev >= 0; }
+
+/* a whole SysEx (F0 .. F7) to the E16, all of it queued or none: CIN 4 for three bytes on, the end
+   with CIN 5, 6, 7 for its last 1, 2, 3 bytes */
+int usbh_e16_sysex(const uint8_t* m, int n) {
+    const int o = OUT_E16;
+    if (g_out[o].dev < 0 || n < 2)
+        return 0;
+    if (oq_room(o) < (n + 2) / 3) {
+        ++g_out[o].drops;
+        return 0;
+    }
+    int i = 0;
+    for (; n - i > 3; i += 3)
+        oq_put(o, 0x4, m[i], m[i + 1], m[i + 2]);
+    const int k = n - i;
+    oq_put(o, (uint8_t)(0x4 + k), m[i], k > 1 ? m[i + 1] : 0, k > 2 ? m[i + 2] : 0);
+    return 1;
+}
+int usbh_e16_room(void) { return g_out[OUT_E16].dev < 0 ? 0 : oq_room(OUT_E16) * 3; }
+int usbh_e16_ok(void) { return g_out[OUT_E16].dev >= 0; }
+
 int usbh_devices(void) {
     int n = 0;
     if (g_u.state == ST_RUN)
@@ -735,39 +817,41 @@ int usbh_devices(void) {
 
 static inline int onext(int i) { return i == NOTD ? 0 : i + 1; }
 
-/* finished OUT transfers retired (one that failed dropped), waiting packets into free ones */
-static void out_service(void) {
-    const uint32_t h = g_ed_out.headp, hp = h & ~0xFu;
-    while (g_out.head != g_out.tail) {
-        const struct td* td = &g_otd[g_out.head];
+/* port o: finished OUT transfers retired (one that failed dropped), waiting packets into free ones */
+static void out_service(int o) {
+    struct ed* oe = &g_ed_out[o];
+    struct td* ring = g_otd[o];
+    const uint32_t h = oe->headp, hp = h & ~0xFu;
+    while (g_out[o].head != g_out[o].tail) {
+        const struct td* td = &ring[g_out[o].head];
         if (ptr(td) == hp) {
             if (!(h & 1))
                 break; /* the controller is on it */
-            ++g_out.errors; /* halted on it: drop it, go on with the next one */
-            g_out.head = onext(g_out.head);
-            g_ed_out.headp = ptr(&g_otd[g_out.head]) | (h & 2);
+            ++g_out[o].errors; /* halted on it: drop it, go on with the next one */
+            g_out[o].head = onext(g_out[o].head);
+            oe->headp = ptr(&ring[g_out[o].head]) | (h & 2);
             break;
         }
-        g_out.head = onext(g_out.head);
+        g_out[o].head = onext(g_out[o].head);
     }
     int queued = 0;
-    const int maxp = g_out.mps / 4 < 16 ? g_out.mps / 4 : 16;
-    while (onext(g_out.tail) != g_out.head && g_oq_r != g_oq_w) {
-        const int a = g_out.tail, n = onext(a);
-        uint8_t* b = g_obuf[a];
+    const int maxp = g_out[o].mps / 4 < 16 ? g_out[o].mps / 4 : 16;
+    while (onext(g_out[o].tail) != g_out[o].head && g_oq_r[o] != g_oq_w[o]) {
+        const int a = g_out[o].tail, n = onext(a);
+        uint8_t* b = g_obuf[o][a];
         int k = 0;
-        for (; k < maxp && g_oq_r != g_oq_w; ++k, ++g_oq_r)
-            memcpy(b + 4 * k, g_oq[g_oq_r & (NOQ - 1)], 4);
-        memset((void*)&g_otd[n], 0, sizeof(struct td));
-        struct td* td = &g_otd[a];
+        for (; k < maxp && g_oq_r[o] != g_oq_w[o]; ++k, ++g_oq_r[o])
+            memcpy(b + 4 * k, g_oq[o][g_oq_r[o] & (NOQ - 1)], 4);
+        memset((void*)&ring[n], 0, sizeof(struct td));
+        struct td* td = &ring[a];
         td->ctrl = TD_CC_NA | TD_OUT | TD_NOINT | TD_ROUND; /* toggle from the ED */
         td->cbp = ptr(b);
         td->be = ptr(b) + 4 * (uint32_t)k - 1;
-        td->next = ptr(&g_otd[n]);
+        td->next = ptr(&ring[n]);
         mb();
-        g_ed_out.tailp = ptr(&g_otd[n]);
-        g_out.tail = n;
-        g_out.packets += (uint32_t)k;
+        oe->tailp = ptr(&ring[n]);
+        g_out[o].tail = n;
+        g_out[o].packets += (uint32_t)k;
         queued = 1;
     }
     if (queued)
@@ -824,8 +908,9 @@ void usbh_service(void) {
         if (done > (int)d->ring_max)
             d->ring_max = (uint32_t)done;
     }
-    if (g_out.dev >= 0)
-        out_service();
+    for (int o = 0; o < NOUT; ++o)
+        if (g_out[o].dev >= 0)
+            out_service(o);
     R(HC_CMDSTATUS) = CMD_BLF; /* keep the bulk list going */
 }
 
@@ -849,12 +934,15 @@ void usbh_init(void) {
     memset((void*)g_ed_bulk, 0, sizeof(g_ed_bulk));
     memset((void*)g_ed_int, 0, sizeof(g_ed_int));
     g_ed_ctrl.ctrl = ED_SKIP;
-    memset((void*)&g_ed_out, 0, sizeof(g_ed_out));
-    g_ed_out.ctrl = ED_SKIP;
-    g_out.dev = -1;
+    memset((void*)g_ed_out, 0, sizeof(g_ed_out));
+    for (int o = 0; o < NOUT; ++o) {
+        g_ed_out[o].ctrl = ED_SKIP;
+        g_ed_out[o].next = o + 1 < NOUT ? ptr(&g_ed_out[o + 1]) : 0;
+        g_out[o].dev = -1;
+    }
     for (int i = 0; i < NDEV; ++i) {
         g_ed_bulk[i].ctrl = ED_SKIP;
-        g_ed_bulk[i].next = i + 1 < NDEV ? ptr(&g_ed_bulk[i + 1]) : ptr(&g_ed_out);
+        g_ed_bulk[i].next = i + 1 < NDEV ? ptr(&g_ed_bulk[i + 1]) : ptr(&g_ed_out[0]);
     }
     for (int i = 0; i < NHUB; ++i) {
         g_ed_int[i].ctrl = ED_SKIP;
@@ -1005,10 +1093,16 @@ static void dev_status(int di, int depth) {
             indent(ind + 2);
             printf("%lu x %s\n", (unsigned long)d->cc_count[c], g_cc_name[c]);
         }
-    if (d->twister) {
+    const int o = d->twister ? OUT_TWISTER : d->e16 ? OUT_E16 : -1;
+    if (o >= 0) {
         indent(ind + 2);
-        printf("its own port (twister); MIDI out: %lu packets, %lu failed transfers, %lu dropped (queue full)\n",
-               (unsigned long)g_out.packets, (unsigned long)g_out.errors, (unsigned long)g_out.drops);
+        printf("its own port (%s); MIDI out: %lu packets, %lu failed transfers, %lu dropped (queue full)\n",
+               d->twister ? "twister" : "e16", (unsigned long)g_out[o].packets, (unsigned long)g_out[o].errors,
+               (unsigned long)g_out[o].drops);
+    }
+    if (d->e16) {
+        indent(ind + 2);
+        printf("SysEx in: %lu whole, %lu too long\n", (unsigned long)g_e16rx.whole, (unsigned long)g_e16rx.lost);
     }
 }
 
@@ -1105,4 +1199,7 @@ void usbh_descriptors(void) {}
 void usbh_set_pull(int mode) { (void)mode; }
 void usbh_watch(int ms) { (void)ms; }
 void usbh_debug(void) {}
+int usbh_e16_sysex(const uint8_t* m, int n) { (void)m, (void)n; return 0; }
+int usbh_e16_room(void) { return 0; }
+int usbh_e16_ok(void) { return 0; }
 #endif

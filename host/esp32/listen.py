@@ -49,7 +49,7 @@ def frames(data):
 
 REASONS = {0: "unknown", 1: "power on", 2: "reset pin", 3: "restart", 4: "panic", 5: "interrupt watchdog",
            6: "task watchdog", 7: "watchdog", 9: "brownout"}
-WHERE = ["", "waiting", "mutex", "uart read", "cut_rx", "harm_rx", "harmony out", "cut due", "uart write", "hello"]
+WHERE = ["", "waiting", "mutex", "uart read", "cut_rx", "harm_rx", "harmony out", "cut due", "uart write", "hello", "gen_rx", "generators out"]
 
 
 def why(chan):

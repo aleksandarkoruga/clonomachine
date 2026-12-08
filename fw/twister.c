@@ -19,10 +19,12 @@
  * caught from 6 ticks away, held for 12 (pressed: 3). A stepped control takes 4 ticks a step (2
  * with more than 16 states, the cutter's long ones one a tick): the voices' and synth's choices,
  * the reverb's glide mode, the cutter's phrase bars, phrases per section, silences, sample
- * switch and preset (sent as the smallest CC value the ESP reads as that state). A tap on the
+ * switch and preset (sent as the smallest CC value the ESP reads as that state); a list steps
+ * only as far as it has something (fw/ctl.c ctl_steps: the voice's banks and its bank's samples,
+ * the scales, the tunings, the card's wavetable banks and a bank's tables). A tap on the
  * encoder (pressed and let go within 0.4 s, not turned) flips an on / off; a double tap sets the
- * default (the synth's and reverb's power-up values, a voice's centre; an LFO's destination slot:
- * the route removed). Controls without a parameter are dark. Every encoder has the instrument's colour; its brightness tells the parameter's type
+ * default (the synth's and reverb's power-up values, a voice's centre, the cutter's rhythm page at
+ * rest: Messiaen off; an LFO's destination slot: the route removed). Controls without a parameter are dark. Every encoder has the instrument's colour; its brightness tells the parameter's type
  * (TYPE_* below): volume blinks (250 ms half, 125 ms at the least), time breathes (the Twister's
  * own slow pulse), pitch is dim, the others nearly full. A stepped control's ring shows its
  * steps: with n of them (up to 16) state i fills (i + 1) / n of it (two: half or full). The rings
@@ -48,11 +50,11 @@
 
 #include "../include/sampler_regs.h"
 #include "../include/synth_params.h"
+#include "ctl.h"
 #include "engine.h"
 #include "esplink.h"
 #include "mapping.h"
 #include "midimap.h"
-#include "param_rules.h"
 #include "reverb.h"
 #include "slot.h"
 #include "synth.h"
@@ -60,23 +62,6 @@
 #include "usbh.h"
 
 #define NENC 64
-
-/* ---- the controls ------------------------------------------------------------------------------ */
-enum { TK_NONE, TK_SYN, TK_VOICE, TK_REV, TK_CUT, TK_SLOT };
-struct ctl {
-    uint8_t kind, id, voice; /* id: SP_*, MT_*, RK_*, the cutter's CC, an LFO; voice: VI = the instrument's,
-                                a slot's index (+ SLOT_AMT: its amount) */
-};
-#define VI 0xFF
-#define S(x) {TK_SYN, SP_##x, 0}
-#define V(x) {TK_VOICE, MT_##x, VI}
-#define VS(x, v) {TK_VOICE, MT_##x, v}
-#define R(x) {TK_REV, RK_##x, 0}
-#define C(n) {TK_CUT, n, 0}
-#define __ {TK_NONE, 0, 0}
-#define SLOT_AMT 16
-#define MD(n, j) {TK_SLOT, n, j}            /* LFO n's j-th destination */
-#define MA(n, j) {TK_SLOT, n, SLOT_AMT | j} /* and its amount */
 
 /* the pages: the E16's (fw/e16_layout.h), each parameter in one place only, the Machinedrum's
    live controls and presets left out */
@@ -103,50 +88,6 @@ static const struct inst {
 #define NINST ((int)(sizeof(g_inst) / sizeof(g_inst[0])))
 static uint8_t g_hue[NINST]; /* the colours in use: g_inst's, or set from the console (twister colour) */
 static uint8_t hue_of(int i) { return g_hue[i] ? g_hue[i] : g_inst[i].hue; }
-
-/* Parameter types, shown by the encoder's brightness whatever the instrument: volume (levels,
-   sends) blinks, time (lengths, envelope times, rates, glides) breathes, pitch (tuning) is
-   dim (twister pitch <17..47>). host/twister_layout.py reads these. */
-enum { TY_NONE, TY_VOLUME, TY_PITCH, TY_TIME, TY_NUM };
-static const uint8_t TYPE_VOLUME_SYN[] = {SP_VOLUME, SP_A_LEVEL, SP_B_LEVEL, SP_SUB_LEVEL, SP_NOISE_LEVEL, SP_FXSEND,
-                                          SP_HARMVEL};
-static const uint8_t TYPE_VOLUME_VOICE[] = {MT_VOLUME, MT_AMP, MT_FXSEND};
-static const uint8_t TYPE_VOLUME_REV[] = {RK_RETURN};
-static const uint8_t TYPE_PITCH_SYN[] = {SP_PITCH, SP_NOTEOFFSET, SP_BENDRANGE, SP_A_OCT, SP_A_SEMI, SP_A_FINE, SP_B_OCT,
-                                         SP_B_SEMI, SP_B_FINE, SP_SUB_OCT, SP_LIVETUNE, SP_SCALE, SP_TUNING, SP_ROOT,
-                                         SP_SCALEMAP, SP_HARMOCTAVE};
-static const uint8_t TYPE_PITCH_VOICE[] = {MT_PITCH, MT_RANDOMPITCH};
-static const uint8_t TYPE_TIME_SYN[] = {SP_PORTA, SP_ENV1A, SP_ENV1H, SP_ENV1D, SP_ENV1R, SP_ENV2A, SP_ENV2H, SP_ENV2D,
-                                        SP_ENV2R, SP_ENV3A, SP_ENV3H, SP_ENV3D, SP_ENV3R, SP_LIVEATTACK, SP_LIVELENGTH,
-                                        SP_LFO1RATE, SP_LFO1RISE, SP_LFO1DELAY, SP_LFO2RATE, SP_LFO2RISE, SP_LFO2DELAY,
-                                        SP_LFO3RATE, SP_LFO3RISE, SP_LFO3DELAY, SP_LFO4RATE, SP_LFO4RISE, SP_LFO4DELAY,
-                                        SP_HARMBEATS, SP_HARMPHRASE, SP_HARMGATE};
-static const uint8_t TYPE_TIME_VOICE[] = {MT_RATE, MT_GATE, MT_INTERVAL, MT_GRAINDUR};
-static const uint8_t TYPE_TIME_REV[] = {RK_DECAY, RK_GLIDE};
-static const uint8_t TYPE_TIME_CUT[] = {25, 26}; /* phrase bars, phrases per section */
-
-static int in_list(const uint8_t* l, int n, int id) {
-    for (int i = 0; i < n; ++i)
-        if (l[i] == id)
-            return 1;
-    return 0;
-}
-#define IN(l, id) in_list(l, (int)sizeof(l), id)
-
-static int type_of(int kind, int id) {
-    switch (kind) {
-    case TK_SYN:
-        return IN(TYPE_VOLUME_SYN, id) ? TY_VOLUME : IN(TYPE_PITCH_SYN, id) ? TY_PITCH : IN(TYPE_TIME_SYN, id) ? TY_TIME : 0;
-    case TK_VOICE:
-        return IN(TYPE_VOLUME_VOICE, id) ? TY_VOLUME : IN(TYPE_PITCH_VOICE, id) ? TY_PITCH
-               : IN(TYPE_TIME_VOICE, id) ? TY_TIME : 0;
-    case TK_REV: return IN(TYPE_VOLUME_REV, id) ? TY_VOLUME : IN(TYPE_TIME_REV, id) ? TY_TIME : 0;
-    case TK_CUT: return IN(TYPE_TIME_CUT, id) ? TY_TIME : 0;
-    default: return 0;
-    }
-}
-
-
 
 /* ---- state ---------------------------------------------------------------------------------- */
 /* ch 3 values: 17..47 the colour's brightness, 1..8 strobe, 10..16 pulse; ch 6: the ring's 65..95 */
@@ -187,206 +128,22 @@ static void cc_out(int ch, int cc, int v) { /* ch 1..16 */
     g_tw.sent += (uint32_t)usbh_twister_send((uint8_t)(0xB0 | ((ch - 1) & 15)), (uint8_t)(cc & 127), (uint8_t)(v & 127));
 }
 
-/* ---- the LFO banks' destination slots: the synth's eight routes by their source --------------- */
-_Static_assert(SP_MOD2SRC == SP_MOD1SRC + 3 && SP_MOD8AMT == SP_MOD1SRC + 23, "the routes' parameters in a row");
-#define RT(r, k) (SP_MOD1SRC + 3 * (r) + (k)) /* route r's source (k 0), destination (1), amount (2) */
-static int syn_int(int p) {
-    const double x = sy_natural_of(p, synth_knob_get(p));
-    return (int)(x + (x < 0 ? -0.5 : 0.5));
-}
-static void syn_int_set(int p, int v) { synth_knob_set(p, sy_knob_of(p, v)); }
-static int syn_int_hi(int p) { return (int)(sy_natural_of(p, 65536) + 0.5); }
-/* the j-th route from LFO n with a destination, -1 none */
-static int slot_route(int n, int j) {
-    for (int r = 0; r < 8; ++r)
-        if (syn_int(RT(r, 0)) == SYS_LFO1 + n - 1 && syn_int(RT(r, 1)) != 0 && j-- == 0)
-            return r;
-    return -1;
-}
-/* a route to take for a new one: an empty one, else one doing nothing (its amount 0); -1 none */
-static int free_route(void) {
-    for (int r = 0; r < 8; ++r)
-        if (syn_int(RT(r, 0)) == 0 || syn_int(RT(r, 1)) == 0)
-            return r;
-    for (int r = 0; r < 8; ++r) {
-        const double a = sy_natural_of(RT(r, 2), synth_knob_get(RT(r, 2)));
-        if (a > -1e-4 && a < 1e-4)
-            return r;
-    }
-    return -1;
-}
-static void clear_route(int r) {
-    syn_int_set(RT(r, 0), 0);
-    syn_int_set(RT(r, 1), 0);
-    synth_knob_set(RT(r, 2), sy_default_knob(RT(r, 2)));
-}
-
 /* encoder n's control for the instrument, the voice filled in, a slot with a route as that route's
    destination or amount; NULL none */
 static const struct ctl* ctl_of(int n, struct ctl* tmp) {
     const struct inst* in = &g_inst[g_tw.inst];
-    const struct ctl* c = &in->layout[n];
-    if (c->kind == TK_NONE)
-        return 0;
-    *tmp = *c;
-    if (tmp->voice == VI)
-        tmp->voice = in->voice;
-    if (tmp->kind == TK_VOICE && tmp->id == MT_CUTTER && tmp->voice != 0)
-        return 0; /* only voice 0 is the cutter's */
-    if ((tmp->kind == TK_SYN || tmp->kind == TK_SLOT) && !synth_present())
-        return 0;
-    if (tmp->kind == TK_CUT && !mapping_cutter_channel())
-        return 0;
-    if (tmp->kind == TK_SLOT) {
-        const int r = slot_route(tmp->id, tmp->voice & (SLOT_AMT - 1));
-        if (r >= 0) {
-            tmp->id = (uint8_t)RT(r, tmp->voice & SLOT_AMT ? 2 : 1);
-            tmp->kind = TK_SYN;
-            tmp->voice = 0;
-        } else if (tmp->voice & SLOT_AMT)
-            return 0; /* an empty slot's amount */
-    }
-    return tmp;
-}
-
-/* the cutter's CCs as the ESP reads them (esp/cutter/cutter.c; host/e16_sim.py esp_reads, tested
-   against it): a state of a stepped one (25 phrase bars 1..127, 26 phrases per section 1..8, 27
-   silences, 28 the sample switch, 30 the preset), else the value */
-static int cut_states(int cc) { return cc == 25 ? 127 : cc == 26 ? 8 : cc == 28 ? 2 : cc == 30 ? 7 : 128; }
-static int cut_reads(int cc, int v) {
-    switch (cc) {
-    case 25: return (v < 1 ? 1 : v) - 1;
-    case 26: return v * 7 / 127;
-    case 28: return v >= 64;
-    case 30: return v * 7 / 128;
-    default: return v;
-    }
-}
-static int cut_value(int cc, int st) { /* the smallest CC value read as state st */
-    for (int v = 0; v < 128; ++v)
-        if (cut_reads(cc, v) == st)
-            return v;
-    return 127;
-}
-
-static int syn_lo(int p) { return (int)(sy_natural_of(p, 0) + (sy_natural_of(p, 0) < 0 ? -0.5 : 0.5)); }
-
-/* stepped controls: their states (0: continuous) */
-static int states(const struct ctl* c) {
-    switch (c->kind) {
-    case TK_SYN:
-        if (!sy_param_is_int(c->id))
-            return 0;
-        {
-            const double hi = sy_natural_of(c->id, 65536);
-            return (int)(hi + (hi < 0 ? -0.5 : 0.5)) - syn_lo(c->id) + 1;
-        }
-    case TK_SLOT: return syn_int_hi(SP_MOD1DST) + 1; /* an empty slot: the destinations, none first */
-    case TK_VOICE: return mapping_slot_states(c->id);
-    case TK_REV: return reverb_knob_states(c->id);
-    case TK_CUT: return cut_states(c->id);
-    default: return 0;
-    }
-}
-
-/* the value: a state, or a position 0..65536 */
-static int32_t get(const struct ctl* c) {
-    switch (c->kind) {
-    case TK_SYN:
-        if (sy_param_is_int(c->id)) {
-            const double x = sy_natural_of(c->id, synth_knob_get(c->id));
-            return (int32_t)(x + (x < 0 ? -0.5 : 0.5)) - syn_lo(c->id);
-        }
-        return synth_knob_get(c->id);
-    case TK_VOICE: return mapping_slot_get(c->voice, c->id);
-    case TK_REV: {
-        const int n = reverb_knob_states(c->id);
-        const int32_t q = reverb_knob_q16_value(c->id);
-        return n ? (int32_t)(((int64_t)q * (n - 1) + 32768) >> 16) : q;
-    }
-    case TK_CUT: return cut_reads(c->id, esplink_cutter_cc(c->id) < 0 ? 64 : esplink_cutter_cc(c->id));
-    default: return 0; /* an empty slot: none */
-    }
-}
-
-static void set(const struct ctl* c, int32_t x) {
-    switch (c->kind) {
-    case TK_SYN:
-        if (sy_param_is_int(c->id))
-            synth_knob_set(c->id, sy_knob_of(c->id, syn_lo(c->id) + x));
-        else
-            synth_knob_set(c->id, x);
-        break;
-    case TK_VOICE: mapping_slot_set(c->voice, c->id, x); break;
-    case TK_REV: {
-        const int n = reverb_knob_states(c->id);
-        reverb_knob_q16(c->id, n ? (int32_t)(x * 65536 / (n - 1)) : x);
-        break;
-    }
-    case TK_CUT: {
-        const int ch = mapping_cutter_channel();
-        if (ch)
-            esplink_forward_midi((uint8_t)(0xB0 | (ch - 1)), c->id, (uint8_t)cut_value(c->id, (int)x));
-        break;
-    }
-    case TK_SLOT: { /* an empty slot turned up: a route from its LFO to that destination */
-        const int r = x > 0 ? free_route() : -1;
-        if (r >= 0) {
-            syn_int_set(RT(r, 2), 0);
-            syn_int_set(RT(r, 0), SYS_LFO1 + c->id - 1);
-            syn_int_set(RT(r, 1), (int)x);
-        }
-        break;
-    }
-    default: break;
-    }
-}
-
-/* a continuous control's detents (fw/param_rules.h) as positions inside the range, ascending */
-#define MAXDET 16
-static int detents(const struct ctl* c, int32_t* out) {
-    const int kind = c->kind == TK_SYN ? PR_SYN : c->kind == TK_VOICE ? PR_VOICE : c->kind == TK_REV ? PR_REV : -1;
-    if (kind < 0 || states(c))
-        return 0;
-    int n = 0;
-    for (int i = 0; i < PR_NDETENTS; ++i) {
-        const struct pr_detents* d = &PR_DETENTS[i];
-        if (d->kind != kind || d->id != c->id)
-            continue;
-        int32_t tempo[sizeof(PR_TEMPO_BAR) / sizeof(PR_TEMPO_BAR[0])];
-        const int32_t* v = d->v;
-        int np = d->n;
-        if (d->rule == PR_TEMPO) { /* note lengths at the tempo, in seconds */
-            const int64_t bar = g_bpm_milli ? (int64_t)240000 * 65536 / g_bpm_milli : 2 * 65536;
-            for (np = 0; np < (int)(sizeof(tempo) / sizeof(tempo[0])); ++np)
-                tempo[np] = (int32_t)((bar * PR_TEMPO_BAR[np]) >> 16);
-            v = tempo;
-        }
-        for (int k = 0; k < np; ++k) {
-            const int32_t pos = d->rule == PR_POSITIONS ? v[k]
-                                : kind == PR_SYN       ? sy_knob_of(c->id, v[k] / 65536.0)
-                                                       : mapping_slot_pos(c->voice, c->id, v[k]);
-            if (pos <= 0 || pos >= 65536 || n == MAXDET) /* none at the ends (they stop anyway) */
-                continue;
-            int j = n;
-            while (j > 0 && out[j - 1] > pos)
-                --j;
-            if (j > 0 && out[j - 1] == pos)
-                continue;
-            memmove(out + j + 1, out + j, (size_t)(n - j) * sizeof(*out));
-            out[j] = pos;
-            ++n;
-        }
-        break;
-    }
-    return n;
+    return ctl_resolve(&in->layout[n], in->voice, tmp);
 }
 
 /* the ring: a selector's state i of n (up to 16) fills (i + 1) / n of it, so its sections show;
    longer stepped ranges and continuous controls run from empty to full */
 static int ring_of(const struct ctl* c) {
-    const int n = states(c);
-    const int32_t x = get(c);
+    const int n = ctl_steps(c);
+    int32_t x = ctl_get(c);
+    if (n == 1)
+        return 127; /* the only one there is */
+    if (n > 1 && x > n - 1)
+        x = n - 1; /* past the library's last (the board plays that one) */
     if (n > 1 && n <= 16)
         return (int)(((x + 1) * 254 + n) / (2 * n));
     if (n > 1)
@@ -416,8 +173,8 @@ static void turn_ctl(int n, int d) {
     if (!c || !d)
         return;
     const int coarse = g_e[n].pressed;
-    const int ns = states(c);
-    if (ns) { /* stepped */
+    const int ns = ctl_steps(c);
+    if (ns) { /* stepped (as far as there is something to pick) */
         int steps;
         if (c->kind == TK_CUT && ns > 16) /* the cutter's long ranges: one a tick, 8 pressed */
             steps = coarse ? 8 * d : d;
@@ -434,18 +191,18 @@ static void turn_ctl(int n, int d) {
         }
         if (!steps)
             return;
-        int32_t x = get(c) + steps;
+        int32_t x = ctl_get(c) + steps;
         x = x < 0 ? 0 : x >= ns ? ns - 1 : x;
-        set(c, x);
+        ctl_set(c, x);
         const struct ctl* lay = &g_inst[g_tw.inst].layout[n];
         if (lay->kind == TK_SLOT && c->kind == TK_SYN && x == 0)
-            clear_route((c->id - SP_MOD1SRC) / 3); /* a slot's destination to none: the route is free */
+            ctl_clear_route((c->id - SP_MOD1SRC) / 3); /* a slot's destination to none: the route is free */
         return;
     }
     const int32_t step = 65536 / (coarse ? g_tw.coarse : g_tw.fine);
-    int32_t det[MAXDET];
-    const int nd = detents(c, det);
-    const int32_t rd = get(c);
+    int32_t det[CTL_MAXDET];
+    const int nd = ctl_detents(c, det);
+    const int32_t rd = ctl_get(c);
     int32_t pos = g_e[n].have && at(rd, g_e[n].rd) ? g_e[n].pos : rd;
     int32_t cen = -1; /* the detent it sits on */
     for (int i = 0; i < nd && cen < 0; ++i)
@@ -459,9 +216,9 @@ static void turn_ctl(int n, int d) {
         g_e[n].acc = (int16_t)(g_e[n].acc + d);
         if (g_e[n].acc < hold && g_e[n].acc > -hold) {
             if (!g_e[n].have || g_e[n].pos != cen) { /* on the detent exactly (a reading was near it) */
-                set(c, cen);
+                ctl_set(c, cen);
                 g_e[n].pos = cen;
-                g_e[n].rd = get(c);
+                g_e[n].rd = ctl_get(c);
                 g_e[n].have = 1;
             }
             return;
@@ -483,40 +240,18 @@ static void turn_ctl(int n, int d) {
         }
     }
     np = np < 0 ? 0 : np > 65536 ? 65536 : np;
-    set(c, np);
+    ctl_set(c, np);
     g_e[n].pos = np;
-    g_e[n].rd = get(c);
+    g_e[n].rd = ctl_get(c);
     g_e[n].have = 1;
 }
 
 /* ---- pushes: a tap flips an on / off, a double tap sets the default ----------------------------- */
 #define TAP_MAX (400 * 48)    /* samples: pressed no longer than this, not turned */
 #define DOUBLE_GAP (350 * 48) /* the second tap this soon after the first (as the E16's) */
-static int32_t voice_default(const struct ctl* c) { /* a voice's centre, -1 none */
-    switch (c->id) {
-    case MT_RATE: case MT_AMP: return mapping_slot_pos(c->voice, c->id, 65536);
-    case MT_PITCH: case MT_VOLUME: case MT_RANDOMPITCH: return mapping_slot_pos(c->voice, c->id, 0);
-    default: return -1;
-    }
-}
 static void to_default(int n) {
     struct ctl tmp;
-    const struct ctl* c = ctl_of(n, &tmp);
-    const struct ctl* lay = &g_inst[g_tw.inst].layout[n];
-    if (!c)
-        return;
-    if (lay->kind == TK_SLOT && c->kind == TK_SYN) {
-        const int r = (c->id - SP_MOD1SRC) / 3;
-        if (lay->voice & SLOT_AMT)
-            synth_knob_set(RT(r, 2), sy_default_knob(RT(r, 2))); /* the amount to 0 */
-        else
-            clear_route(r); /* the destination: the route removed */
-    } else if (c->kind == TK_SYN)
-        synth_knob_set(c->id, sy_default_knob(c->id));
-    else if (c->kind == TK_REV)
-        reverb_knob_q16(c->id, reverb_knob_default_q16(c->id));
-    else if (c->kind == TK_VOICE && voice_default(c) >= 0)
-        mapping_slot_set(c->voice, c->id, voice_default(c));
+    ctl_default(&g_inst[g_tw.inst].layout[n], ctl_of(n, &tmp));
     g_e[n].have = 0;
     g_e[n].acc = 0;
 }
@@ -530,8 +265,8 @@ static void tap(int n) {
     g_e[n].tap_at = t ? t : 1;
     struct ctl tmp;
     const struct ctl* c = ctl_of(n, &tmp);
-    if (c && c->kind != TK_SLOT && states(c) == 2)
-        set(c, !get(c));
+    if (c && c->kind != TK_SLOT && ctl_states(c) == 2)
+        ctl_set(c, !ctl_get(c));
 }
 
 /* ---- the encoders' look ----------------------------------------------------------------------- */
@@ -558,7 +293,7 @@ static void refresh(void) {
         if (c) {
             ring = ring_of(c);
             rb = RING_ON;
-            const int ty = type_of(c->kind, c->id);
+            const int ty = ctl_type(c->kind, c->id);
             if (c->kind == TK_SLOT)
                 br = BR_MIN; /* an empty destination slot */
             else if (ty == TY_VOLUME)

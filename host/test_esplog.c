@@ -5,8 +5,9 @@
  * With the board's own minimal vsnprintf (fw/libc_extra.c, renamed): a format it doesn't know
  * shifts the arguments after it, which glibc's would hide (a "%-2d" hung the board this way).
  *
- *   gcc -O2 -Wall -Iinclude -Dvsnprintf=fw_vsnprintf -Dsnprintf=fw_snprintf -Dmemcmp=fw_memcmp \
- *       -Dstrrchr=fw_strrchr -Datoi=fw_atoi -Dstrtok=fw_strtok -fno-builtin \
+ *   gcc -std=gnu17 -O2 -Wall -Iinclude -Dvsnprintf=fw_vsnprintf -Dsnprintf=fw_snprintf -Dmemcmp=fw_memcmp \
+ *       -Dstrrchr=fw_strrchr -Datoi=fw_atoi -Dstrtok=fw_strtok -Dsprintf=fw_sprintf -Dstrcat=fw_strcat \
+ *       -Datol=fw_atol -fno-builtin \
  *       host/test_esplog.c fw/esplog.c fw/libc_extra.c -o build/test_esplog && \
  *       build/test_esplog build/test_esplog.txt [pc ...] && host/esp32/crash_decode.py build/test_esplog.txt
  */
@@ -62,6 +63,11 @@ int main(int argc, char** argv) {
     check(!strcmp(t, "[7   |ab   |   cd|009]"), "the board's printf: '-' and '0' flags");
     const int k = snprintf(t, 4, "%lu", 123456789ul);
     check(k == 9 && !strcmp(t, "123"), "the board's printf: a truncated number ends (it looped)");
+    snprintf(t, sizeof(t), "[%.3s|%0*lu|%-*d|%.*s]", "abcdef", 4, 42ul, 3, 5, 2, "xyz");
+    check(!strcmp(t, "[abc|0042|5  |xy]"), "the board's printf: %.3s, * widths, %.*s (fw/e16.c)");
+    sprintf(t, "%s>%s", "sin", "tri");
+    strcat(t, "!");
+    check(!strcmp(t, "sin>tri!") && atol("-12") == -12, "the board's sprintf, strcat, atol (fw/e16.c)");
     const char* raw = strstr(text, "raw:");
     int same = raw != 0;
     if (raw) {

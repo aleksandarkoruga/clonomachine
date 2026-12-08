@@ -148,11 +148,18 @@ static struct st_item g_it[ST_MAX_ITEMS];
 static uint32_t g_syn_hash[SP_NUM], g_mt_hash[MT_NUM], g_rk_hash[RK_NUM];
 static uint32_t K_INST, K_BANK, K_CLOCK;
 
-/* Choices that grew: a knob position means another choice in the longer list, so records keep
-   these under a new key ("slot1#4": four models since the low-pass gate) and an older record's,
-   under the plain name, are read in their old range. */
+/* Ranges that grew: a knob position means another choice (or value) in the longer range, so
+   records keep these under a new key ("slot1#4": four models since the low-pass gate; the LFOs'
+   shapes to 11 and modes to 15 since the generators; the system routes' destinations to 73 since
+   the cutter's time page) and an older record's, under the plain name, are read in their old range
+   (all from 0). A range that grows again: a new key, the previous one as the old (one step back). */
 static const struct { int p, old_hi; const char* key; } g_grown[] = {
-    {SP_SLOT1, 2, "slot1#4"}, {SP_SLOT2, 2, "slot2#4"}, {SP_SLOT3, 2, "slot3#4"}, {SP_SLOT4, 2, "slot4#4"}};
+    {SP_SLOT1, 2, "slot1#4"}, {SP_SLOT2, 2, "slot2#4"}, {SP_SLOT3, 2, "slot3#4"}, {SP_SLOT4, 2, "slot4#4"},
+    {SP_LFO1SHAPE, 5, "lfo1Shape#12"}, {SP_LFO2SHAPE, 5, "lfo2Shape#12"}, {SP_LFO3SHAPE, 5, "lfo3Shape#12"},
+    {SP_LFO4SHAPE, 5, "lfo4Shape#12"}, {SP_LFO1MODE, 2, "lfo1Mode#16"}, {SP_LFO2MODE, 2, "lfo2Mode#16"},
+    {SP_LFO3MODE, 2, "lfo3Mode#16"}, {SP_LFO4MODE, 2, "lfo4Mode#16"},
+    {SP_SR1DST, 65, "sr1Dst#74"}, {SP_SR2DST, 65, "sr2Dst#74"}, {SP_SR3DST, 65, "sr3Dst#74"},
+    {SP_SR4DST, 65, "sr4Dst#74"}};
 #define N_GROWN ((int)(sizeof(g_grown) / sizeof(g_grown[0])))
 static uint32_t g_grown_old[N_GROWN];
 
@@ -176,10 +183,9 @@ static int gather(struct st_item* it) {
     if (synth_present())
         for (int p = 0; p < SP_NUM; ++p)
             ADD(ST_K_SYNTH, 0, g_syn_hash[p], synth_knob_get(p));
-    for (int s = 0; s < NUM_SLOTS; ++s)
+    for (int s = 0; s < NUM_SLOTS; ++s) /* each voice's cutter switch too (an older record has only voice 0's) */
         for (int t = 1; t < MT_NUM; ++t)
-            if (t != MT_CUTTER || s == 0)
-                ADD(ST_K_VOICE, s, g_mt_hash[t], mapping_slot_get(s, t));
+            ADD(ST_K_VOICE, s, g_mt_hash[t], mapping_slot_get(s, t));
     for (int k = 1; k < RK_NUM; ++k)
         ADD(ST_K_REVERB16, 0, g_rk_hash[k], reverb_knob_q16_value(k));
     for (int cc = 0; cc < 128; ++cc)
@@ -213,9 +219,10 @@ static void restore(const uint8_t* rec, int n) {
                     break;
                 }
             for (int g = 0; g < N_GROWN; ++g)
-                if (g_grown_old[g] == it.key && ns < SP_NUM) { /* an older record: its choice in the old range */
+                if (g_grown_old[g] == it.key && ns < SP_NUM) { /* an older record: its value in the old range */
                     const int c = (int)(((int64_t)it.val * g_grown[g].old_hi + 32768) >> 16);
-                    sp[ns] = g_grown[g].p, sk[ns++] = sy_knob_of(g_grown[g].p, c);
+                    sp[ns] = g_grown[g].p;
+                    sk[ns++] = sy_knob_of(g_grown[g].p, sy_param_is_int(g_grown[g].p) ? c : (double)it.val * g_grown[g].old_hi / 65536.0);
                     break;
                 }
             break;
@@ -257,7 +264,7 @@ static void restore(const uint8_t* rec, int n) {
     }
     synth_state_restore(ns, sp, sk);
     /* the voices: bank, then the sample, then the rest; the cutter switch last (it takes over
-       some of voice 0's controls) */
+       some of the voice's controls) */
     static const int first[] = {MT_BANK, MT_BUFNUM};
     for (int s = 0; s < NUM_SLOTS; ++s) {
         for (int f = 0; f < 2; ++f)

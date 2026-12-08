@@ -6,6 +6,8 @@ values, notes and a clock of its own. Nothing goes to the board.
 
   host/e16_sim.py [--card DIR] [port]    default 8716, then open http://127.0.0.1:8716/ in Brave
   host/e16_sim.py [--card DIR] --png DIR scripted scenes, each saved as a picture, and a sheet
+  host/e16_sim.py --board c [...]        the board's own E16 layer (fw/e16.c, built for the PC with
+                                         host/e16_board_pc.c around it) in place of the stand-in
 
 --card: a copy of the SD card (its drums/, melody/, wavetables/ folders): the voices' views show
 those samples, with transients found by the board's own detector (fw/transients.c), and the
@@ -30,6 +32,7 @@ import math
 import os
 import random
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -75,9 +78,29 @@ P = proto()
 
 TR_WRAP = r"""
 #include "transients.h"
+#include "reverb_ctl.h"
 static const int16_t* g_x;
 static int16_t get(void* c, uint32_t i) { (void)c; return g_x[i]; }
 int tr_array(const int16_t* x, uint32_t n, uint32_t* pos) { g_x = x; return tr_analyse(get, 0, n, TR_BINS, pos, 0); }
+/* the board's plate control (fw/reverb_ctl.c): its rails' lengths, as the board would send them */
+static struct rv_ctl g_rvc;
+static struct rv_regs g_rvo;
+static int g_rv_on;
+void rvw_params(int32_t time, int32_t decay, int32_t hf, int32_t rand1, int32_t wander, int32_t glide,
+                int32_t rand2, int glide_mode) {
+    const struct rv_params p = {.decay = decay, .time = time, .glide = glide, .hf_decay = hf, .rand1 = rand1,
+                                .rand2 = rand2, .wander = wander, .glide_mode = glide_mode};
+    if (!g_rv_on)
+        rv_init(&g_rvc, 48000, 12345, &p), g_rv_on = 1;
+    else
+        rv_set(&g_rvc, &p);
+}
+void rvw_blocks(int n, uint32_t* len) {
+    while (n-- > 0)
+        rv_block(&g_rvc, &g_rvo);
+    for (int r = 0; r < RV_RAILS; ++r)
+        len[r] = g_rvo.target[r];
+}
 """
 
 
@@ -91,8 +114,10 @@ def build_core():
     if not os.path.exists(wrap) or open(wrap).read() != TR_WRAP:
         with open(wrap, "w") as f:
             f.write(TR_WRAP)
-    srcs = [os.path.join(ROOT, "e16", "core", "ui.c"), os.path.join(ROOT, "fw", "transients.c"), wrap]
-    deps = srcs + [os.path.join(ROOT, p) for p in ("e16/core/ui.h", "e16/proto.h", "fw/transients.h")]
+    srcs = [os.path.join(ROOT, "e16", "core", "ui.c"), os.path.join(ROOT, "fw", "transients.c"),
+            os.path.join(ROOT, "fw", "reverb_ctl.c"), wrap]
+    deps = srcs + [os.path.join(ROOT, p) for p in ("e16/core/ui.h", "e16/proto.h", "fw/transients.h",
+                                                   "fw/reverb_ctl.h", "fw/dmath.h")]
     if not os.path.exists(so) or any(os.path.getmtime(d) > os.path.getmtime(so) for d in deps):
         san = ["-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if asan else []
         subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-shared", "-fPIC"] + san +
@@ -112,6 +137,8 @@ def build_core():
     lib.ui_haptic.restype = i
     lib.tr_array.argtypes = [ctypes.c_void_p, u32, ctypes.POINTER(u32)]
     lib.tr_array.restype = i
+    lib.rvw_params.argtypes = [ctypes.c_int32] * 7 + [i]
+    lib.rvw_blocks.argtypes = [i, ctypes.POINTER(u32)]
     return lib
 
 
@@ -144,6 +171,20 @@ def synth_table():
 
 NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 SHAPES = ["sine", "tri", "saw dn", "saw up", "square", "S&H"]
+GENS = ["markov", "walk", "chaos", "net", "1/f", "sieve"]  # shapes 6..11: esp/gen/gen.h GEN_*
+LFO_MODES = ["per note", "one cycle", "free"]
+
+
+def gen_modes(g):
+    """generator g's modes by name (esp/gen/gen.h; fw/synth_ctl.c sy_lfo_mode_states counts them)"""
+    return [[f"{n} states" for n in range(2, 17)], ["1st order", "2nd order"], ["logistic", "sine", "tent"],
+            ["4 neurons", "8 neurons", "16 neurons"], [f"{n} octaves" for n in range(4, 13)],
+            ["sm primes", "metric", "odd", "lg primes", "fibonacci"]][g]
+
+
+def shape_gen(x):
+    """the generator an LFO's shape (natural) plays, or None (a classic shape, fw/synth_ctl.c gen_config)"""
+    return min(5, int(x + 0.5) - 6) if x >= 5.5 else None
 
 
 def lists():
@@ -157,8 +198,11 @@ def lists():
     tab = lambda var: re.findall(r'^\s*\{"([^"]+)"', body(var), re.M)
     steps = {n: [int(x) for x in st.split(",")] for n, edo, st in
              re.findall(r'\{"([^"]+)",\s*(\d+),\s*\d+,\s*\{([^}]*)\}', body("g_scales")) if edo == "12"}
+    sr = tl.read("include/sysroute_list.h")
+    syssrc = re.findall(r"S\((\w+)\)", re.search(r"#define SR_SOURCES\(S\)(.*)", sr).group(1))
+    sysdst = ["none"] + re.findall(r'SRD\(\w, \d+, \w+, "([^"]+)"\)', sr)
     return {"warp": re.findall(r'"([^"]*)"', w), "src": src, "dst": dst, "scale": tab("g_scales"),
-            "tuning": tab("g_tunings"), "note": NOTES, "scale_steps": steps}
+            "tuning": tab("g_tunings"), "note": NOTES, "scale_steps": steps, "syssrc": syssrc, "sysdst": sysdst}
 
 
 def param_info():
@@ -171,7 +215,7 @@ def param_info():
         k, name, f, rng, det, desc = m.groups()
         pulse = f.endswith("~")
         f = f.rstrip("~")
-        rx = "^" + re.escape(name).replace("\\?", "[ab]").replace("\\#", r"\d") + "$"
+        rx = "^" + re.escape(name).replace("\\?", "[ab]").replace("\\#", r"(\d)") + "$"
         sim = None
         if rng and rng.strip("[] "):
             parts = rng.strip("[]").split()
@@ -211,6 +255,30 @@ def grid_label(name):
     return short(n[:1].lower() + n[1:])
 
 
+def route_src_short(name):
+    """a route's source in a ROUTES lane's block (4 characters): macro1 -> mac1"""
+    return {"none": "", "modwheel": "whl", "aftertouch": "aft"}.get(name, re.sub(r"^macro", "mac", name))[:4]
+
+
+SYS_TARGET = {"drums": "dr", "mel1": "m1", "mel2": "m2", "reverb": "rv", "cut": "ct"}
+
+
+def route_dst_short(name):
+    """a route's destination in a ROUTES lane (8 characters): a system one its target's two letters
+    and the control's grid label (drums randomPitch -> drRndPtc), a long synth one its oscillator's
+    letter and its grid label (aWarp2Amt -> aWr2Amt)"""
+    if name == "none":
+        return ""
+    if " " in name:
+        t, p = name.split(" ", 1)
+        g = grid_label(p)
+        return (SYS_TARGET.get(t, t[:2]) + g[:1].upper() + g[1:])[:8]
+    if len(name) <= 8:
+        return name
+    g = grid_label(name)
+    return (name[0] + g[:1].upper() + g[1:] if re.match(r"^[ab][A-Z]", name) else g)[:8]
+
+
 def display_name(name):
     """the name in words, without the category the page already says (harm, oscillator a / b):
     harmTrig -> trig, lfo2Rate -> lfo2 rate, aWarpAmt -> warp amt"""
@@ -224,6 +292,13 @@ def display_name(name):
 # ---- values as the one rule says (include/param_info.txt) ----
 
 # the stand-in's starting values where the range's low end would be odd (the board has its own)
+def reverb_defaults():
+    """RK name -> the board's default knob (0..127, fw/reverb.c k_default)"""
+    body = re.search(r"k_default\[RK_NUM\]\s*=\s*\{(.*?)\};", tl.read("fw/reverb.c"), re.S).group(1)
+    return {k: int(v) for k, v in re.findall(r"\[RK_(\w+)\]\s*=\s*(\d+)", body)}
+
+
+REVERB_DEFAULTS = reverb_defaults()
 STANDIN_DEFAULTS = {"gate": 1.0, "overlap": 4.0, "grainDur": 0.08, "prob": 1.0, "interval": 0.125,
                     "size": 0.02, "decay": 2.4, "damp": 0.3, "diffusion": 0.6, "return": 1.0, "glide": 0.3,
                     "spread": 1.0}
@@ -258,6 +333,8 @@ def value_text(f, x, res, L, neg=True):
         return ch[max(0, min(len(ch) - 1, int(round(x))))]
     if f.startswith("@"):
         if f == "@shape":
+            if shape_gen(x) is not None:
+                return GENS[shape_gen(x)]
             k = max(0.0, min(5.0, x))
             lo = int(k)
             if k - lo < 0.05 or lo == 5:
@@ -403,8 +480,14 @@ class Card:
                 self.files[folder] = sorted(f for f in os.listdir(d) if f.lower().endswith(".wav")) if os.path.isdir(d) else []
             d = os.path.join(path, "wavetables")
             if os.path.isdir(d):
-                tabs = [(int(m.group(1)), f) for f in os.listdir(d) for m in [re.match(r"(\d+)_.*\.wtl$", f)] if m]
-                self.tables = [f for _, f in sorted(tabs)]
+                # at its number, as the board's catalogue (fw/synth.c scan_tables): bank * 128 + table,
+                # None a gap in the numbers
+                tabs = {}
+                for f in sorted(os.listdir(d)):
+                    m = re.match(r"(\d+)_?.*\.wtl$", f, re.I)
+                    if m and int(m.group(1)) < 2048:
+                        tabs.setdefault(int(m.group(1)), f)
+                self.tables = [tabs.get(i) for i in range(max(tabs) + 1)] if tabs else []
 
     def count(self, folder):
         return len(self.files.get(folder, []))
@@ -471,7 +554,7 @@ class Card:
         if idx in self.tcache:
             return self.tcache[idx]
         out = None
-        if 0 <= idx < len(self.tables):
+        if 0 <= idx < len(self.tables) and self.tables[idx]:
             with open(os.path.join(self.path, "wavetables", self.tables[idx]), "rb") as f:
                 h = f.read(48)
                 if len(h) == 48 and h[:4] == b"SYWT":
@@ -494,11 +577,19 @@ def esp_reads(cc, v):
         return 1 + v * 7 // 127 - 1   # phrases per section 1..8, as the state 0..7
     if cc == 27:
         return v                      # silences per phrase, 127 no limit
-    if cc == 28:
-        return int(v >= 64)           # samples: the drum page's, or may switch
+    if cc in (28, 46, 62):
+        return int(v >= 64)           # samples: the drum page's, or may switch; the pages' switches
     if cc == 30:
         return v * 7 // 128           # the preset
-    return v                          # 16..24, 29: v / 127
+    if cc == 31:
+        return (v * 6 + 63) // 127    # complexity: lrintf(v * 6 / 127)
+    if cc == 32:
+        return v * 9 // 128           # the principles
+    if cc == 33:
+        return v * 15 // 128          # the cycle: free, next prime, the primes 5 .. 47
+    if cc in (48, 49):
+        return v * 15 // 127          # haunt distance, memory: 1 + v * 15 / 127 phrases, as the state
+    return v                          # 16..24, 29, 34, 47, 50 .. 58: v / 127 (50: (v - 64) / 63)
 
 
 # ---- one control as the stand-in keeps it ----
@@ -507,8 +598,48 @@ class Control:
     """a parameter: its value in Q16 (q, 0..65536) or its state (st) when it has a few, its
     natural value by the firmware's curve, its text by the rule, detents, its list"""
 
+    @property
+    def count(self):
+        """stepped: the states (0 continuous); an LFO's mode: its shape's (fw/twister.c states); a
+        list no further than there is something to pick (fw/ctl.c ctl_steps)"""
+        items = self.lfo_modes()
+        if items:
+            return len(items)
+        k = self.lib_count() if self._count else 0
+        return k if 0 < k < self._count else self._count
+
+    def lib_count(self):
+        """as fw/ctl.c ctl_steps: the card's wavetable banks and a bank's tables, a voice's samples
+        (the folder's here); 0 none known"""
+        X = self.X
+        card = getattr(X, "card", None)
+        if self.kind == "S" and self.id in ("A_BANK", "B_BANK", "A_TABLE", "B_TABLE") and card and card.tables:
+            n = len(card.tables)
+            nb = (n + 127) // 128
+            if self.id.endswith("BANK"):
+                return nb
+            bc = X.board.ctl_of("S", self.id[0] + "_BANK") if getattr(X, "board", None) else None
+            b = max(0, min(nb - 1, bc.st if bc else 0))
+            return min(128, n - b * 128)
+        if self.kind == "V" and self.id == "BUFNUM" and card and card.path:
+            return card.count("drums" if self.voice == 0 else "melody")
+        return 0
+
+    @count.setter
+    def count(self, n):
+        self._count = n
+
+    def lfo_modes(self):
+        """an LFO's mode: the names of its shape's modes now, else None"""
+        if self.fmt != "@lfomode" or not getattr(self.X, "board", None):
+            return None
+        sh = self.X.board.ctl_of("S", "LFO" + self.sname[3] + "SHAPE")
+        g = shape_gen(sh.natural()) if sh else None
+        return LFO_MODES if g is None else gen_modes(g)
+
     def __init__(self, c, voice, X):
         self.c, self.X = c, X
+        self._count, self.fmt = 0, ""
         lab = tl.label(c, voice, X.sp4, X.mt, X.rk)
         self.on = lab is not None
         self.name = lab[0] if lab else ""
@@ -525,8 +656,12 @@ class Control:
             X.rk.get(self.id, str(self.id).lower()) if k == "R" else str(self.id)
         self.sname = look
         self.fmt, self.pulse, self.sim, self.det, self.desc = "%", False, None, None, ""
+        self.desc_raw = ""  # a family's (env#, mod#) with the # (fw/e16_info.h: the board fills it in)
         for ik, rx, f, pulse, sim, det, desc in X.info:
-            if ik == self.kind and rx.match(look):
+            if ik == self.kind and (m := rx.match(look)):
+                self.desc_raw = desc
+                if m.groups():  # its number in the description
+                    desc = desc.replace("#", m.group(1))
                 self.fmt, self.pulse, self.sim, self.det, self.desc = f, pulse, sim, det, desc
                 break
         self.skind = None
@@ -551,6 +686,7 @@ class Control:
         self.src = m.group(1) + m.group(2) if m else None
         self.q, self.st, self.res = 0, 0, STEP
         self.at_detent, self.push_back = None, 0
+        self.turned_q, self.route_fresh = None, False  # fw/e16.c's g_enc (have, rd) and g_route_fresh
         self.set_default()
 
     # the curve
@@ -578,13 +714,19 @@ class Control:
         nums, curve = self.sim
         if len(nums) == 3:
             lo, mid, hi = nums
-            return lo + (mid - lo) * k * 2 if k < 0.5 else mid + (hi - mid) * (k - 0.5) * 2
+            m = self.tri_mid()
+            return lo + (mid - lo) * k / m if k < m else mid + (hi - mid) * (k - m) / (1 - m)
         lo, hi = nums
         if curve == "exp" and lo > 0:
             return lo * (hi / lo) ** k
         if curve == "cube":
             return lo + (hi - lo) * k ** 3
         return lo + k * (hi - lo)
+
+    def tri_mid(self):
+        """where a lo .. mid .. hi range has its middle: half way, a cutter CC's at 64 (the ESP's
+        centre: the forecast's "nothing"; fw/e16.c CUT_Q64)"""
+        return (64 * 65536 + 63) // 127 / 65536 if self.kind == "C" else 0.5
 
     def k_of(self, x):
         """the knob position (0..1) of a natural value"""
@@ -594,7 +736,8 @@ class Control:
             nums, kind = self.sim
             if len(nums) == 3:
                 lo, mid, hi = nums
-                return 0.5 * (x - lo) / (mid - lo) if x < mid else 0.5 + 0.5 * (x - mid) / (hi - mid)
+                m = self.tri_mid()
+                return m * (x - lo) / (mid - lo) if x < mid else m + (1 - m) * (x - mid) / (hi - mid)
             lo, hi = nums
             kind = {"exp": "SK_EXP", "cube": "SK_CUBE"}.get(kind, "SK_LIN")
         else:
@@ -613,14 +756,21 @@ class Control:
                 self.st = int(round(d - self.lo))
             else:
                 self.q = int(round(self.k_of(d) * 65536))
+        elif self.kind == "R" and self.id in REVERB_DEFAULTS:  # the board's (fw/reverb.c k_default, 7 bits)
+            self.q = (REVERB_DEFAULTS[self.id] * 65536 + 63) // 127
+            if self.count:
+                self.st = (self.q * (self.count - 1) + 32768) >> 16
         elif self.kind in ("V", "R") and self.sname in STANDIN_DEFAULTS:
             self.q = int(round(self.k_of(STANDIN_DEFAULTS[self.sname]) * 65536))
-        elif self.kind == "C" and self.id in (25, 26):  # the stand-in's cutter: 8 bars, 4 phrases
-            self.st = {25: 7, 26: 3}[self.id]
+        elif self.kind == "C" and self.id in (25, 26, 49, 46, 62):  # the ESP's cutter: 4 bars, 4
+            self.st = {25: 3, 26: 3, 49: 7, 46: 1, 62: 1}[self.id]   # phrases; memory 8 phrases (CC 64)
+            # and the rhythm and time pages on (fw/esplink.c esplink_cutter_default)
         elif self.count:
             self.st = 0
+        elif self.kind == "C" and (self.id == 34 or self.id >= 47 and self.id != 50):  # the rhythm and
+            self.q = 0                                    # time pages at rest, as the ESP's
         elif self.kind == "C":
-            self.q = 32768
+            self.q = (64 * 65536 + 63) // 127  # the centre as the board reads CC 64 (fw/e16.c reading)
         elif self.sim and len(self.sim[0]) == 3:
             self.q = int(round(self.k_of(self.sim[0][1]) * 65536))
         else:
@@ -631,11 +781,14 @@ class Control:
         self.res, self.at_detent = STEP, None
         if self.q in self.detents():
             self.at_detent = self.q
+        self.turned_q, self.route_fresh = None, False  # the next turn fresh, as after a double tap
 
     # what it reads
     def items(self):
         """the list's names, or None"""
         X = self.X
+        if self.lfo_modes():
+            return self.lfo_modes()
         if self.fmt.startswith("@") and self.fmt[1:] in X.L and self.fmt != "@shape":
             return X.L[self.fmt[1:]][: self.count]
         if self.fmt.startswith("{") and self.count >= 2:  # every choice by name (on/off is a switch)
@@ -649,7 +802,8 @@ class Control:
             out = []
             for j in range(self.count):
                 i = bank * 128 + j
-                out.append(re.sub(r"^\d+_|\.wtl$", "", X.card.tables[i]) if i < len(X.card.tables) else "-")
+                t = X.card.tables[i] if i < len(X.card.tables) else None
+                out.append(re.sub(r"^\d+_?|\.wtl$", "", t, flags=re.I) if t else str(j))  # a gap: its number
             return out
         return None
 
@@ -661,11 +815,19 @@ class Control:
         if self.fmt == "@src":
             names = self.items()
             return [i for i, n in enumerate(names) if n in ("none", "env1", "lfo1", "vel", "macro1", "modwheel")] or [0]
+        if self.fmt == "@syssrc":
+            names = self.items()
+            return [i for i, n in enumerate(names) if n in ("none", "lfo1", "macro1")] or [0]
+        if self.fmt == "@sysdst":  # each voice, the reverb, the cutter
+            names = self.items()
+            return [i for i, n in enumerate(names) if n == "none" or n.endswith(" rate") or n in
+                    ("reverb size", "cut energy")] or [0]
         return list(range(0, self.count, 8))
 
     def detents(self):
         """the detents as Q16 positions (continuous controls)"""
-        return sorted({q for q in (int(round(self.k_of(x) * 65536)) for x in self.detent_points()) if 0 <= q <= 65536})
+        return sorted({q for q in (int(round(self.k_of(x) * 65536)) for x in self.detent_points())
+                       if 0 < q < 65536})  # none at the ends, as the board's (fw/ctl.c ctl_detents): they stop anyway
 
     def detent_points(self):
         """the detents in natural units within the range (continuous controls; also the board's,
@@ -697,8 +859,9 @@ class Control:
         return sorted({x for x in pts if lo - 1e-9 <= x <= hi + 1e-9})
 
     def detent_name(self):
-        """the name of the detent it sits on, when the detent has one (tempo, bars)"""
-        if self.at_detent is None:
+        """the name of the detent it sits on (within 16, as the board's), when the detent has one
+        (tempo, bars)"""
+        if self.on_detent() is None:
             return None
         x = self.natural()
         if self.det == "tempo":
@@ -715,22 +878,28 @@ class Control:
         return bool(self.sim and self.sim[0][0] < 0)
 
     def text(self):
+        if self.lfo_modes():  # a classic shape reads 3.. as free (fw/synth_ctl.c classic_mode)
+            items = self.lfo_modes()
+            return items[max(0, min(len(items) - 1, self.st))][:P.TEXT_MAX]
         if self.count:
             items = self.items() if self.fmt == "n" else None  # a sample, a table: by name
             if items and self.st < len(items):
                 return items[self.st][:P.TEXT_MAX]
             return value_text(self.fmt, self.natural(), 1, self.X.L, self.can_neg())
-        x = self.natural()
+        p = self.on_detent()  # on a detent: its value exactly (as fw/e16.c's)
+        q = self.q if p is None else p
+        x = self.nat_at(q / 65536)
         name = self.detent_name()
         if name:
             if self.det == "tempo":
                 return f"{name} {x * 1000:.0f}ms"
             return name
         # turning: the digits one plain step shows; fine: the value as precisely as the board
-        # holds it (one 16-bit step)
-        k, r = self.q / 65536, (STEP if self.res == STEP else 1)
-        res = abs(self.nat_at(min(1.0, k + r / 65536)) - self.nat_at(k)) or \
-            abs(self.nat_at(k) - self.nat_at(max(0.0, k - r / 65536)))
+        # holds it (one 16-bit step); a cutter CC: one CC, all the ESP gets. The step up, or at
+        # the top the step down (whole 16-bit steps, as the board's)
+        r = 65536 // 127 if self.kind == "C" else int(STEP + 0.5) if self.res == STEP else 1
+        res = abs(self.nat_at((q + r) / 65536) - x) if q + r <= 65536 else 0
+        res = res or abs(x - self.nat_at(max(0, q - r) / 65536))
         if self.fmt == "dB" and self.kind == "S":  # a gain shown in dB
             g = max(x, 1e-6)
             return value_text("dB", 20 * math.log10(g) if g > 0.01 else -99, abs(20 * math.log10((g + res) / g)), self.X.L)
@@ -745,14 +914,36 @@ class Control:
         return int(round(self.q * 127 / 65536))
 
     def v14(self):
+        if self.count:  # a state: its place among the states now (an LFO's mode: its shape's)
+            return (self.st * 16383 + (self.count - 1) // 2) // (self.count - 1) if self.count > 1 else 0
         return int(round(self.q * 16383 / 65536))
 
+    def on_detent(self):
+        """the detent the value sits on (within 16 of it, as the board's), else None"""
+        return next((p for p in self.detents() if abs(self.q - p) <= 16), None) if not self.count else None
+
     def vflags(self):
-        return P.V_DETENT if self.at_detent is not None and self.at_detent == self.q else 0
+        return P.V_DETENT if self.on_detent() is not None else 0
 
     # the hands
-    def turn(self, d, fine):
-        """d steps (accelerated); fine: push + turn. Returns the ticks: 'detent', 'end'."""
+    def turn(self, d, fine, hold_fresh=True):
+        """d steps (accelerated); fine: push + turn. Returns the ticks: 'detent', 'end'.
+        A fresh turn (the first since the page came, a double tap, or the value moved otherwise) as
+        fw/e16.c's: on a detent if it sits on one (within 16), which then holds; not a route's amount
+        made here (it leaves 0 at once), nor with hold_fresh False (assigning)."""
+        if not self.count and (self.turned_q is None or self.q != self.turned_q):
+            p = self.on_detent() if hold_fresh and not self.route_fresh else None
+            self.at_detent, self.push_back = p, 0
+            if p is not None:
+                self.q = p
+        q0 = self.q
+        ev = self.step(d, fine)
+        if self.q != q0:
+            self.route_fresh = False
+        self.turned_q = None if self.count else self.q
+        return ev
+
+    def step(self, d, fine):
         ev = []
         if self.count:
             n = self.count
@@ -805,6 +996,27 @@ class RouteSlot:
         self.bipolar = self.part == "amt"
         self.count = len(X.L["dst"]) if self.part == "dst" else 0
         self.sim = self.det = None
+        self.enc_reset()
+
+    def enc_reset(self):
+        """the encoder's own turn state (fw/e16.c g_enc: its digits, fresh, a detent's hold), lent
+        to whichever route's amount the slot shows: a route that moves to another slot keeps its
+        value, not the digits or the hold of the encoder it left"""
+        self.res, self.turned_q, self.at_detent, self.push_back = STEP, None, None, 0
+
+    TURN_STATE = ("res", "turned_q", "at_detent", "push_back")
+
+    def lend(self, a, f):
+        """f() with the slot's turn state in the amount a, then back to the slot"""
+        own = [getattr(a, k) for k in self.TURN_STATE]
+        for k in self.TURN_STATE:
+            setattr(a, k, getattr(self, k))
+        try:
+            return f()
+        finally:
+            for k, v in zip(self.TURN_STATE, own):
+                setattr(self, k, getattr(a, k))
+                setattr(a, k, v)
 
     def route(self):
         si = self.X.L["src"].index(self.srcname)
@@ -846,7 +1058,9 @@ class RouteSlot:
 
     def text(self):
         t = self.target()
-        return t.text() if t is not None else "--"
+        if t is None:
+            return "--"
+        return self.lend(t, t.text) if self.part == "amt" else t.text()
 
     def v14(self):
         t = self.target()
@@ -865,7 +1079,9 @@ class RouteSlot:
 
 # ---- the stand-in board ----
 
-V_SAMPLE, V_ENV, V_XY, V_TABLE, V_LFO, V_HARM, V_CUT, V_DECAY = range(8)
+V_SAMPLE, V_ENV, V_XY, V_TABLE, V_LFO, V_HARM, V_CUT, V_PLATE, V_ROUTES = range(9)
+RB_ROUTES1, RB_ROUTES5, RB_MACROS, RB_SYS = range(4)  # the routes view's lanes (fw/e16.c RB_*)
+N_VIEWS = 9
 QUALITY = {(4, 7): "", (3, 7): "m", (3, 6): "dim", (4, 8): "+"}
 
 
@@ -885,9 +1101,10 @@ class Board:
         X.mt, X.rk = tl.names("mm_target_names"), tl.names("rk_names")
         X.info, X.L = param_info(), lists()
         X.card = Card(card_path, lib, background)
+        self.lib = lib
         X.bpm = 120.0
         self.lays, self.insts = e16_layouts()
-        self.tys = tl.types(tl.read("fw/twister.c"))
+        self.tys = tl.types(tl.read("fw/ctl.c"))
         self.ctl = {}    # key -> Control, one per parameter
         self.pages = []  # per instrument: pages of 16
         for name, r, g, b, voice, lay in self.insts:
@@ -910,11 +1127,15 @@ class Board:
         self.SHIFT = {enc: names.index(n) for enc, n in self.SHIFT_NAMES.items() if n in names}
         self.inst, self.page, self.pressed, self.shift = 0, 0, set(), False
         self.assign, self.pinned, self.touched, self.descs, self.shift_for = None, P.NO_VIEW, None, {}, None
-        self.view_ctx = {V_SAMPLE: 0, V_ENV: (1, P.NO_VIEW), V_TABLE: "a", V_LFO: 1}
+        self.view_ctx = {V_SAMPLE: 0, V_ENV: (1, P.NO_VIEW), V_TABLE: "a", V_LFO: 1, V_ROUTES: (0, None, 0)}
         self.ms, self.next_step, self.step, self.next_mark, self.bar = 0, 0, 0, 0, 0
+        self.live, self.next_live = None, 0  # the routes' lanes live: [(lo, hi)] since the last VLIVE
         self.sample_pending = None  # a sample view waiting for its file
         self.cells, self.chord = [0] * 16, ("", "")
         self.harm_step, self.synth_note = 0, -10 ** 9
+        self.score, self.score_next = [], None  # the harmony's last chords as notes (bass first), the next
+        self.rails, self.rv_ms, self.rv_frac, self.rv_dirty, self.next_plate = [960 << 20] * 16, 0, 0.0, True, 0
+        self.plate_t60 = (4.0, 1.0)
         self.rng = random.Random(7)
 
     def ctl_of(self, kind, ident, voice=None):
@@ -937,8 +1158,10 @@ class Board:
             return V_HARM
         if lay == "E_CUT":
             return V_CUT
-        if lay == "E_REV":
-            return V_DECAY if c.kind == "R" else P.NO_VIEW
+        if lay == "E_REV":  # the knobs and the sends: the plate
+            return V_PLATE
+        if lay == "E_ROUTES":  # the routes and the macros: the matrix
+            return V_ROUTES
         return P.NO_VIEW
 
     # ---- sending ----
@@ -1031,15 +1254,36 @@ class Board:
         if self.descs.get(i):
             self.sx(P.DESC, [0, i] + self.s(self.descs.pop(i), P.DESC_MAX))
 
+    def own_view(self):
+        """the page's own view: its first control's that has one, in that control's context (a page
+        without: the instrument's first page's)"""
+        for page in (self.shown(), self.pages[self.inst][0]):
+            for c in page:
+                if c.on and c.view != P.NO_VIEW:
+                    self.view_ctx_for(c, own=True)
+                    return c.view
+        return P.NO_VIEW
+
     def send_page(self):
         self.descs = {}
+        for c in self.ctl.values():  # a page shown afresh, as fw/e16.c's encoders: a detent's pushes
+            if isinstance(c, Control):  # start again, plain digits, the cutter's amounts where its CC is
+                c.push_back, c.res, c.turned_q = 0, STEP, None
+                if c.kind == "C" and not c.count:
+                    c.q = (c.cc_value() * 65536 + 63) // 127
+        for c in self.shown():  # the slots' encoders too
+            if isinstance(c, RouteSlot):
+                c.enc_reset()
         name, r, g, b = self.insts[self.inst][:4]
         pages = self.pages[self.inst]
-        self.sx(P.PAGE, [0, r, g, b] + self.s(f"{name}  {self.page + 1}/{len(pages)}", P.TITLE_MAX))
+        own = self.own_view()
+        self.sx(P.PAGE, [0, r, g, b] + self.s(f"{name}  {self.page + 1}/{len(pages)}", P.TITLE_MAX) + [own])
         if self.assign:
             self.send_title()
         for i, c in enumerate(self.shown()):
             self.ctl_msgs(i, c, fresh=True)
+        if own != P.NO_VIEW:
+            self.send_view(own)
         self.send_shift_page(full=self.shift_for != self.inst)
 
     def send_title(self):
@@ -1086,7 +1330,7 @@ class Board:
         self.shift_for = None
         self.sx(P.CONFIG, [80, 2, 15, 1])
         self.send_page()
-        for v in range(8):
+        for v in range(N_VIEWS):
             self.send_view(v)
         self.sx(P.SHOW, [self.pinned])
 
@@ -1238,7 +1482,7 @@ class Board:
             for t in range(1, 5):
                 model = self.ctl_of("S", f"SLOT{t}").st
                 labs.append(["LP", "BP", "HP", "notch"][self.ctl_of("S", f"SLOT{t}TYPE").st] if model == 0 else
-                            ["", "Moog", "TB-303"][model])
+                            ["", "Moog", "TB-303", "LPG"][min(model, 3)])
             x, y = self.ctl_of("S", "MORPHX").v14(), self.ctl_of("S", "MORPHY").v14()
             self.sx(P.VIEW, [v, P.K_XY, 0] + self.b14(x) + self.b14(y) + sum((self.s(l, 8) for l in labs), []))
         elif v == V_TABLE:
@@ -1259,19 +1503,28 @@ class Board:
             unit, per = self.lfo_period(n)
             self.sx(P.VIEW, [v, P.K_LFO] + self.s(f"lfo {n}", P.CAPTION_MAX) + self.b14(sh.v14()) + [unit] + self.b21(per)
                     + self.b14(bc.v14()))
-        elif v == V_HARM:
-            big, small = self.chord
-            self.sx(P.VIEW, [v, P.K_TEXT] + self.s("harmony (stand-in)", P.CAPTION_MAX) + self.s(big, 10) + self.s(small, 20))
+        elif v == V_HARM:  # the voices: the last chords and the next one, bass first
+            chords = self.score[-(P.SCORE_CHORDS - 1):] + ([self.score_next] if self.score_next else [])
+            m = min(P.SCORE_VOICES, max((len(c) for c in chords), default=0))
+            notes = sum(([max(0, min(127, x)) for x in c[:m]] + [0] * (m - len(c[:m])) for c in chords), [])
+            self.sx(P.VIEW, [v, P.K_SCORE] + self.s(self.chord[0], P.CAPTION_MAX) +
+                    [len(chords), m, P.SC_NEXT if self.score_next else 0] + notes)
         elif v == V_CUT:
             ph = self.ctl_of("C", 25).natural()
             self.sx(P.VIEW, [v, P.K_STEPS] + self.s(f"cutter  bar {self.bar % int(ph) + 1}/{int(ph)}", P.CAPTION_MAX) +
                     [16, 4] + self.cells)
-        elif v == V_DECAY:
-            lo = self.ctl_of("R", "DECAY").natural()
-            hi = lo / 1024 ** self.ctl_of("R", "DAMP").natural()
+        elif v == V_PLATE:
+            if self.rv_dirty:
+                self.plate_params()
+            lo, hi = self.plate_t60
             t = lambda s: f"{s:.1f}s" if s >= 1 else f"{s * 1000:.0f}ms"
-            self.sx(P.VIEW, [v, P.K_DECAY] + self.s(f"T60 {t(lo)} / {t(hi)}", P.CAPTION_MAX) +
-                    self.b14(lo * 250) + self.b14(hi * 250))
+            mean = sum(self.rails) / len(self.rails) / (1 << 20) / 48.0
+            shim = round(self.ctl_of("R", "SHIMMER").q * 127 / 65536)
+            self.sx(P.VIEW, [v, P.K_PLATE] + self.s(f"T60 {t(lo)}/{t(hi)} {mean:.0f}ms", P.CAPTION_MAX) +
+                    self.b14(lo * 250) + self.b14(hi * 250) + [shim] +
+                    sum((self.b14(max(1, r >> 22)) for r in self.rails), []))
+        elif v == V_ROUTES:
+            self.sx(P.VIEW, [v, P.K_ROUTES] + self.lanes())
 
     def set_detector(self, name):
         """the simulator page's choice of transients (not the board's: a comparison)"""
@@ -1286,20 +1539,135 @@ class Board:
         bank, buf = self.ctl_of("V", "BANK", voice).st, self.ctl_of("V", "BUFNUM", voice).st
         return self.X.card.sample(folder, bank * 128 + buf)
 
-    def view_for(self, c):
-        """the view's content follows the control touched"""
+    def view_ctx_for(self, c, own=False):
+        """the view's content follows the control touched (own: the page's own view, from its
+        first control: an envelope's view without a touched segment)"""
         v = c.view
         if v == V_SAMPLE:
             self.view_ctx[V_SAMPLE] = c.voice
         elif v == V_ENV:
             m = re.match(r"env(\d)([AHDSR])", c.sname)
-            self.view_ctx[V_ENV] = (int(m.group(1)), "AHDSR".index(m.group(2)))
+            self.view_ctx[V_ENV] = (int(m.group(1)), 0x7F if own else "AHDSR".index(m.group(2)))
         elif v == V_TABLE:
             self.view_ctx[V_TABLE] = c.sname[0]
         elif v == V_LFO:
             self.view_ctx[V_LFO] = int(c.sname[3])
-        if v != P.NO_VIEW:
-            self.send_view(v)
+        elif v == V_ROUTES:  # the lanes: routes 1-4, 5-8, the macros, the system routes (RB_*)
+            m = re.match(r"(mod|sr|macro)(\d)(Src|Dst|Amt)?$", c.sname or "")
+            if m:
+                n, part = int(m.group(2)), ["Src", "Dst", "Amt"].index(m.group(3)) if m.group(3) else P.RP_SRC
+                bank = RB_SYS if m.group(1) == "sr" else RB_MACROS if m.group(1) == "macro" else (n - 1) // 4
+                self.view_ctx[V_ROUTES] = (bank, None if own else (n - 1) % 4, part)
+
+    def view_for(self, c):
+        self.view_ctx_for(c)
+        if c.view != P.NO_VIEW:
+            self.send_view(c.view)
+
+    # ---- the routes as lanes, the plate's rails ----
+    def lane(self, bank, k):
+        """lane k of a bank (fw/e16.c lane_of): (source, its block's text, destination's text, the
+        amount, the source to read) -- a macro's lane what it moves: its first route's destination
+        (+ how many more) and amount"""
+        L = self.X.L
+        if bank == RB_SYS:
+            s, d, a = (self.ctl_of("S", f"SR{k + 1}{x}") for x in ("SRC", "DST", "AMT"))
+            src = L["syssrc"][s.st]
+            return src, route_src_short(src), route_dst_short(L["sysdst"][d.st]), a.natural(), d.st
+        if bank != RB_MACROS:
+            n, s, d, a = self.routes()[4 * bank + k]
+            src = L["src"][s.st]
+            return src, route_src_short(src), route_dst_short(L["dst"][d.st]), a.natural(), d.st
+        src = f"macro{k + 1}"
+        hits = [(L["dst"][d.st], a.natural()) for n, s, d, a in self.routes() if L["src"][s.st] == src and d.st]
+        hits += [(L["sysdst"][d.st], a.natural()) for s, d, a in
+                 ((self.ctl_of("S", f"SR{j}{x}") for x in ("SRC", "DST", "AMT")) for j in range(1, 5))
+                 if L["syssrc"][s.st] == src and d.st]
+        if not hits:
+            return src, route_src_short(src), "", 0.0, 0
+        dt = route_dst_short(hits[0][0])
+        if len(hits) > 1:
+            more = f"+{len(hits) - 1}"
+            dt = dt[:P.RL_DST_MAX - len(more)] + more
+        return src, route_src_short(src), dt, hits[0][1], 1
+
+    @staticmethod
+    def lane_pct(a):
+        return int(math.floor(abs(a) * 100 + 0.5)) * (1 if a >= 0 else -1)
+
+    def lanes(self):
+        """ROUTES's data (caption first): the bank's four lanes, the touched one"""
+        bank, sel, part = self.view_ctx[V_ROUTES]
+        out = self.s("", P.CAPTION_MAX) + [P.ROUTE_LANES, 127 if sel is None else sel, part]
+        for k in range(P.ROUTE_LANES):
+            src, st, dt, a, dst = self.lane(bank, k)
+            pct = self.lane_pct(a)
+            uni = not src.startswith("lfo")
+            rest = (126 if pct < 0 else 0) if uni else 63
+            fl = (P.RL_SRC if src != "none" else 0) | (P.RL_DST if dst else 0) | (0 if pct else P.RL_OFF)
+            out += [fl, rest] + self.s(st, P.RL_SRC_MAX) + self.s(f"{pct:+d}" if pct else "0", P.RL_AMT_MAX) + \
+                self.s(dt, P.RL_DST_MAX)
+        return out
+
+    def lane_pos(self, k):
+        """lane k's source now, 0..126 up the lane (upside down when its amount is negative)"""
+        bank = self.view_ctx[V_ROUTES][0]
+        src, _, _, a, _ = self.lane(bank, k)
+        if src == "none":
+            return 63
+        v = self.src_value(src, self.ms)
+        y = round(126 * v) if not src.startswith("lfo") else 63 + round(63 * v)
+        y = max(0, min(126, y))
+        return 126 - y if self.lane_pct(a) < 0 else y
+
+    def routes_shown(self):
+        return self.insts[self.inst][0] == "synth routes" or self.pinned == V_ROUTES
+
+    def live_tick(self, now):
+        """the lanes live (fw/e16.c live_read): a reading every 5 ms, the spans every 40"""
+        if not self.routes_shown():
+            return
+        if self.live is None or now - self.live_at >= 5:
+            ys = [self.lane_pos(k) for k in range(P.ROUTE_LANES)]
+            self.live = [(y, y) for y in ys] if self.live is None else \
+                [(min(lo, y), max(hi, y)) for (lo, hi), y in zip(self.live, ys)]
+            self.live_at = now
+        if now >= self.next_live:
+            self.next_live = now + 40
+            self.sx(P.VLIVE, [V_ROUTES, P.ROUTE_LANES] + sum((list(x) for x in self.live), []))
+            self.live = None
+
+    def plate_params(self):
+        """the reverb's knobs into the board's own plate control (fw/reverb.c params_from_knobs)"""
+        k = lambda rid: self.ctl_of("R", rid).q / 65536
+        decay = 0.1 * 300.0 ** k("DECAY")
+        hf = decay * 2.0 ** (-10.0 * k("DAMP"))
+        q = lambda x: int(x * 65536 + 0.5)
+        self.lib.rvw_params(q(1 - k("SIZE")), q(decay), q(hf), q(k("DIFFUSION")), q(0.1 * k("WANDER") ** 2),
+                            q(0.001 * 10000.0 ** k("GLIDE")), q(2 * k("SPREAD")), 1 if self.ctl_of("R", "GLIDEMODE").st else 0)
+        self.plate_t60 = (decay, min(hf, decay))
+        self.rv_dirty = False
+
+    def plate_shown(self):
+        return self.insts[self.inst][0] == "reverb" or self.pinned == V_PLATE
+
+    def plate_tick(self, now):
+        """the plate breathes: the board's control runs its blocks, the lengths go out ~10 times a second"""
+        if self.rv_dirty:
+            self.plate_params()
+        blocks = (now - self.rv_ms) * 48.0 / 256 + self.rv_frac if self.rv_ms else 1
+        self.rv_ms = now
+        n = int(blocks)
+        self.rv_frac = blocks - n
+        arr = (ctypes.c_uint32 * 16)()
+        self.lib.rvw_blocks(min(n, 400), arr)
+        self.rails = list(arr)
+        self.send_view(V_PLATE)
+
+    def plate_hit(self, send, level):
+        lv = round(127 * send * level)
+        if lv >= 1 and self.plate_shown():
+            self.sx(P.VHIT, [V_PLATE, min(127, lv)])
 
     # ---- the hands ----
     def from_e16(self, m):
@@ -1372,6 +1740,14 @@ class Board:
         if c.kind == "V" and c.id in ("BANK", "BUFNUM"):
             self.view_ctx[V_SAMPLE] = c.voice
             self.send_view(V_SAMPLE)
+            t = self.ctl_of("V", "BUFNUM", c.voice) if c.id == "BANK" else None
+            j = self.where(t) if t else None
+            if j is not None:  # the bank's samples: as many steps as it has (fw/e16.c after_change)
+                self.ctl_msgs(j, t)
+        if c.kind == "R":
+            self.rv_dirty = True
+        if isinstance(c, RouteSlot) or re.match(r"(mod|sr)\d(Src|Dst|Amt)$", name):
+            self.send_view(V_ROUTES)
         if c.kind == "S" and c.id in ("A_BANK", "B_BANK"):
             t = self.ctl_of("S", c.id[0] + "_TABLE")
             j = self.where(t)
@@ -1463,12 +1839,14 @@ class Board:
         s.q = round(s.st * 65536 / (s.count - 1))
         d.q = round(d.st * 65536 / (d.count - 1))
         a.set_default()
-        a.at_detent = None  # a new route: its amount moves from the first step
+        a.at_detent, a.route_fresh = None, True  # a new route: its amount moves from the first step
+        self.send_view(V_ROUTES)
 
     def clear_route(self, r):
         n, s, d, a = r
         s.st = d.st = s.q = d.q = 0
         a.set_default()
+        self.send_view(V_ROUTES)
 
     def slot_turn(self, slot, d, fine):
         r = slot.route()
@@ -1476,7 +1854,7 @@ class Board:
             if r is None:
                 self.sx(P.NOTE, [10] + self.s("pick a destination first", P.NOTE_MAX))
                 return []
-            return r[3].turn(d, fine)
+            return slot.lend(r[3], lambda: r[3].turn(d, fine))
         if r is None:  # an empty slot ("none", the list's start): turned up, a new route from this LFO
             if d < 0:
                 return ["end"]
@@ -1499,6 +1877,7 @@ class Board:
             self.clear_route(r)
         else:
             r[3].set_default()
+        slot.enc_reset()  # as fw/e16.c's double tap: the encoder fresh, plain digits
 
     def refresh_slots(self, changed=None):
         """the slots on the page shown (a route came, went or moved: their routes shift)"""
@@ -1539,10 +1918,10 @@ class Board:
                 return
             self.set_route(r, self.assign, self.X.L["dst"].index(c.sname))
             a = r[3]
-        elif a.at_detent is not None and a.q == a.at_detent and not a.push_back:
-            a.at_detent = None  # an existing route at 0 (the synth's patch has some): moves at once
-        self.tick_ev(i, a.turn(d, fine))
+        self.tick_ev(i, a.turn(d, fine, hold_fresh=False))  # an existing route at 0 (the synth's
+        # patch has some) moves at once too
         self.send_value(i, c)
+        self.send_view(V_ROUTES)
 
     def pick(self, enc):
         if enc in self.SHIFT:
@@ -1563,6 +1942,11 @@ class Board:
         if now >= self.next_mark:
             self.next_mark = now + 40
             self.send_marks()
+        if now >= self.next_plate:
+            self.next_plate = now + 100
+            if self.plate_shown():
+                self.plate_tick(now)
+        self.live_tick(now)
         if now < self.next_step:
             return
         step_ms = 60000 / self.X.bpm / 4
@@ -1604,6 +1988,7 @@ class Board:
         self.sx(P.FLASH, [1, voice, 90 if voice == 0 and self.cells[k] == 2 else 50])
         if voice == 0:
             self.sx(P.FLASH, [1, 8, 40])
+        self.plate_hit(self.ctl_of("V", "FXSEND", voice).q / 65536, 0.9 if voice == 0 and self.cells[k] == 2 else 0.6)
 
     def new_bar(self):
         """the cutter's bar: hits by density, off the beat by syncopation, cuts by energy"""
@@ -1621,32 +2006,257 @@ class Board:
         self.cells = cells
         self.send_view(V_CUT)
 
-    def new_chord(self):
+    PROG = [0, 5, 3, 4, 0, 3, 1, 4]
+
+    def chord_at(self, step, prev):
+        """(name, bass + upper voices as MIDI notes) of the progression's chord at step, the upper
+        voices led from prev's: each moves to the nearest chord tone not taken yet"""
         L = self.X.L
         scale = L["scale"][self.ctl_of("S", "SCALE").st] if self.ctl_of("S", "SCALE").st < len(L["scale"]) else "major"
         steps = L["scale_steps"].get(scale) or L["scale_steps"]["major"]
         if len(steps) < 7:
             steps = L["scale_steps"]["major"]
         root = self.ctl_of("S", "ROOT").st
-        phrase = max(1, int(self.ctl_of("S", "HARMPHRASE").natural()))
-        voices = int(self.ctl_of("S", "HARMVOICES").natural())
-        prog = [0, 5, 3, 4, 0, 3, 1, 4]
-        deg = prog[self.harm_step % len(prog)]
+        voices = max(2, min(P.SCORE_VOICES - 1, int(self.ctl_of("S", "HARMVOICES").natural())))
+        deg = self.PROG[step % len(self.PROG)]
         pc = [(steps[(deg + 2 * j) % 7] + 12 * ((deg + 2 * j) // 7)) for j in range(4)]
         q = QUALITY.get((pc[1] - pc[0], pc[2] - pc[0]), "")
         seventh = "maj7" if pc[3] - pc[0] == 11 and q == "" else "7" if pc[3] - pc[0] == 10 else ""
         name = NOTES[(root + pc[0]) % 12] + q + (seventh if voices >= 4 else "")
         octave = int(self.ctl_of("S", "HARMOCTAVE").natural()) + 2
-        self.chord = (name, f"bass {NOTES[(root + pc[0]) % 12]}{octave}  step {self.harm_step % phrase + 1}/{phrase}")
+        bass = 12 * (octave + 1) + (root + pc[0]) % 12
+        tones = [(root + x) % 12 for x in pc[:min(4, voices)]]
+        if prev is None or len(prev) - 1 != voices:  # close position from middle C up
+            up, n = [], 59
+            for j in range(voices):
+                t = tones[j % len(tones)]
+                n += 1
+                while n % 12 != t:
+                    n += 1
+                up.append(n)
+        else:
+            left, up = list(tones), []
+            for v in prev[1:]:
+                pool = left or tones
+                best = min((v + d for d in range(-6, 7) if (v + d) % 12 in pool), key=lambda x: (abs(x - v), x))
+                up.append(best)
+                if best % 12 in left:
+                    left.remove(best % 12)
+        return name, [bass] + up
+
+    def new_chord(self):
+        phrase = max(1, int(self.ctl_of("S", "HARMPHRASE").natural()))
+        prev = self.score[-1] if self.score else None
+        name, notes = self.chord_at(self.harm_step, prev)
+        self.score = (self.score + [notes])[-(P.SCORE_CHORDS - 1):]
+        self.score_next = self.chord_at(self.harm_step + 1, notes)[1]
+        octave = int(self.ctl_of("S", "HARMOCTAVE").natural()) + 2
+        self.chord = (f"{name} bass {NOTES[notes[0] % 12]}{octave} {self.harm_step % phrase + 1}/{phrase}", "")
         self.harm_step += 1
         self.synth_note = self.ms
         self.send_view(V_HARM)
         for enc in (3, 4, 5, 6, 7):  # harmony and the synth's
             self.sx(P.FLASH, [1, enc, 45])
+        self.plate_hit(self.ctl_of("S", "FXSEND").natural(), 0.5)
+
+
+# ---- the board's own E16 layer (fw/e16.c) on the PC ----
+
+BOARD_SRCS = ["host/e16_board_pc.c", "fw/ctl.c", "fw/synth_ctl.c", "fw/synth_filt_ctl.c", "fw/scales.c", "fw/reverb_ctl.c"]
+
+
+_BOARD_LOADS = [0]  # boards built in this process
+
+
+def build_board():
+    """fw/e16.c with the PC's stand-ins for the rest of the board around it (host/e16_board_pc.c)"""
+    os.makedirs(BUILD, exist_ok=True)
+    asan = os.environ.get("E16_SIM_ASAN") == "1"
+    so = os.path.join(BUILD, "libe16board_asan.so" if asan else "libe16board.so")
+    srcs = [os.path.join(ROOT, p) for p in BOARD_SRCS]
+    deps = srcs + [os.path.join(ROOT, "fw", f) for f in os.listdir(os.path.join(ROOT, "fw")) if f.endswith(".h")] + \
+        [os.path.join(ROOT, p) for p in ("fw/e16.c", "e16/proto.h", "include/synth_params.h", "include/sampler_regs.h",
+                                          "esp/gen/gen.h")]
+    if not os.path.exists(so) or any(os.path.getmtime(d) > os.path.getmtime(so) for d in deps):
+        san = ["-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if asan else []
+        subprocess.run(["gcc", "-std=gnu17", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
+                        "-DSAMPLER_N_SLOTS=3", "-shared", "-fPIC"] + san +
+                       ["-I", os.path.join(ROOT, "host", "test_stub"), "-I", os.path.join(ROOT, "include"),
+                        "-I", os.path.join(ROOT, "fw"), "-o", so] + srcs + ["-lm"], check=True)
+    path = so
+    if _BOARD_LOADS[0]:  # another board in this process: a copy of its own (fw/e16.c's statics, its clock)
+        path = os.path.join(BUILD, f"{os.path.basename(so)[:-3]}.{os.getpid()}.{_BOARD_LOADS[0]}.so")
+        shutil.copyfile(so, path)
+    _BOARD_LOADS[0] += 1
+    lib = ctypes.CDLL(path)
+    if path != so:
+        os.unlink(path)  # loaded: the file isn't needed
+    u32, i, i32 = ctypes.c_uint32, ctypes.c_int, ctypes.c_int32
+    u8p = ctypes.POINTER(ctypes.c_uint8)
+    lib.SEND = ctypes.CFUNCTYPE(i, u8p, i)
+    lib.SAMPLE = ctypes.CFUNCTYPE(i, i, i, ctypes.c_void_p, i, ctypes.POINTER(u32), u8p, ctypes.POINTER(ctypes.c_uint16), i)
+    lib.COUNT = ctypes.CFUNCTYPE(i, i)
+    lib.NAME = ctypes.CFUNCTYPE(i, i, i, ctypes.c_void_p, i)
+    lib.TNAME = ctypes.CFUNCTYPE(i, i, ctypes.c_void_p, i)
+    lib.TABLE = ctypes.CFUNCTYPE(i, i, ctypes.c_double, ctypes.c_void_p, i, ctypes.POINTER(i), ctypes.POINTER(i),
+                                 ctypes.POINTER(ctypes.c_int16))
+    lib.pc_callbacks.argtypes = [lib.SEND, lib.SAMPLE, lib.COUNT, lib.NAME, lib.TNAME, lib.TABLE]
+    lib.pc_tick.argtypes = [u32]
+    lib.pc_world.argtypes = [i, i]
+    lib.pc_set_bpm.argtypes = [u32]
+    lib.pc_voice.argtypes = [i, i, i32]
+    lib.pc_lib_counts.argtypes = [i, i]
+    lib.pc_tables.argtypes = [i]
+    lib.pc_set_room.argtypes = [i]
+    lib.pc_state.argtypes = [ctypes.POINTER(i32)]
+    lib.pc_inst_name.restype = ctypes.c_char_p
+    lib.pc_knob.restype = lib.pc_rev.restype = lib.pc_vs.restype = i32
+    lib.pc_vs.argtypes = [i, i]
+    for f in ("pc_sent", "pc_bytes", "pc_maxlen", "pc_cut_sent"):
+        getattr(lib, f).restype = u32
+    lib.e16_attach.argtypes = [i]
+    lib.reverb_knob_q16.argtypes = [i, i32]
+    lib.esplink_forward_midi.argtypes = [ctypes.c_uint8] * 3
+    lib.e16_midi.argtypes = [ctypes.c_uint8] * 3
+    lib.e16_sysex.argtypes = [u8p, i]
+    return lib
+
+
+def enum_index(prefix):
+    """MT_ / RK_ names -> their numbers (fw/midimap.h)"""
+    body = re.search(r"enum\s*\{\s*(" + prefix + r"_NONE.*?)\}", tl.read("fw/midimap.h"), re.S).group(1)
+    return {n: k for k, n in enumerate(re.findall(prefix + r"_(\w+)", body))}
+
+
+def mt_index():
+    return enum_index("MT")
+
+
+def cstr(buf, n, text):
+    b = text.encode("ascii", "replace")[:max(0, n - 1)] + b"\0"
+    ctypes.memmove(buf, b, len(b))
+
+
+class CBoard:
+    """the board's own E16 layer, fw/e16.c, built for the PC: the same messages to the E16 and the
+    same hands from it as on the board; around it host/e16_board_pc.c's stand-ins (the real synth
+    control, the voices' and reverb's knobs, the cutter's CCs, a clock with notes) and the Card's
+    samples and tables"""
+
+    def __init__(self, send, card_path, lib, background=False):
+        self.send = send
+        self.X = Ctx()
+        self.X.board = None
+        self.X.card = Card(card_path, lib, background)
+        self.c = c = build_board()
+        self.cbs = [c.SEND(self._send), c.SAMPLE(self._sample), c.COUNT(self._count), c.NAME(self._name),
+                    c.TNAME(self._tname), c.TABLE(self._table)]
+        c.pc_callbacks(*self.cbs)
+        c.pc_init()
+        c.pc_tables(len(self.X.card.tables))  # the catalogue's length (fw/ctl.c ctl_steps)
+        # the voices, the reverb and the cutter start where the stand-in's do (the synth: its own
+        # defaults, fw/synth_ctl.c's)
+        sb = Board(lambda m: None, None, lib)
+        mt, rk = mt_index(), enum_index("RK")
+        for ctl in sb.ctl.values():
+            if ctl.kind == "V" and ctl.id in mt:
+                c.pc_voice(ctl.voice, mt[ctl.id], ctl.st if ctl.count else int(ctl.q))
+            elif ctl.kind == "R" and ctl.id in rk:
+                c.reverb_knob_q16(rk[ctl.id], int(ctl.st * 65536 // (ctl.count - 1)) if ctl.count else int(ctl.q))
+            elif ctl.kind == "C":
+                c.esplink_forward_midi(0xB0 | 15, int(ctl.id), ctl.cc_value())
+        self.names = []
+        while c.pc_inst_name(len(self.names)):
+            self.names.append(c.pc_inst_name(len(self.names)).decode())
+        self.insts = [(n,) for n in self.names]  # what the scenes look up
+
+    # the callbacks
+    def _send(self, p, n):
+        self.send(bytes(p[:n]))
+        return 1
+
+    @staticmethod
+    def folder(voice):
+        return "drums" if voice == 0 else "melody"
+
+    def _sample(self, voice, idx, name, nname, ms, cols, tr, mx):
+        got = self.X.card.sample(self.folder(voice), idx)
+        if got is None:
+            return -1
+        nm, x, rate, pk, trs = got
+        cstr(name, nname, os.path.splitext(os.path.basename(nm))[0])
+        ms[0] = int(len(x) * 1000 / rate) if rate else 0
+        if not mx:
+            return 0
+        for k in range(128):
+            cols[k] = max(0, min(63, int(pk[k]) if k < len(pk) else 0))
+        n = min(mx, len(trs))
+        for k in range(n):
+            tr[k] = int(trs[k])
+        return n
+
+    def _count(self, voice):
+        return self.X.card.count(self.folder(voice))
+
+    def _name(self, voice, idx, buf, n):
+        nm = self.X.card.sample_name(self.folder(voice), idx) if self.X.card.path else None
+        if nm is None:  # no card: the stand-in's numbers
+            return 0
+        cstr(buf, n, nm)
+        return 1
+
+    def _tname(self, idx, buf, n):
+        if not self.X.card.path or not 0 <= idx < len(self.X.card.tables) or not self.X.card.tables[idx]:
+            # no card (or a gap): the number
+            return 0
+        cstr(buf, n, self.X.card.table(idx)[0])
+        return 1
+
+    def _table(self, idx, pos, name, nname, frame, frames, x128):
+        nm, fr = self.X.card.table(idx)
+        fi = max(0, min(len(fr) - 1, int(round(pos * (len(fr) - 1)))))
+        cstr(name, nname, nm)
+        frame[0], frames[0] = fi, len(fr)
+        for k in range(128):
+            x128[k] = int(fr[fi][k * 8])
+        return 1
+
+    # what host/e16_sim.py's Sim asks of a board
+    def hello(self):
+        self.c.e16_attach(1)
+
+    def tick(self, now):
+        self.c.pc_tick(now)
+
+    def from_e16(self, m):
+        if m and m[0] == 0xF0:
+            buf = (ctypes.c_uint8 * len(m))(*m)
+            self.c.e16_sysex(buf, len(m))
+        elif len(m) == 3:
+            self.c.e16_midi(*m)
+
+    def set_detector(self, name):
+        import onset_lab
+        if name in onset_lab.DETECTORS:
+            self.X.card.detector = name
+
+    def state(self):
+        o = (ctypes.c_int32 * 13)()
+        self.c.pc_state(o)
+        keys = ("inst", "page", "shift", "assign", "pinned", "pressed", "sent", "dropped", "errors", "hello",
+                "pages", "rx", "held")
+        return dict(zip(keys, list(o)))
+
+    def debug(self):
+        st = self.state()
+        return {"inst": self.names[st["inst"]], "page": st["page"] + 1, "assign": st["assign"] or None,
+                "pinned": st["pinned"], "shift": bool(st["shift"]),
+                "pressed": [i for i in range(16) if st["pressed"] >> i & 1], "board": "c",
+                "sent": st["sent"], "dropped": st["dropped"], "bad": st["errors"], "maxlen": self.c.pc_maxlen()}
 
 
 class Sim:
-    def __init__(self, card=None, virtual=False):
+    def __init__(self, card=None, virtual=False, board="py"):
         self.lib = build_core()
         self.lock = threading.RLock()
         self.out = []
@@ -1654,7 +2264,7 @@ class Sim:
         self.t0 = time.monotonic()
         self.cb = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int)(self._send)
         self.lib.ui_init(self.cb)
-        self.board = Board(self.to_e16, card, self.lib, background=not virtual)
+        self.board = (CBoard if board == "c" else Board)(self.to_e16, card, self.lib, background=not virtual)
         self.log, self.buzzed, self.moves = [], False, []
         self.lib.ui_usb(1, self.ms())
         self.board.hello()
@@ -1710,6 +2320,8 @@ class Sim:
         """the stand-in's state, for host/e16_page_test.py"""
         with self.lock:
             b = self.board
+            if isinstance(b, CBoard):
+                return dict(b.debug(), log=self.log, onsets=b.X.card.detector)
             return {"inst": b.insts[b.inst][0], "page": b.page + 1, "assign": b.assign, "pinned": b.pinned,
                     "shift": b.shift, "pressed": sorted(b.pressed), "log": self.log, "onsets": b.X.card.detector}
 
@@ -1813,10 +2425,10 @@ class Hands:
         self.wait(60)
 
 
-def scenes(out_dir, card):
+def scenes(out_dir, card, board="py"):
     """a few hands' moves, each scene a picture, and a sheet of them all"""
     os.makedirs(out_dir, exist_ok=True)
-    sim = Sim(card, virtual=True)
+    sim = Sim(card, virtual=True, board=board)
     h = Hands(sim)
     shots = []
 
@@ -1826,20 +2438,22 @@ def scenes(out_dir, card):
         shots.append(p)
 
     h.wait(600)
-    # drums: the sample, pinned
+    # drums: the page's own view (the sample), a control touched: its value and description
     h.shift_pick(0)
-    h.push(0, hold=700)  # long push on bufNum: the sample view stays
-    h.wait(2300)
-    shot("sample", "drums: the sample pinned (long push); transients, playhead")
-    h.turn(0, 1, 3, 90)
-    shot("sample_list", "drums: turning the sample: its list")
-    h.wait(1600)
-    # rate: detents
+    h.wait(2200)
+    shot("drums", "drums: the page's own view, the sample (transients, playhead); the labels below")
     h.turn(2, 1, 5, 40)
     h.turn(2, -1, 3, 40)
     h.wait(30)
-    shot("rate_detent", "drums: rate back on 1.00x: the detent (white tip)")
+    shot("rate_detent", "rate touched: its value tagged top right, its description at the foot (once)")
     h.fine(2, 1, 5, then=lambda: shot("fine", "push + turn: fine steps, more digits, the vernier dot"))
+    h.wait(1600)
+    h.turn(0, 1, 3, 90)
+    shot("sample_list", "turning the sample: its list over the view, the labels stay")
+    h.wait(1600)
+    h.push(0, hold=700)  # long push on bufNum: the sample view stays
+    h.wait(1700)
+    shot("pinned", "long push: the view pinned (Shift alone: off)")
     h.shift_tap()
     h.wait(1600)
     # synth filter+env: XY and envelope
@@ -1852,11 +2466,11 @@ def scenes(out_dir, card):
     h.turn(5, -1, 25, 25)
     shot("envelope", "synth filter+env page 2: envelope 2's decay, shaded")
     h.wait(1600)
-    # assign: long push on LFO 1, then the cutoff on the filter page
+    # assign: long push on LFO 1's first slot, then the cutoff on the filter page
     h.shift_pick(6)
-    h.push(1, hold=700)
+    h.push(8, hold=700)
     h.wait(100)
-    shot("assign_start", "long push on an LFO 1 control: assign")
+    shot("assign_start", "long push on an LFO 1 slot: assign")
     h.shift_pick(5)
     h.turn(0, 1, 18, 40)
     h.turn(4, -1, 10, 40)
@@ -1871,25 +2485,44 @@ def scenes(out_dir, card):
     h.turn(1, -1, 25, 30)
     h.wait(300)
     shot("lfo", "synth mod: LFO 1's shape, its phase; the rate ring pulses with it")
-    # harmony: the scale list
-    h.shift_pick(7)
+    # harmony: the voices
+    h.shift_pick(3)
+    h.wait(9000)
+    shot("harmony", "harmony: the voices chord by chord (the next one dotted), the bass below")
     h.turn(12, 1, 3, 90)
     shot("scale_list", "harmony: the scale, a list")
     h.wait(1700)
-    h.push(1, hold=700)
-    h.wait(1500)
-    shot("harmony", "harmony: its view pinned: the chord, the bass, the step")
-    h.shift_tap()
+    # routes: the matrix
+    h.shift_pick(7)
+    h.wait(1600)
+    shot("routes", "synth routes: a lane a route (its knobs' row): the source, its signal live, the amount, the destination")
+    h.turn(2, 1, 12, 40)
+    h.wait(60)
+    shot("route_touched", "a route's amount touched: inverted in its lane")
+    h.turn(6, 1, 30, 30)
+    h.turn(10, -1, 40, 30)
+    h.wait(4000)
+    shot("routes_live", "routes live: env2 on each chord, lfo1 onto pitch, lfo2 upside down onto aPos")
+    h.shift_pick(7, 15)
+    h.turn(0, 1, 1, 40)
+    h.turn(1, 1, 47, 40)
+    h.turn(2, 1, 14, 30)
+    h.wait(1600)
+    shot("system_routes", "system routes (page 4): lfo1 onto the reverb's decay (rvDecay)")
     # cutter
     h.shift_pick(8)
     h.turn(1, 1, 6, 60)
-    h.wait(900)
+    h.wait(1900)
     shot("cutter", "cutter: the bar's hits (accents tall, cuts short), the step")
-    # reverb
+    # reverb: the plate
     h.shift_pick(9)
+    h.turn(12, 1, 40, 20)
     h.turn(1, 1, 30, 30)
-    h.turn(2, 1, 20, 30)
-    shot("reverb", "reverb: decay of the lows (solid) and the highs (dotted)")
+    h.wait(2400)
+    shot("plate", "reverb: the plate's junctions where the rails' lengths put them; hits running, fading")
+    h.turn(9, 1, 50, 20)
+    h.wait(2400)
+    shot("plate_shimmer", "the shimmer up: climbers from the pickups")
     # oscillator A's table
     h.shift_pick(4)
     h.turn(7, 1, 40, 25)
@@ -1912,13 +2545,16 @@ def main():
     ap.add_argument("port", nargs="?", type=int, default=8716)
     ap.add_argument("--card", help="a copy of the SD card: its samples and tables in the views")
     ap.add_argument("--png", metavar="DIR", help="scripted scenes as pictures, and a sheet")
+    ap.add_argument("--board", choices=("py", "c"), default="py",
+                    help="py: the stand-in (this file's Board); c: the board's own E16 layer, fw/e16.c, built for "
+                         "the PC (host/e16_board_pc.c around it)")
     ap.add_argument("--onsets", default="flux",
                     help="whose transients the sample view shows: flux (what host/prepare_sd.cpp writes to "
                          "the card) or flux+kick (a candidate, host/onset_lab.py); the page can switch")
     a = ap.parse_args()
     if a.png:
-        return scenes(a.png, a.card)
-    sim = Sim(a.card)
+        return scenes(a.png, a.card, a.board)
+    sim = Sim(a.card, board=a.board)
     if a.onsets != "board":
         with sim.lock:
             sim.board.set_detector(a.onsets)

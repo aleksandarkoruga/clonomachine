@@ -10,6 +10,7 @@
 #include <system.h>
 
 #include "../include/sampler_events.h"
+#include "e16.h"
 #include "engine.h"
 #include "esplink.h"
 #include "leds.h"
@@ -20,6 +21,7 @@
 #include "synth_ctl.h"
 #include "synth_preset.h"
 #include "synth_wt.h"
+#include "sysroute.h"
 
 #ifdef CSR_SAMPLER_SYNTH_CMD_DATA_ADDR
 
@@ -689,9 +691,40 @@ static void harm_reset(int drop) {
         g_hm.pending = 0;
 }
 
+/* the generator LFOs: what the ESP has to know, after each tick */
+static void gen_service(void) {
+    struct smp_event e[SY_GEN_EVENTS];
+    const int n = sy_gen_events(&g_sy, e);
+    for (int i = 0; i < n; ++i)
+        esplink_event(&e[i]);
+}
+void synth_gen_tick(uint32_t step) {
+    if (g_on)
+        sy_gen_tick32(&g_sy, step);
+}
+
+/* the system routes (fw/sysroute.c): sr1..4, their sources now */
+static void sysroutes(void) {
+    struct sr_route r[SR_ROUTES];
+    int32_t v[9];
+    for (int i = 0; i < SR_ROUTES; ++i) {
+        r[i].src = (int)sy_natural_of(SP_SR1SRC + 3 * i, g_sy.knob[SP_SR1SRC + 3 * i]);
+        r[i].dst = (int)sy_natural_of(SP_SR1DST + 3 * i, g_sy.knob[SP_SR1DST + 3 * i]);
+        r[i].amt = sy_natural_q16(&g_sy, SP_SR1AMT + 3 * i);
+    }
+    v[0] = 0;
+    for (int l = 0; l < 4; ++l)
+        v[1 + l] = sy_lfo_global(&g_sy, l);
+    for (int m = 0; m < 4; ++m)
+        v[5 + m] = g_sy.knob[SP_MACRO1 + m];
+    sysroute_apply(r, v);
+}
+int synth_lfo_mode_states(int l) { return g_on ? sy_lfo_mode_states(&g_sy, l) : 3; }
+
 void synth_esp_state(void) {
     if (!g_on)
         return;
+    sy_gen_resend(&g_sy); /* the ESP (re)started: each generator's stream from its seed */
     esplink_syn_param(SP_SCALE, sy_natural_q16(&g_sy, SP_SCALE));
     for (int p = SP_HARMONY; p <= SP_HARMTRIG; ++p)
         esplink_syn_param(p, sy_natural_q16(&g_sy, p));
@@ -864,6 +897,9 @@ void synth_service(void) {
     if (now - g_tick_at > 4 * SY_TICK) /* fell behind (a long SD read): skip ahead */
         g_tick_at = now;
     sy_tick(&g_sy);
+    gen_service();
+    if ((g_sy.ticks & 3) == 0) /* ~190 Hz */
+        sysroutes();
     presets_service();
     tables_service();
     watch_service(now);
@@ -892,6 +928,20 @@ static void midi_knob(int p, int v) {
     set_knob(p, v * 65536 / 127);
 }
 
+/* a note on, and the pitch it sounds at to the E16's harmony view (its voice: the newest with it) */
+static void note_on(int note, int vel, int degree) {
+    sy_note_on(&g_sy, note, vel, degree);
+    if (!e16_attached())
+        return;
+    for (int i = 0; i < SY_VOICES; ++i) {
+        const struct sy_voice* v = &g_sy.v[i];
+        if (v->active && v->gate && v->note == note && v->degree == (degree != 0) && v->age == 0) {
+            e16_synth_note((v->target + 32768) >> 16, vel);
+            return;
+        }
+    }
+}
+
 void synth_midi(const struct mm_synth* pg, uint8_t st, uint8_t d1, uint8_t d2) {
     if (!g_on)
         return;
@@ -902,7 +952,7 @@ void synth_midi(const struct mm_synth* pg, uint8_t st, uint8_t d1, uint8_t d2) {
         if (harmony_mode() == 1) /* the harmony generator plays the voices */
             break;
         if (d2) {
-            sy_note_on(&g_sy, d1, d2, 0);
+            note_on(d1, d2, 0);
             break;
         }
         /* fall through: velocity 0 = note off */
@@ -946,9 +996,11 @@ void synth_event(const struct smp_event* e) {
         return;
     if (e->type == EV_SYN_NOTE) {
         if (e->b)
-            sy_note_on(&g_sy, e->a, e->b, 1);
+            note_on(e->a, e->b, 1);
         else
             sy_note_off(&g_sy, e->a, 1);
+    } else if (e->type == EV_GEN) {
+        sy_gen_in(&g_sy, e->chan, e->b, e->value);
     } else if (e->type == EV_SYN_PARAM && e->a < SP_NUM) {
         sy_set_natural(&g_sy, e->a, e->value);
         after_param(e->a);
@@ -1053,10 +1105,20 @@ void synth_console(int argc, char** argv) {
              "<param> <value> | reg <hex> <hex>\n"
              "      presets | save <n> [name] | load <n> | delete <n> | dump (every parameter, full precision) | table <a|b> <name>\n"
              "      keep (the patch over A or B by the morph) | undo (the last keep)\n"
-             "      watch <1|0> (the parameters that change, as W name value)");
+             "      watch <1|0> (the parameters that change, as W name value) | routes (the system routes)");
         return;
     }
     const char* c = argv[1];
+    if (!strcmp(c, "routes")) { /* the system routes */
+        for (int i = 0; i < SR_ROUTES; ++i) {
+            const int sr = (int)sy_natural_of(SP_SR1SRC + 3 * i, g_sy.knob[SP_SR1SRC + 3 * i]);
+            const int d = (int)sy_natural_of(SP_SR1DST + 3 * i, g_sy.knob[SP_SR1DST + 3 * i]);
+            const int a = (int)((int64_t)sy_natural_q16(&g_sy, SP_SR1AMT + 3 * i) * 100 / 65536);
+            printf("sr%d: %s -> %s, %+d %%\n", i + 1, sysroute_source_name(sr), sysroute_dest_name(d), a);
+        }
+        sysroute_status();
+        return;
+    }
     if (!strcmp(c, "tables")) {
         if (g_builtin)
             for (int i = 0; i < g_nbi; ++i)
@@ -1170,6 +1232,63 @@ void synth_console(int argc, char** argv) {
     }
 }
 
+/* ---- the E16's views (fw/e16_board.c) ---------------------------------------------------------- */
+int synth_table_count(void) { return g_on ? (g_builtin ? g_nbi : g_ncat) : 0; }
+const char* synth_table_name(int idx) {
+    if (g_builtin)
+        return idx >= 0 && idx < g_nbi ? g_bi[idx].name : 0;
+    return idx >= 0 && idx < g_ncat && g_cat[idx].name[0] ? g_cat[idx].name : 0;
+}
+/* oscillator o's table now: its name, the frame its position plays, 128 of the frame's samples
+   (every 8th of mip level 1); 0 when it has none */
+int synth_table_view(int o, char* name, int nname, int* frame, int* frames, int16_t* x128) {
+    if (!g_on)
+        return 0;
+    const struct sy_table* T = 0;
+    if (g_builtin) {
+        const int i = iparam(o ? SP_B_TABLE : SP_A_TABLE);
+        T = i >= 0 && i < g_nbi ? &g_bi[i] : 0;
+    } else
+        for (int r = 0; r < WT_REGIONS; ++r)
+            if (g_want[o] >= 0 && g_reg[r].entry == g_want[o])
+                T = &g_reg[r].T;
+    if (!T || !T->frames)
+        return 0;
+    const double pos = sy_natural_of(o ? SP_B_POS : SP_A_POS, g_sy.knob[o ? SP_B_POS : SP_A_POS]);
+    int f = (int)(pos * (T->frames - 1) + 0.5);
+    f = f < 0 ? 0 : f >= T->frames ? T->frames - 1 : f;
+    const int16_t* x = wptr(T->lvl[1] + (uint32_t)f * (uint32_t)wt_level_size(1));
+    const int step = wt_level_size(1) / 128;
+    for (int k = 0; k < 128; ++k)
+        x128[k] = x[k * step];
+    snprintf(name, (size_t)nname, "%s", T->name);
+    *frame = f, *frames = T->frames;
+    return 1;
+}
+
+/* a mod source's value now for the E16 (a modulation's dot, the routes' lanes): the LFOs' free
+   running copies (the system routes'), the macros, the wheel and aftertouch; the envelopes,
+   velocity, note and random draw of the newest voice sounding (0 with none); -65536..65536 */
+int32_t synth_source_value(int src) {
+    if (!g_on)
+        return 0;
+    if (src >= SYS_LFO1 && src <= SYS_LFO4)
+        return sy_lfo_global(&g_sy, src - SYS_LFO1);
+    if (src >= SYS_MACRO1 && src <= SYS_MACRO4)
+        return g_sy.knob[SP_MACRO1 + src - SYS_MACRO1];
+    if (src == SYS_MODWHEEL || src == SYS_AFTERTOUCH)
+        return g_sy.knob[src == SYS_MODWHEEL ? SP_MODWHEEL : SP_AFTERTOUCH];
+    const struct sy_voice* v = 0;
+    for (int k = 0; k < SY_VOICES; ++k)
+        if (g_sy.v[k].active && (!v || g_sy.v[k].age < v->age))
+            v = &g_sy.v[k];
+    if (!v)
+        return 0;
+    if (src >= SYS_ENV1 && src <= SYS_ENV3)
+        return v->env[src - SYS_ENV1].v >> 8;
+    return src == SYS_VEL ? v->vel : src == SYS_NOTE ? v->note * 65536 / 127 : src == SYS_RAND ? v->rnd : 0;
+}
+
 #else /* no synth in the gateware */
 
 int synth_present(void) { return 0; }
@@ -1185,7 +1304,16 @@ void synth_harm_tick(uint32_t step) { (void)step; }
 void synth_harm_transport(void) {}
 void synth_console(int argc, char** argv) { (void)argc, (void)argv; puts("synth: not in this gateware"); }
 void synth_esp_state(void) {}
+void synth_gen_tick(uint32_t step) { (void)step; }
+int synth_lfo_mode_states(int l) { (void)l; return 3; }
 int synth_keep(void) { return -1; }
 int synth_undo(void) { return -1; }
+int32_t synth_source_value(int src) { (void)src; return 0; }
+const char* synth_table_name(int idx) { (void)idx; return 0; }
+int synth_table_count(void) { return 0; }
+int synth_table_view(int o, char* name, int nname, int* frame, int* frames, int16_t* x128) {
+    (void)o, (void)name, (void)nname, (void)frame, (void)frames, (void)x128;
+    return 0;
+}
 
 #endif

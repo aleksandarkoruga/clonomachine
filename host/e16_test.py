@@ -15,6 +15,7 @@ A failure in the core (e16/core/ui.c) is a firmware bug; in host/e16_sim.py's Bo
 stand-in, which is the prototype of the board's E16 layer.
 """
 import argparse
+import math
 import os
 import random
 import re
@@ -80,27 +81,55 @@ class Screen:
                     best, best_score = s, score
         return " ".join(best.replace("\0", "?").split()).strip("?").strip()
 
+    # The upper half: a view with inverted tags over it (the title or caption at the top left, the
+    # value at the top right, the ribbon or a status line at the foot); with no view at all, the
+    # title, the description and the value large, as plain text.
+    def glyph_at(self, page, x, inv=True):
+        if x < 0 or x + 5 > 128:
+            return None
+        return GLYPHS.get(tuple(self.col(page, x + j, 1, inv) for j in range(5)))
+
+    def left_tag(self, page=0):
+        """an inverted tag drawn from column 1 (the title, a mode, a view's caption)"""
+        out, x = "", 1
+        while (g := self.glyph_at(page, x)) is not None:
+            out, x = out + g, x + 5
+        return " ".join(out.split())
+
+    def right_tag(self, page=0):
+        """an inverted tag ending at the right edge (the touched value)"""
+        out, x = "", 123
+        while (g := self.glyph_at(page, x)) is not None:
+            out, x = g + out, x - 5
+        return " ".join(out.split())
+
+    def plain_top(self):
+        """the upper half drawn without a view (row 0 the title, plain)"""
+        return not self.inverted(0, 0, 40) and not self.inverted(3)
+
     def title(self):
-        return self.text(0)
+        return self.left_tag() or self.text(0)
 
     def line(self):
-        return self.text(1)
+        """the description: the ribbon at the view's foot, else (no view) the second line"""
+        return self.text(3, inv=True) if self.inverted(3) else self.text(1)
 
     def value(self):
-        return self.text(2, scale=2)
+        return self.right_tag() or self.text(2, scale=2)
 
     def note(self):
-        return self.text(2)
+        return self.text(3, inv=True) if self.inverted(3, 20, 108) else self.text(2)
 
     def cell(self, i):
         x0 = (i % 4) * 32
         return self.text(4 + i // 4, x0, x0 + 31)
 
-    def rows(self):
+    def labels(self):
         return [self.text(p) for p in range(4, 8)]
 
-    def lower_blank(self):
-        return not any(self.fb[p * 128 + x] for p in range(4, 8) for x in range(128))
+    def rows(self):
+        """a list's rows (in the upper half)"""
+        return [self.text(p, 0, 124) for p in range(0, 4)]
 
 
 class Rings:
@@ -340,14 +369,16 @@ def long_push_pins_view_and_shift_alone_unpins():
     i = t.enc("bufNum")
     t.long(i)
     eq(t.b.pinned, E.V_SAMPLE, "pinned")
+    t.goto("cutter")
     t.h.wait(2000)
     scr, _ = t.look()
-    assert scr.cell(0) != E.grid_label("bufNum"), "the view, not the labels"
+    assert scr.left_tag() and not scr.left_tag().startswith("cutter"), f"the sample, pinned: {scr.left_tag()!r}"
+    eq(scr.cell(0), E.grid_label(t.b.shown()[0].name), "the labels stay")
     t.h.shift_tap()
     eq(t.b.pinned, P.NO_VIEW, "unpinned")
     t.h.wait(2000)
     scr, _ = t.look()
-    eq(scr.cell(0), E.grid_label("bufNum"), "the labels again")
+    assert scr.left_tag().startswith("cutter"), f"the page's own view again: {scr.left_tag()!r}"
 
 
 @test
@@ -358,10 +389,10 @@ def list_follows_the_value():
     t.h.turn(i, 1, 3, 80)
     scr, _ = t.look()
     rows = scr.rows()
-    sel = [r for p, r in enumerate(rows) if scr.inverted(4 + p, 0, 125)]
+    sel = [r for p, r in enumerate(rows) if scr.inverted(p, 0, 124)]
     eq(len(sel), 1, f"one selected row in {rows}")
     eq(sel[0], c.text(), "the selected row is the value")
-    eq(scr.value(), c.text()[:12], "value")
+    assert scr.inverted(4 + i // 4, (i % 4) * 32, (i % 4) * 32 + 31), "its label below, touched"
 
 
 @test
@@ -376,14 +407,233 @@ def shift_picks_instrument_and_page():
 def views_follow_the_control():
     t = Bench()
     t.goto("synth filter+env", 2)
+    t.h.wait(1600)  # the page's title gives way to the view's caption
     t.h.turn(t.enc("env2D"), -1, 2, 60)
     scr, _ = t.look()
-    assert scr.text(4, 0, 60).startswith("env 2"), scr.rows()
+    assert scr.left_tag().startswith("env 2"), scr.left_tag()
     assert scr.line().startswith("env2 d:") or scr.line().startswith("env2 D:"), scr.line()
     t.goto("synth filter+env")
     t.h.turn(t.enc("morphX"), 1, 2, 60)
     scr, _ = t.look()
-    assert "LP" in scr.text(7) and "BP" in scr.text(7), scr.rows()
+    assert "LP" in scr.text(2) and "BP" in scr.text(2), [scr.text(p) for p in range(4)]
+
+
+
+# -- screen layout v2: the view above, the labels below --
+
+def views_sent(t, kind):
+    """the board's VIEW messages of a kind: (id, caption, data)"""
+    out = []
+    for m in t.sent:
+        if m[4] == P.VIEW and m[6] == kind:
+            n = m[7]
+            out.append((m[5], bytes(m[8:8 + n]).decode(), m[8 + n:-1]))
+    return out
+
+
+@test
+def every_page_has_its_view_and_its_labels():
+    """nothing touched: each page shows its own view above (title first, then the caption) and its
+    labels below"""
+    t = Bench()
+    for inst, *_ in t.b.insts:
+        for p in range(1, len(t.b.pages[[n for n, *_ in t.b.insts].index(inst)]) + 1):
+            t.goto(inst, p)
+            t.h.wait(200)
+            scr, _ = t.look()
+            title = f"{inst} {p}/"
+            assert scr.title().startswith(title), f"{inst} {p}: the title first: {scr.title()!r}"
+            for i, c in enumerate(t.b.shown()):
+                if c.on:
+                    eq(scr.cell(i), E.grid_label(c.name) if not isinstance(c, E.RouteSlot) else c.label(),
+                       f"{inst} {p}: label {i}")
+            t.h.wait(1500)
+            scr, _ = t.look()
+            assert not scr.title().startswith(f"{inst} {p}/"), \
+                f"{inst} {p}: the title gave way to the caption: {scr.title()!r}"
+            drawn = sum(bin(scr.fb[pg * 128 + x]).count("1") for pg in range(4) for x in range(128))
+            assert drawn > 40, f"{inst} {p}: a view in the upper half ({drawn} pixels)"
+
+
+@test
+def value_tag_and_the_ribbon_once():
+    t = Bench()
+    t.h.wait(1600)
+    i = t.enc("rate")
+    t.h.turn(i, 1, 2, 60)
+    scr, _ = t.look()
+    eq(scr.value(), t.ctl("rate").text(), "the value, top right")
+    assert scr.line().startswith("rate:"), scr.line()
+    assert scr.inverted(4 + i // 4, (i % 4) * 32, (i % 4) * 32 + 31), "its label, touched"
+    for _ in range(40):  # keep turning: the ribbon runs once, then goes
+        t.h.turn(i, 1 if _ % 2 else -1, 1, 600)
+    scr, _ = t.look()
+    assert not scr.inverted(3), f"the ribbon has run: {scr.line()!r}"
+    eq(scr.value(), t.ctl("rate").text(), "the value still")
+    t.h.wait(2000)
+    scr, _ = t.look()
+    eq(scr.right_tag(), "", "let go: no value")
+    t.h.turn(i, 1, 1, 60)
+    scr, _ = t.look()
+    assert scr.line().startswith("rate:"), f"a new touch: the ribbon again: {scr.line()!r}"
+
+
+@test
+def harmony_shows_the_voices():
+    """SCORE: the last chords and the next, bass first; the upper voices move to the nearest chord
+    tones (no voice leaps more than a fourth)"""
+    t = Bench()
+    t.goto("harmony")
+    t.h.wait(9000)
+    sc = [v for v in views_sent(t, P.K_SCORE) if v[0] == E.V_HARM]
+    assert sc, "a SCORE view"
+    vid, cap, d = sc[-1]
+    n, m, fl = d[0], d[1], d[2]
+    assert 3 <= n <= P.SCORE_CHORDS and 3 <= m <= P.SCORE_VOICES, (n, m)
+    eq(fl & P.SC_NEXT, P.SC_NEXT, "the next chord, dotted")
+    ch = [d[3 + c * m:3 + (c + 1) * m] for c in range(n)]
+    for a, b in zip(ch, ch[1:]):
+        assert all(x for x in a) and all(abs(x - y) <= 6 for x, y in zip(a[1:], b[1:])), f"voice leading {a} -> {b}"
+        assert all(x < y for x, y in zip(a[:1], a[1:])), f"the bass below: {a}"
+    assert " bass " in cap, cap
+    scr, _ = t.look()
+    assert scr.left_tag() == " ".join(cap.split())[:len(scr.left_tag())] and scr.left_tag(), (scr.left_tag(), cap)
+
+
+def lanes_sent(t):
+    """the last ROUTES view's lanes: (sel, part, [(flags, rest, src, amt, dst)])"""
+    vid, cap, d = [v for v in views_sent(t, P.K_ROUTES) if v[0] == E.V_ROUTES][-1]
+    n, sel, part, d = d[0], d[1], d[2], list(d[3:])
+    lanes = []
+    for _ in range(n):
+        fl, rest, d = d[0], d[1], d[2:]
+        txt = []
+        for _ in range(3):
+            txt.append(bytes(d[1:1 + d[0]]).decode())
+            d = d[1 + d[0]:]
+        lanes.append((fl, rest, *txt))
+    return sel, part, lanes
+
+
+@test
+def short_choices_skip_nothing():
+    """quick clicks (a brisk turn, a mouse wheel) on a short choice step a state each (the route's
+    source: lfo1 lfo2 lfo3 lfo4); a long one (the system routes' 73 destinations) still accelerates"""
+    t = Bench()
+    L = t.b.X.L
+    t.goto("synth routes")
+    i = t.enc("mod1Src")
+    s = t.b.routes()[0][1]
+    seen = []
+    for _ in range(6):
+        t.h.turn(i, 1, 1, 8)
+        t.h.wait(8)
+        seen.append(s.st)
+    eq([b - a for a, b in zip(seen, seen[1:])], [1] * 5, f"a state a click: {[L['src'][x] for x in seen]}")
+    t.goto("synth routes", 4)
+    d = t.b.ctl_of("S", "SR1DST")
+    st0 = d.st
+    t.h.turn(t.enc("sr1Dst"), 1, 6, 8)
+    assert d.st - st0 > 6, f"a long list accelerates: {st0} -> {d.st}"
+
+
+@test
+def routes_as_lanes():
+    """the routes' pages: a lane a route in its encoders' row, the source's block, the amount, the
+    destination; the touched part inverted (no value tag over the lanes); the sources live (VLIVE)"""
+    t = Bench()
+    L = t.b.X.L
+    t.goto("synth routes")
+    t.h.wait(1600)
+    sel, part, lanes = lanes_sent(t)
+    eq(len(lanes), 4, "four lanes")
+    eq(sel, 127, "idle: none touched")
+    scr, _ = t.look()
+    for k, (n, s, d, a) in enumerate(t.b.routes()[:4]):
+        fl, rest, st, at, dt = lanes[k]
+        eq(st, E.route_src_short(L["src"][s.st]), f"lane {k}: the source")
+        eq(dt, E.route_dst_short(L["dst"][d.st]), f"lane {k}: the destination")
+        eq(bool(fl & P.RL_OFF), round(a.natural() * 100) == 0, f"lane {k}: amount 0 or not")
+        if st:
+            eq(scr.text(k, 0, 21, inv=True), st, f"lane {k}: the block reads")
+        assert scr.text(k, 80, 128).endswith(dt or "-"), (k, scr.text(k, 80, 128), dt)
+    i = t.enc("mod1Amt")
+    t.h.turn(i, 1, 10, 60)
+    sel, part, lanes = lanes_sent(t)
+    eq((sel, part), (0, P.RP_AMT), "route 1's amount touched")
+    assert lanes[0][3].startswith("+") and not lanes[0][0] & P.RL_OFF, lanes[0]
+    scr, _ = t.look()
+    eq(scr.right_tag(), "", "no value tag: the lane shows it")
+    assert lanes[0][3] in scr.text(0, 60, 100, inv=True), scr.text(0, 60, 100, inv=True)
+    # live: an LFO's lane moves, VLIVE about 25 a second
+    t.h.turn(t.enc("mod2Amt"), 1, 30, 30)
+    n0 = len(t.sent)
+    t.h.wait(2000)
+    lv = [m for m in t.sent[n0:] if m[4] == P.VLIVE]
+    assert 40 <= len(lv) <= 60, len(lv)
+    assert all(m[5] == E.V_ROUTES and m[6] == 4 and len(m) == 16 for m in lv), lv[:2]
+    src2 = L["src"][t.b.routes()[1][1].st]
+    if src2.startswith("lfo"):
+        assert len({(m[9], m[10]) for m in lv}) > 3, f"{src2}'s lane moves: {[m[9:11] for m in lv[:8]]}"
+    # page 2: routes 5-8; page 3: the macros, what each moves
+    t.goto("synth routes", 2)
+    t.h.wait(300)
+    sel, part, lanes = lanes_sent(t)
+    eq([x[2] for x in lanes], [E.route_src_short(L["src"][s.st]) for n, s, d, a in t.b.routes()[4:]], "routes 5-8")
+    t.goto("synth routes", 1)
+    d = 11 - t.b.routes()[3][1].st  # route 4 from macro1
+    if d:
+        t.h.turn(t.enc("mod4Src"), 1 if d > 0 else -1, abs(d), 40)
+    eq(L["src"][t.b.routes()[3][1].st], "macro1", "route 4 from macro1")
+    t.goto("synth routes", 3)
+    t.h.wait(300)
+    sel, part, lanes = lanes_sent(t)
+    eq([x[2] for x in lanes], ["mac1", "mac2", "mac3", "mac4"], "the macros' lanes")
+    d4 = E.route_dst_short(L["dst"][t.b.routes()[3][2].st])
+    assert lanes[0][4].startswith(d4[:5]) or not d4, (lanes[0], d4)
+    # page 4: the system routes
+    t.goto("synth routes", 4)
+    t.h.turn(t.enc("sr1Src"), 1, 1, 60)
+    t.h.turn(t.enc("sr1Dst"), 1, 47, 40)
+    t.h.turn(t.enc("sr1Amt"), 1, 10, 60)
+    sel, part, lanes = lanes_sent(t)
+    pct = round(t.b.ctl_of("S", "SR1AMT").natural() * 100)
+    assert pct > 0, pct
+    eq(lanes[0][2:], ("lfo1", f"+{pct}", "rvDecay"), "lfo1 onto the reverb's decay")
+    eq((sel, part), (0, P.RP_AMT), "its amount touched")
+    eq(lanes[0][1], 63, "an LFO rests in the middle")
+    # elsewhere (not pinned): nothing live
+    t.goto("drums")
+    t.h.wait(200)
+    n0 = len(t.sent)
+    t.h.wait(500)
+    eq([m for m in t.sent[n0:] if m[4] == P.VLIVE], [], "no lanes live off the routes' pages")
+
+
+@test
+def the_plate_breathes_and_takes_hits():
+    """PLATE: the rails' lengths from the board's own control (fw/reverb_ctl.c), about 10 times a
+    second; notes with a send excite it; the pulses run (the view's pixels change)"""
+    t = Bench()
+    t.goto("reverb")
+    t.h.turn(t.enc("wander"), 1, 60, 10)  # a lot of wander
+    t.h.turn(12, 1, 60, 10)  # the drums' send up
+    n0 = len(views_sent(t, P.K_PLATE))
+    t.h.wait(3000)
+    pl = [v for v in views_sent(t, P.K_PLATE)][n0:]
+    assert 20 <= len(pl) <= 40, f"about 10 a second: {len(pl)} in 3 s"
+    rails = lambda d: [(d[5 + 2 * r] << 7) | d[6 + 2 * r] for r in range(16)]
+    first, last = rails(pl[0][2]), rails(pl[-1][2])
+    assert all(x > 0 for x in first), first
+    assert first != last, "the lengths wander"
+    hits = [m for m in t.sent if m[4] == P.VHIT]
+    assert hits and all(m[5] == E.V_PLATE and 1 <= m[6] <= 127 for m in hits), hits[:3]
+    frames = set()
+    for _ in range(6):
+        t.h.wait(70)
+        scr, _ = t.look()
+        frames.add(bytes(scr.fb[128:4 * 128]))
+    assert len(frames) > 2, "the pulses move"
 
 
 # -- assign --
@@ -458,8 +708,7 @@ def assign_leaves_with_shift_alone_and_shows_band():
     t.h.shift_tap()
     eq(t.b.assign, None, "left")
     scr, rings = t.look()
-    assert not scr.inverted(0), "title normal"
-    eq(scr.title(), "synth filter+env 1/3", "title")
+    eq(scr.title(), "synth filter+env 1/3", "the page's own title, no mode")
     bands = [m for m in t.sent if m[4] == P.BAND and m[6] == i and m[7] == 1]
     assert bands, "the cutoff's ring shows the route's reach"
     # the modulated value moves
@@ -504,7 +753,7 @@ def long_push_on_an_lfo_pins_its_view():
     eq(t.b.pinned, E.V_LFO, "its view pinned")
     t.h.wait(2000)
     scr, _ = t.look()
-    assert scr.text(4, 0, 40).startswith("lfo 2"), scr.rows()
+    assert scr.left_tag().startswith("lfo 2"), scr.left_tag()
 
 
 @test
@@ -681,7 +930,8 @@ def assign_non_target_says_so_and_shows_no_stale_list():
     assert any("not a target" in n for n in t.note_now()), t.note_now()
     eq(t.b.ctl_of("S", "A_WARP").st, 2, "the value didn't move")
     rows = scr.rows()
-    assert not any(scr.inverted(4 + p, 0, 125) for p in range(4)), f"no list while assigning: {rows}"
+    items = t.b.ctl_of("S", "A_WARP").items()
+    assert not any(r in items for r in rows), f"no list while assigning: {rows}"
 
 
 @test
@@ -757,7 +1007,7 @@ FIRMWARE_CHOICES = {
     ("V", "ALGO"): ["grains", "phase voc"],           # slot.h: 0 grains, 1 phase vocoder
     ("V", "OUT"): ["left", "right", "both"],          # slot.c: 0 -> left bit, 1 -> right, 2 -> both
     ("V", "NOTEMODE"): ["grid", "transients", "snapped"],  # slot.h note_mode 0 / 1 / 2
-    ("V", "CUTTER"): ["MIDI", "cutter"],              # esplink.c: g_md_slot0_external ? "cutter" : "MIDI"
+    ("V", "CUTTER"): ["MIDI", "cutter"],              # esplink.c: g_cutter_on[s] ? "cutter" : "MIDI"
     ("R", "GLIDEMODE"): ["lag", "constant"],          # reverb_ctl.c: 1 = octaves per block (constant)
     ("V", "PAULSTRETCH"): ["off", "slow", "on"],      # slot.h paul: 0 off, 1 as the playhead slows, 2 on
     ("R", "SHIMINTERVAL"): ["octave", "oct+fifth", "up+down"],  # reverb.c shim_interval: 0 octave, 1 + fifth, 2 up + down
@@ -767,7 +1017,7 @@ FIRMWARE_CHOICES = {
     ("S", "SUB_SHAPE"): ["sine", "triangle"],         # 0 sine, 1 triangle
     ("S", "HARMONY"): ["off", "play", "offset"],      # 0 off, 1 play, 2 offset
     ("S", "HARMTRIG"): ["beat", "notes"],             # 0 the beat, 1 the note-ons
-    ("C", 28): ["drum page", "may switch"],           # esp cutter.c: v >= 64 may switch
+    ("C", 28): ["voice page", "may switch"],           # esp cutter.c: v >= 64 may switch
 }
 
 
@@ -784,6 +1034,49 @@ def choices_in_the_firmwares_order():
 
 
 @test
+def lfo_mode_follows_the_shape():
+    """an LFO's mode lists its shape's choices: per note / one cycle / free, or a generator's
+    (fw/synth_ctl.c sy_lfo_mode_states); a classic shape reads a generator's mode as free"""
+    t = Bench()
+    sh, md = t.b.ctl_of("S", "LFO1SHAPE"), t.b.ctl_of("S", "LFO1MODE")
+    sh.q = round(sh.k_of(1.0) * 65536)
+    eq(md.count, 3, "a triangle: three modes")
+    eq(md.items(), ["per note", "one cycle", "free"], "their names")
+    for g, (n, first) in enumerate([(15, "2 states"), (2, "1st order"), (3, "logistic"), (3, "4 neurons"),
+                                    (9, "4 octaves"), (5, "sm primes")]):
+        sh.q = round(sh.k_of(6.0 + g) * 65536)
+        eq(sh.text(), ["markov", "walk", "chaos", "net", "1/f", "sieve"][g], f"shape {6 + g}")
+        eq((md.count, md.items()[0]), (n, first), f"shape {6 + g}'s modes")
+    sh.q = round(sh.k_of(6.0) * 65536)
+    md.st = 10
+    eq(md.text(), "12 states", "markov mode 10")
+    sh.q = round(sh.k_of(5.2) * 65536)
+    eq((sh.text(), md.text()), ("S&H", "free"), "5.2: sample and hold, the mode reads free")
+    sh.set_default()
+    md.st = 0
+
+
+@test
+def system_routes_page():
+    """the routes' page 4: the four system routes (include/sysroute_list.h), source and destination by
+    name, the amount stopping at 0"""
+    t = Bench()
+    lay = E.tl.layouts(E.tl.read("fw/e16_layout.h"))["E_ROUTES"]
+    eq([c[1] if c else None for c in lay[48:52]], ["SR1SRC", "SR1DST", "SR1AMT", None], "page 4's first row")
+    eq([c[1] for c in lay[60:63]], ["SR4SRC", "SR4DST", "SR4AMT"], "its last row")
+    src, dst, amt = (t.b.ctl_of("S", f"SR1{x}") for x in ("SRC", "DST", "AMT"))
+    eq((src.count, src.items()[1], src.items()[5]), (9, "lfo1", "macro1"), "the sources")
+    eq((dst.count, dst.items()[0], dst.items()[1], dst.items()[-1]), (74, "none", "drums rate", "cut agent"),
+       "the destinations")
+    eq([dst.items()[i] for i in dst.groups()], ["none", "drums rate", "mel1 rate", "mel2 rate", "reverb size",
+                                                 "cut energy"], "push + turn: by voice, reverb, cutter")
+    assert 32768 in amt.detents(), amt.detents()
+    dst.st = 47
+    eq(dst.text(), "reverb decay", "a destination's name")
+    dst.st = 0
+
+
+@test
 def board_detents_current():
     """fw/param_rules.h (the board's detents, the Twister's now) is generated from the current
     include/param_info.txt"""
@@ -793,10 +1086,165 @@ def board_detents_current():
 
 
 @test
+def board_info_current():
+    """fw/e16_info.h (what the board's E16 layer shows of each control) is generated from what the
+    stand-in shows now"""
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "host", "e16_info_gen.py"), "--check"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@test
+def board_layer_matches_the_stand_in():
+    """the board's E16 layer (fw/e16.c, built for the PC) shows every page and value as the stand-in
+    does, through a tour and random hands (host/e16_cboard_test.py; longer: --steps 3000 --seed N)"""
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "host", "e16_cboard_test.py"), "--steps", "300"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+
+
+@test
+def board_counts_the_library():
+    """the board's layer (fw/e16.c, built for the PC): a voice's bank and sample count what the
+    library has (the board wraps past the last one; the E16 stops there with an end), a bank of two
+    samples isn't a switch for a tap, and 128 while the card says none"""
+    sim = E.Sim(None, virtual=True, board="c")
+    h, vals, orig = E.Hands(sim), {}, sim.board.send
+
+    def rec(m):
+        m = list(m)
+        if m[4] == P.VALUE and m[5] == 0:
+            vals[m[6]] = (m[7] << 7 | m[8], bytes(m[11:11 + m[10]]).decode())
+        orig(m)
+
+    sim.board.send = rec
+    h.wait(600)
+    sim.board.c.pc_lib_counts(5, 2)
+    h.shift_pick(INST["drums"])
+    h.wait(100)
+    h.turn(1, 1, 12, 60)  # bank: 0 .. 4, then the end
+    h.wait(100)
+    eq(vals[1], (16383, "4"), "the last of 5 banks, the ring full")
+    h.turn(0, 1, 5, 60)  # the sample: 0, 1 of 2
+    h.wait(100)
+    eq(vals[0][0], 16383, "the second of 2 samples, the ring full")
+    h.push(0, hold=60)
+    h.wait(700)
+    eq(vals[0][0], 16383, "a tap on a bank of 2 samples leaves the sample")
+    sim.board.c.pc_lib_counts(0, 0)
+    h.shift_pick(INST["drums"])
+    h.wait(100)
+    h.turn(1, 1, 3, 60)
+    h.wait(100)
+    eq(vals[1][1], "7", "128 banks while the card says none: past 4")
+
+
+def made_up_card(n_tables=300, gap=150):
+    """a card of wavetables only (0 .. n_tables - 1, the gap's number missing) in build/"""
+    d = os.path.join(ROOT, "build", "e16_test_card")
+    for sub in ("drums", "melody", "wavetables"):
+        os.makedirs(os.path.join(d, sub), exist_ok=True)
+    w = os.path.join(d, "wavetables")
+    for f in os.listdir(w):
+        os.unlink(os.path.join(w, f))
+    for k in range(n_tables):
+        if k != gap:
+            open(os.path.join(w, f"{k:03d}_t{k}.wtl"), "wb").close()
+    return d
+
+
+@test
+def lists_step_as_far_as_they_go():
+    """fw/ctl.c ctl_steps on both boards: the scales and tunings as many steps as there are, the
+    card's wavetable banks (300 tables: 3) and a bank's tables (the third: 44), the gap counted"""
+    card = made_up_card()
+    for board in ("py", "c"):
+        sim = E.Sim(card, virtual=True, board=board)
+        h, steps, vals, orig = E.Hands(sim), {}, {}, sim.board.send
+
+        def rec(m):
+            m = list(m)
+            if m[4] == P.CTRL and m[5] == 0:
+                steps[m[6]] = m[8]
+            elif m[4] == P.VALUE and m[5] == 0:
+                vals[m[6]] = (m[7] << 7 | m[8], bytes(m[11:11 + m[10]]).decode())
+            orig(m)
+
+        sim.board.send = rec
+        h.wait(600)
+        h.shift_pick(INST["harmony"])
+        h.wait(100)
+        eq((steps[12], steps[13]), (109, 35), f"{board}: scale and tuning steps")
+        h.shift_pick(INST["synth osc"])
+        h.wait(100)
+        eq(steps[2], 3, f"{board}: 300 tables, 3 banks")
+        h.turn(2, 1, 8, 60)
+        h.wait(100)
+        eq(vals[2], (16383, "2"), f"{board}: the bank stops at the third, the ring full")
+        eq(steps[1], 44, f"{board}: the third bank's tables")
+        h.turn(1, 1, 60, 60)
+        h.wait(100)
+        eq(vals[1][0], 16383, f"{board}: the table stops at the bank's last, the ring full")
+        h.turn(2, -1, 1, 60)
+        h.wait(100)
+        eq(steps[1], 0, f"{board}: the bank before: 128 tables (more than the E16 steps)")
+
+
+@test
+def board_holds_extras_back():
+    """the board's layer: with the USB queue short of room for a page's values, the extras (the
+    playheads, flashes, beats, marks) wait and the values still go"""
+    sim = E.Sim(None, virtual=True, board="c")
+    h, got = E.Hands(sim), []
+    orig = sim.board.send
+    sim.board.send = lambda m: (got.append(list(m)[4]), orig(m))
+    h.wait(600)
+    h.shift_pick(INST["drums"])
+    h.wait(1000)
+    assert P.FLASH in got and P.VPLAY in got, "the extras while there's room"
+    sim.board.c.pc_set_room(1500)
+    got.clear()
+    held = sim.board.state()["held"]
+    h.wait(1000)
+    h.turn(2, 1, 3, 60)
+    h.wait(100)
+    assert P.FLASH not in got and P.VPLAY not in got and P.BEAT not in got, "no extras while the room is short"
+    assert P.VALUE in got, "the values still go"
+    assert sim.board.state()["held"] > held, "held back, counted"
+    sim.board.c.pc_set_room(4096)
+
+
+@test
+def board_routes_lanes_live():
+    """the board's layer on the routes' pages: the lanes as the stand-in names them, a family's number
+    in its description (env#, mod#: one string on the board), VLIVE about 25 a second"""
+    sim = E.Sim(None, virtual=True, board="c")
+    h, got = E.Hands(sim), []
+    orig = sim.board.send
+    sim.board.send = lambda m: (got.append(list(m)), orig(m))
+    h.wait(600)
+    h.shift_pick(INST["synth routes"])
+    h.wait(300)
+    h.turn(10, 1, 3, 60)  # route 3's amount
+    h.wait(40)
+    descs = [bytes(m[8:8 + m[7]]).decode() for m in got if m[4] == P.DESC and m[6] == 10]
+    assert descs and descs[-1].startswith("Route 3's amount"), descs
+    lanes = [m for m in got if m[4] == P.VIEW and m[6] == P.K_ROUTES]
+    assert lanes, "a ROUTES view"
+    d = lanes[-1][8 + lanes[-1][7]:-1]
+    eq((d[0], d[1], d[2]), (4, 2, P.RP_AMT), "four lanes, the third's amount touched")
+    got.clear()
+    h.wait(1000)
+    lv = [m for m in got if m[4] == P.VLIVE]
+    assert 20 <= len(lv) <= 30, len(lv)
+    assert all(len(m) == 16 and all(0 <= b <= 126 for b in m[7:15]) for m in lv), lv[:2]
+
+
+@test
 def cutter_cc_values_read_back():
     """each stepped cutter CC: the value the board sends is read by the ESP as the state meant"""
     t = Bench()
-    for cc in (25, 26, 27, 28, 30):
+    for cc in (25, 26, 27, 28, 30, 31, 32, 33, 46, 48, 49, 62):
         c = t.b.ctl_of("C", cc)
         for st in range(c.count):
             c.st, c.q = st, round(st * 65536 / max(1, c.count - 1))
@@ -806,6 +1254,46 @@ def cutter_cc_values_read_back():
             eq(E.esp_reads(cc, v), want, f"CC {cc} state {st} sent as {v}")
         c.set_default()
     eq(t.b.ctl_of("C", 30).cc_value() if False else E.esp_reads(30, 127), 6, "the last preset reachable")
+
+
+@test
+def cutter_time_page_at_rest():
+    """the cutter's pages 2 and 3 (rhythm, time): their CCs at their defaults are the ESP's power-up
+    values (esp/cutter/cutter.h CX_DEFAULT: the switches on, the knobs at rest: 0, the memory and
+    the forecast 64), and the board's (fw/esplink.c); each switch the page's bottom right"""
+    t = Bench()
+    hdr = open(os.path.join(ROOT, "esp", "cutter", "cutter.h")).read()
+    names = dict(re.findall(r"(CX_\w+) = (\d+)", hdr))
+    esp_rest = {31 + int(names[n]): (127 if n in ("CX_RHYTHM_ON", "CX_TIME_ON") else
+                                     64 if n in ("CX_HEARD", "CX_FORECAST") else 0)
+                for n in names if int(names[n]) < 32}
+    fw = open(os.path.join(ROOT, "fw", "esplink.c")).read()
+    assert "cc == 49 || cc == 50 ? 64" in fw, "fw/esplink.c esplink_cutter_default: memory and forecast at 64"
+    assert "cc == 46 || cc == 62 ? 127" in fw, "fw/esplink.c esplink_cutter_default: the switches on"
+    eq(sorted(esp_rest), [31, 32, 33, 34, 46, 47, 48, 49, 50, 51, 52, 55, 56, 57, 58, 62],
+       "the rhythm and time pages' CCs")
+    lay = t.b.lays["E_CUT"]
+    eq([lay[15][1], lay[31], lay[47]], ["CUTTER", ("C", 46), ("C", 62)],
+       "each page's switch at its bottom right")
+    for cc, want in esp_rest.items():
+        c = t.b.ctl_of("C", cc)
+        assert c is not None, f"CC {cc} on the cutter's pages"
+        c.set_default()
+        eq(E.esp_reads(cc, c.cc_value()), E.esp_reads(cc, want), f"CC {cc} at its default, as the ESP reads it")
+
+
+@test
+def cutter_switches_for_each_voice():
+    """three cutters, one per voice (esp/mpy/cutter/modcutter.c): the drums' switch at page 1's
+    bottom right, melody 1's and 2's in page 2's bottom row; each the voice's own control"""
+    t = Bench()
+    lay = t.b.lays["E_CUT"]
+    eq([lay[15], lay[28], lay[29]], [("VS", "CUTTER", 0), ("VS", "CUTTER", 1), ("VS", "CUTTER", 2)],
+       "the three switches on the cutter's pages")
+    for v in range(3):
+        c = t.b.ctl_of("V", "CUTTER", v)
+        assert c is not None, f"voice {v}'s cutter switch"
+        eq(c.items(), ["MIDI", "cutter"], f"voice {v}'s choices")
 
 
 # -- the simulator's page --
@@ -968,9 +1456,19 @@ def monkey(seed, steps, card=None, log=None):
                 c = t.b.shown()[i]
                 if c.on:
                     scr, _ = t.look()
-                    want = c.text()[:12]
-                    got = scr.value()
-                    assert got == " ".join(want.split()), f"value shows {got!r}, the board says {want!r}"
+                    want = " ".join(c.text()[:12].split())
+                    if c.items():  # a list: its selected row
+                        got = [r for p, r in enumerate(scr.rows()) if scr.inverted(p, 0, 124)]
+                        sel = " ".join(c.items()[c.st][:P.ITEM_MAX].split())
+                        assert got == [sel], f"the list shows {got!r} selected, the board says {sel!r}"
+                    elif c.view == E.V_ROUTES and t.b.view_ctx[E.V_ROUTES][2] == P.RP_AMT:  # in its lane
+                        got = scr.text(i // 4, 23, 128, inv=True)
+                        x = float(want.rstrip("%"))
+                        pct = int(math.floor(abs(x) + 0.5)) * (1 if x >= 0 else -1)
+                        assert (f"{pct:+d}" if pct else "0") in got, f"lane {i // 4} shows {got!r}, the board says {want!r}"
+                    else:
+                        got = scr.value()
+                        assert got == want, f"value shows {got!r}, the board says {want!r}"
         except AssertionError as e:
             raise AssertionError(f"step {k} ({act}): {e}\n  the last moves: " + "; ".join(history[-12:]))
     return t

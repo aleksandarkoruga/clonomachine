@@ -72,11 +72,15 @@ static const struct ctl E_MOD[E16_NCTL] = {
     E_LFO_PAGE(1), E_LFO_PAGE(2), E_LFO_PAGE(3), E_LFO_PAGE(4),
 };
 /* the synth's eight mod routes, one a row: any source (envelopes, macros, wheel ... too); page 3
-   the four macros, knobs that do nothing but be a route's source */
+   the four macros, knobs that do nothing but be a route's source; page 4 the four system routes
+   (an LFO or a macro onto the voices, the reverb, the cutter: include/sysroute_list.h), not in presets */
 #define E_ROUTE(n) S(MOD##n##SRC), S(MOD##n##DST), S(MOD##n##AMT), __
+#define E_SROUTE(n) S(SR##n##SRC), S(SR##n##DST), S(SR##n##AMT), __
 static const struct ctl E_ROUTES[E16_NCTL] = {
     E_ROUTE(1), E_ROUTE(2), E_ROUTE(3), E_ROUTE(4), E_ROUTE(5), E_ROUTE(6), E_ROUTE(7), E_ROUTE(8),
     S(MACRO1), S(MACRO2), S(MACRO3), S(MACRO4),
+    __, __, __, __, __, __, __, __, __, __, __, __,
+    E_SROUTE(1), E_SROUTE(2), E_SROUTE(3), E_SROUTE(4),
 };
 /* the harmony generator and the scale the synth plays in */
 static const struct ctl E_HARM[E16_NCTL] = {
@@ -85,12 +89,25 @@ static const struct ctl E_HARM[E16_NCTL] = {
     S(HARMMELODY), S(HARMSEED), S(HARMLEAD), __,
     S(SCALE), S(TUNING), S(ROOT), S(SCALEMAP),
 };
-/* the cutter (on the ESP: its channel's CCs), and voice 0 handed to it */
+/* the cutters (on the ESP, one per voice, all set by the cutter channel's CCs), and the voices handed
+   to them: page 1's bottom right the drums', page 2's bottom row melody 1's and 2's; page 2
+   "rhythm" (metric time, esp/cutter/cutter.h): Messiaen's principles on the phrase's tala, its rows
+   2-3 reserved (CC 35-42); page 3 "time" (heard time): the heard history, the forecast, ghosts,
+   the eerie, the departed agent (CC 47-58; 53, 54 free, row 4 the Machinedrum's record later). The
+   rhythm and time pages' bottom right is the page's switch: off, the page is at rest, its knobs
+   kept (CC 46, 62) */
 static const struct ctl E_CUT[E16_NCTL] = {
     C(16), C(17), C(18), C(19), /* energy density syncopation anchor */
     C(20), C(21), C(22), C(23), /* build character release memory */
     C(24), C(25), C(26), C(27), /* surprise, phrase bars, phrases per section, silences */
     C(28), C(29), C(30), VS(CUTTER, 0), /* samples, arrangement, preset; the cutter on voice 0 */
+    C(31), C(32), C(33), C(34), /* page 2: complexity, principles, cycle, mirror */
+    __, __, __, __, __, __, __, __,
+    VS(CUTTER, 1), VS(CUTTER, 2), __, C(46), /* the cutters on melody 1 and 2; the rhythm page on */
+    C(47), C(48), C(49), C(50), /* page 3: haunt, haunt distance, memory, forecast */
+    C(51), C(52), __, __,       /* ghosts, pre-echo */
+    C(55), C(56), C(57), C(58), /* eerie presence, eerie absence, weird, departed agent */
+    __, __, __, C(62),          /* the time page on */
 };
 /* the plate reverb and the four sends into it */
 static const struct ctl E_REV[E16_NCTL] = {

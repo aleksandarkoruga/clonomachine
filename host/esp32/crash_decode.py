@@ -19,7 +19,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BT, TBT, STACK = 24, 16, 448
 FMT = "<8I5I16I2I%dI%dI1I6I2I%dI%dI3I%ds8sI" % (BT, BT, TBT, TBT, STACK)
 REASONS = {4: "panic", 5: "interrupt watchdog", 6: "task watchdog", 7: "other watchdog", 9: "brownout"}
-WHERE = ["-", "waiting", "mutex", "uart read", "cut_rx", "harm_rx", "harmony out", "cut due", "uart write", "hello"]
+WHERE = ["-", "waiting", "mutex", "uart read", "cut_rx", "harm_rx", "harmony out", "cut due", "uart write", "hello", "gen_rx",
+         "generators out"]
 CAUSES = {0: "IllegalInstruction", 2: "InstructionFetchError", 3: "LoadStoreError", 4: "Level1Interrupt",
           6: "IntegerDivideByZero", 9: "LoadStoreAlignment", 20: "InstrFetchProhibited", 28: "LoadProhibited",
           29: "StoreProhibited"}

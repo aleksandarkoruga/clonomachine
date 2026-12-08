@@ -16,6 +16,8 @@ int spr_saved(int p) {
         return 0;
     if (p >= SP_LIVEATTACK && p <= SP_PRESETMORPH)
         return 0;
+    if (p >= SP_SR1SRC && p <= SP_SR4AMT) /* the system routes: the board's, never a preset's */
+        return 0;
     return 1;
 }
 
@@ -150,6 +152,11 @@ int spr_write(char* buf, int n, const int32_t* knob, int num, const char* name, 
     return at < n ? at : 0;
 }
 
+/* an LFO's shape that is a generator (fw/synth_ctl.h struct sy_gen): no crossfade, a switch */
+static int gen_shape(int p, int32_t k) {
+    return (p - SP_LFO1SHAPE) % 7 == 0 && p >= SP_LFO1SHAPE && p <= SP_LFO4SHAPE && sy_natural_of(p, k) >= SY_GEN_SHAPE - 0.5;
+}
+
 void spr_morph(const struct sy_preset* a, const struct sy_preset* b, int32_t m, int32_t* knob) {
     const int va = a && a->valid, vb = b && b->valid;
     if (!va && !vb)
@@ -163,7 +170,7 @@ void spr_morph(const struct sy_preset* a, const struct sy_preset* b, int32_t m, 
             knob[p] = a->knob[p];
         else if (!va)
             knob[p] = b->knob[p];
-        else if (sy_param_is_int(p))
+        else if (sy_param_is_int(p) || gen_shape(p, a->knob[p]) || gen_shape(p, b->knob[p]))
             knob[p] = m < 32768 ? a->knob[p] : b->knob[p];
         else
             knob[p] = a->knob[p] + (int32_t)(((int64_t)(b->knob[p] - a->knob[p]) * m) >> 16);

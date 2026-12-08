@@ -196,6 +196,9 @@ PRESETS = [
 ]
 
 SCALES_12 = 60  # fw/scales.c: 0..59 are 12-tone scales (60 is chromatic, then other divisions)
+SEED = 20261202  # the scales' draw
+REPLACE = set()  # preset numbers the upload may write over (host/gen_presets.py: 90..100)
+LAB_N = 72000    # samples a lab render holds its notes
 STANDIN = {"basic": 0, "saw": 1, "square": 2, "pwm": 3, "sine": 4, "fold": 5}  # the simulator's built-ins
 
 
@@ -205,7 +208,7 @@ def clean_name(s, n=33):  # spr_clean_name
 
 
 def build():
-    rng = random.Random(20261202)
+    rng = random.Random(SEED)
     scales = rng.sample(range(SCALES_12), len(PRESETS))
     out = []
     for (num, name, a, b, notes, settings, routes), scale in zip(PRESETS, scales):
@@ -274,7 +277,7 @@ def cmd_make(a):
 def lab_one(p):
     wav_dir = os.path.join(OUT, "lab")
     os.makedirs(wav_dir, exist_ok=True)
-    env = dict(os.environ, LAB_PRESET=file_of(p), LAB_N="72000",
+    env = dict(os.environ, LAB_PRESET=file_of(p), LAB_N=str(LAB_N),
                LAB_SET=f"aTable={STANDIN[p['a'][1]]},bTable={STANDIN[p['b'][1]]}",
                LAB_CHORD=",".join(str(n) for n in p["notes"]))
     # every run writes ../build/synth/fw_lab.wav and reads its ROMs from ../rtl: one directory per run
@@ -364,7 +367,7 @@ def cmd_upload(a):
     have = c.cmd("synth presets", until="smp> ", timeout=5)
     taken = {int(m.group(1)): m.group(2) for m in re.finditer(r"^PRESET (\d+) (\S+)", have, re.M)}
     ours = {p["num"]: clean_name(p["name"]) for p in ps}
-    clash = {n: taken[n] for n in ours if n in taken and taken[n] != ours[n]}
+    clash = {n: taken[n] for n in ours if n in taken and taken[n] != ours[n] and n not in REPLACE}
     if clash:
         raise SystemExit(f"these numbers hold other presets, nothing written: {clash}")
     print(f"card: {len(taken)} presets, {sum(n in taken for n in ours)} of ours already there (rewritten)")
@@ -410,8 +413,8 @@ def cmd_upload(a):
         print(c.cmd("state").strip())
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(doc=__doc__):
+    ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("make")
     lab = sub.add_parser("lab")

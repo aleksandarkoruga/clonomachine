@@ -38,6 +38,7 @@
 
 #include "../include/sampler_events.h"
 #include "../include/sampler_regs.h"
+#include "e16.h"
 #include "engine.h"
 #include "esplog.h"
 #include "fatfs/ff.h"
@@ -50,14 +51,25 @@
    ESP, which forgets them when it restarts; they go again when the link comes up (fw/state.c
    restores them after a power cycle, fw/twister.c shows them) */
 static uint8_t g_cutcc[128];
-static uint8_t g_cutch;
+static uint8_t g_cutch, g_cutcc_seen;
 static void cut_note(uint8_t st, uint8_t d1, uint8_t d2) {
     if ((st & 0xF0) == 0xB0) {
         g_cutcc[d1 & 127] = (uint8_t)((d2 & 127) + 1);
         g_cutch = st & 0xF;
+        g_cutcc_seen = 1;
     }
 }
 int esplink_cutter_cc(int cc) { return cc >= 0 && cc < 128 && g_cutcc[cc] ? g_cutcc[cc] - 1 : -1; }
+/* the rhythm and time pages at rest (0; the time page's memory and forecast at 64) with their
+   switches on (46, 62), page 1 at the centre (esp/cutter/cutter.h CX_DEFAULT); the phrase as the
+   ESP starts it (esp/cutter/cutter.c params_default): 4 bars (CC 25), 4 phrases a section (CC 26 64) */
+int esplink_cutter_default(int cc) {
+    return cc == 25 ? 4 : cc == 46 || cc == 62 ? 127 : cc == 49 || cc == 50 ? 64 : cc >= 31 && cc < 63 ? 0 : 64;
+}
+int esplink_cutter_cc_def(int cc) {
+    const int v = esplink_cutter_cc(cc);
+    return v < 0 ? esplink_cutter_default(cc) : v;
+}
 
 #ifdef CSR_ESP_UART_BASE
 
@@ -70,7 +82,8 @@ static uint32_t g_ring_r, g_ring_w;
 enum { ESP, SIM, NPATHS }; /* the ESP's UART, the PC on the console ("esp sim 1") */
 static struct {
     int up, playing, stopped, have_step; /* up: either path; stopped: a Stop came, no Start since */
-    int sim, path_up[NPATHS], n16, base_buf; /* base_buf: drum page sample knob + 1, 0 unset */
+    int sim, path_up[NPATHS];
+    int n16[NUM_SLOTS], base_buf[NUM_SLOTS]; /* per voice: its loop's 16ths; its sample knob + 1, 0 unset */
     uint32_t hello_at[NPATHS], refresh_at, midi_at, version;
     uint32_t step, last_x;
     uint32_t tx_frames, tx_drops, dropped, ring_drops, ticks;
@@ -141,14 +154,23 @@ static void send1(uint8_t type, uint8_t chan, uint8_t a, uint8_t b, int32_t valu
     send(&e, 1);
 }
 
-/* EV_OWNER's value: sixteenths of the sample voice 0 plays (the cutter's grid for pos) */
+/* per voice (its cutter's): EV_OWNER, its value the sixteenths of the sample the voice plays (the
+   cutter's grid for pos), and its sample knob */
 static void send_state(void) {
     send1(EV_BPM, 0, 0, 0, (int32_t)g_bpm_milli);
-    g.n16 = (int)slot_sixteenths(0);
-    send1(EV_OWNER, 0, 0, (uint8_t)g_md_slot0_external, g.n16);
-    if (g.base_buf > 0)
-        send1(EV_LOAD_BUF, 0, 0, (uint8_t)(g.base_buf - 1), 0);
+    for (int s = 0; s < NUM_SLOTS; ++s) {
+        g.n16[s] = (int)slot_sixteenths(s);
+        send1(EV_OWNER, 0, (uint8_t)s, (uint8_t)g_cutter_on[s], g.n16[s]);
+        if (g.base_buf[s] > 0)
+            send1(EV_LOAD_BUF, 0, (uint8_t)s, (uint8_t)(g.base_buf[s] - 1), 0);
+    }
     synth_esp_state(); /* the harmony generator's parameters */
+}
+static int n16_changed(void) {
+    for (int s = 0; s < NUM_SLOTS; ++s)
+        if ((int)slot_sixteenths(s) != g.n16[s])
+            return 1;
+    return 0;
 }
 
 static void tick(uint32_t step, int source) {
@@ -157,7 +179,9 @@ static void tick(uint32_t step, int source) {
     ++g.ticks;
     if (g.playing)
         synth_harm_tick(step); /* a harmony offset due on this 32nd: before the notes of the step */
+    synth_gen_tick(step);      /* the synced generator LFOs step on it (stopped too: they run, as LFOs do) */
     send1(EV_TICK, (uint8_t)source, (uint8_t)g.playing, 0, (int32_t)step);
+    e16_tick32(step, g.playing); /* its beat, bar and cutter views */
 }
 
 /* ---- receive ----------------------------------------------------------------------------- */
@@ -170,7 +194,8 @@ static const char* reset_name(int r) {
 }
 static const char* where_name(int w) {
     static const char* const n[] = {"", "waiting", "mutex", "uart read", "cut_rx", "harm_rx",
-                                    "harmony out", "cut due", "uart write", "hello"};
+                                    "harmony out", "cut due", "uart write", "hello", "gen_rx",
+                                    "generators out"};
     return w >= 0 && w < (int)(sizeof(n) / sizeof(n[0])) ? n[w] : "?";
 }
 
@@ -317,10 +342,12 @@ static int allowed(const struct smp_event* e, int path) {
         return 0;
     case EV_BPM: case EV_START: case EV_STOP: case EV_CLOCK: case EV_TICK: case EV_OWNER:
         return 0; /* the transport is the FPGA's */
-    case EV_RAW_PARAM: case EV_LOAD_BUF:
-        return !(e->a == 0 && !g_md_slot0_external);
+    case EV_RAW_PARAM: case EV_LOAD_BUF: /* a cutter's, for a voice it doesn't play (any more) */
+        return !(e->a < NUM_SLOTS && !g_cutter_on[e->a]);
+    case EV_GEN: /* the synth's generator LFOs (its chan is the LFO and epoch, no MIDI channel) */
+        return 1;
     default: /* channel events: Monomachine table, channel 10 (9 here) is voice 0 */
-        return !(e->chan == 9 && !g_md_slot0_external);
+        return !(e->chan == 9 && !g_cutter_on[0]);
     }
 }
 
@@ -379,7 +406,7 @@ void esplink_poll(void) {
         crash_write();
     if (!g.up)
         return;
-    if (t - g.refresh_at > 48000 || (int)slot_sixteenths(0) != g.n16) {
+    if (t - g.refresh_at > 48000 || n16_changed()) {
         g.refresh_at = t;
         send_state();
     }
@@ -413,17 +440,25 @@ void esplink_transport(int start) {
     send1(start ? EV_START : EV_STOP, 0, 0, 0, 0);
 }
 
-void esplink_base_buf(int buf) {
-    g.base_buf = buf + 1;
-    send1(EV_LOAD_BUF, 0, 0, (uint8_t)buf, 0);
+void esplink_base_buf(int slot, int buf) {
+    if (slot < 0 || slot >= NUM_SLOTS)
+        return;
+    g.base_buf[slot] = buf + 1;
+    send1(EV_LOAD_BUF, 0, (uint8_t)slot, (uint8_t)buf, 0);
 }
 
 void esplink_owner(int slot, int cutter) {
-    send1(EV_OWNER, 0, (uint8_t)slot, (uint8_t)cutter, slot == 0 ? (int32_t)slot_sixteenths(0) : 0);
+    send1(EV_OWNER, 0, (uint8_t)slot, (uint8_t)cutter, slot >= 0 && slot < NUM_SLOTS ? (int32_t)slot_sixteenths(slot) : 0);
 }
 
 void esplink_syn_param(int p, int32_t v) { send1(EV_SYN_PARAM, 0, (uint8_t)p, 0, v); }
 void esplink_syn_trig(void) { send1(EV_SYN_TRIG, 0, 0, 0, 0); }
+void esplink_event(const struct smp_event* e) { send(e, 1); }
+void esplink_cutter_mod(int cc, int v) {
+    const int ch = g_cutcc_seen ? g_cutch : mapping_cutter_channel();
+    if (ch >= 0 && ch < 16)
+        send1(EV_CC, (uint8_t)ch, (uint8_t)(cc & 127), (uint8_t)(v < 0 ? 0 : v > 127 ? 127 : v), 0);
+}
 
 void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2) {
     const uint8_t chan = st & 0xF;
@@ -465,12 +500,13 @@ void esplink_status(void) {
     if (g_cr.records || g_cr.bad || g_cr.ready)
         printf("\n     crash records: %lu (%lu broken)%s%s%s", (unsigned long)g_cr.records, (unsigned long)g_cr.bad,
                g_cr.file[0] ? ", last log " : "", g_cr.file, g_cr.ready ? ", one waiting to be written" : "");
-    printf("\n     rx %lu frames / %lu bad, %lu events dropped (voice 0 is MIDI's or transport)\n",
+    printf("\n     rx %lu frames / %lu bad, %lu events dropped (for a voice MIDI plays, or transport)\n",
            (unsigned long)g_rx.frames, (unsigned long)g_rx.crc_errors, (unsigned long)g.dropped);
-    printf("     tx %lu frames / %lu cut short, ticks %lu (step %lu, %s, %s)  ring drops %lu  voice 0: %s\n",
+    printf("     tx %lu frames / %lu cut short, ticks %lu (step %lu, %s, %s)  ring drops %lu  voices 0 1 2: %s %s %s\n",
            (unsigned long)g.tx_frames, (unsigned long)g.tx_drops, (unsigned long)g.ticks, (unsigned long)g.step,
            now() - g.midi_at > MIDI_CLOCK_GONE ? "engine beat" : "MIDI clock", g.playing ? "playing" : "stopped",
-           (unsigned long)g.ring_drops, g_md_slot0_external ? "cutter" : "MIDI");
+           (unsigned long)g.ring_drops, g_cutter_on[0] ? "cutter" : "MIDI", g_cutter_on[1] ? "cutter" : "MIDI",
+           g_cutter_on[2] ? "cutter" : "MIDI");
 }
 
 #else
@@ -479,10 +515,11 @@ void esplink_drain(void) {}
 void esplink_midi_tick(uint32_t x) { (void)x; }
 void esplink_transport(int start) { (void)start; }
 void esplink_owner(int slot, int cutter) { (void)slot; (void)cutter; }
-void esplink_base_buf(int buf) { (void)buf; }
+void esplink_base_buf(int slot, int buf) { (void)slot, (void)buf; }
 void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2) { cut_note(st, d1, d2); }
 void esplink_syn_param(int p, int32_t v) { (void)p; (void)v; }
 void esplink_syn_trig(void) {}
+void esplink_cutter_mod(int cc, int v) { (void)cc, (void)v; }
 void esplink_status(void) { printf("esp: no ESP UART in this gateware\n"); }
 void esplink_console(int argc, char** argv) { (void)argc, (void)argv, esplink_status(); }
 int esplink_sim(void) { return 0; }

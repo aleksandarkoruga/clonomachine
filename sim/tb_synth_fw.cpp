@@ -26,6 +26,9 @@
 #include "../fw/synth_ctl.h"
 #include "../fw/synth_preset.h"
 #include "../fw/synth_wt.h"
+extern "C" {
+#include "../esp/gen/genlink.h"
+}
 
 namespace {
 Vsynth_top* top;
@@ -79,13 +82,36 @@ void hw_write(uint32_t addr, uint32_t data) {
     while (!top->cmd_ready);
     top->cmd_valid = 0;
 }
+// the ESP's side of the generator LFOs (esp/gen/genlink.c), with no delay, and the 32nd ticks at
+// the synth's tempo (fw/esplink.c's): what fw/synth.c and the link do around each control tick
+static genlink g_gl;
+static double g_next32;
+static uint32_t g_step32;
+static void gen_reset(sy_state& s) {
+    genlink_init(&g_gl);
+    sy_gen_resend(&s);
+    g_next32 = double(out.size()), g_step32 = 0;
+}
+static void gen_link(sy_state& s) {
+    smp_event e[SY_GEN_EVENTS], o[16];
+    const int n = sy_gen_events(&s, e);
+    for (int i = 0; i < n; ++i)
+        genlink_rx(&g_gl, &e[i]);
+    for (int k; (k = genlink_pop(&g_gl, o, 16)) > 0;)
+        for (int i = 0; i < k; ++i)
+            sy_gen_in(&s, o[i].chan, o[i].b, o[i].value);
+}
 void samples(sy_state& s, int n) {  // n samples, a control tick every SY_TICK
     for (int i = 0; i < n; ++i) {
         const uint64_t until = (cyc / 1024 + 1) * 1024;
         while (cyc < until)
             cycle();
-        if (out.size() % SY_TICK == 0)
+        if (out.size() % SY_TICK == 0) {
+            for (; g_next32 <= double(out.size()); g_next32 += 48000.0 * 60000.0 / s.bpm_milli / 8)
+                sy_gen_tick32(&s, g_step32++);
             sy_tick(&s);
+            gen_link(s);
+        }
     }
 }
 
@@ -198,6 +224,7 @@ static void fresh(sy_state& s) {
     sy_init(&s, kFsQ16, hw_write);
     sy_set_tables(&s, g_tabs, g_ntab);
     sy_hw_reset(&s);
+    gen_reset(s);
 }
 
 static void set(sy_state& s, const char* name, double v) {

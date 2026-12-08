@@ -112,7 +112,7 @@ const VOICES = ["Drums", "Melody", "Third voice"];
 const SWITCH = "off < 64 ≤ on";
 const CONTROL_INFO = {
   none: ["–", "Not used."],
-  bufNum: ["0 .. 127, wraps at the bank's size", "Sample inside the voice's bank, instant (the bank is in SDRAM). On the drums also the cutter's sample."],
+  bufNum: ["0 .. 127, wraps at the bank's size", "Sample inside the voice's bank, instant (the bank is in SDRAM). Also the voice's cutter's sample."],
   bank: ["0 .. 127, wraps at the bank count", "Bank of the voice's folder; loads in the background while the old one plays."],
   rate: [p => p ? `${p.rate[0]} .. 1 at 63 .. ${p.rate[1]}, linear` : "rate[0] .. 1 at 63 .. rate[1], linear (the page's rate)",
          "Playhead speed at the global tempo: 1 in time, 0.5 half speed, negative backwards."],
@@ -135,7 +135,7 @@ const CONTROL_INFO = {
   paulstretch: ["0-42 off · 43-85 slow · 86-127 on", "Phase vocoder: random phases (Paulstretch's wash). Slow: it takes over as the playhead slows (all of it below 0.05x)."],
   noteMode: ["0-42 grid · 43-85 transients · 86-127 snapped", "Grid: notes 0..127 spread over the sample (0 = start, 127 = last frame). Transients: note k starts at transient k mod n (note 0 = the first). Snapped: the grid position moved to the nearest transient within half a 16th. A sample without transients plays as grid."],
   out: ["0-42 left · 43-85 right · 86-127 both", "Output channel of the voice."],
-  cutter: ["cutter < 64 ≤ MIDI", "Drums only: below 64 the ESP32 break cutter plays the voice, from 64 MIDI does."],
+  cutter: ["cutter < 64 ≤ MIDI", "Below 64 the voice's ESP32 break cutter plays it (one per voice, all set by the cutter channel), its notes ignored (the velocity still sets the volume); from 64 MIDI does."],
   repeats: ["0 .. 126 retriggers (127 = 126)", "Stutter: retriggers after each note, one per interval."],
   fxSend: ["0 .. 1, linear", "Send into the plate reverb (it comes back on the right output)."],
   volume: ["0 .. 1 at 63, linear; then equal dB steps to 4 (+12 dB) at 127 (95 = +6 dB)", "Volume on top of amp; the default velocity target (63 = unity), also while the cutter plays."],
@@ -170,9 +170,29 @@ const CUTTER = [ /* the cutter channel's CC 16.., each 0..127 */
   ["phrase bars", "the value = bars, 1 .. 127", "Phrase length, from the next phrase."],
   ["phrases / section", "1 .. 8", "Phrases per section of the conductor's form."],
   ["silences", "0 none · 1 .. 126 per phrase · 127 no limit (1 at start-up)", "Most drops and staccato gaps in a phrase; a release that drops out keeps one for itself."],
-  ["samples", "< 64 drum page's only · ≥ 64 the cutter may switch", "Whether the cutter only plays the sample the drum page (or OSC) picks, or may swap to its neighbours."],
+  ["samples", "< 64 the voice page's only · ≥ 64 the cutters may switch", "Whether each cutter only plays the sample its voice's page (or OSC) picks, or may swap to its neighbours."],
   ["arrangement", "0 the loop's own order .. 127 all arranged (127 at start-up)", "How many hits read from the re-arranged loop (progress + bar offset + metric stability) instead of where the loop would be; the cuts act on top."],
   ["preset", "0 .. 127 over 7: straight, edits, jungle, drill, tape, v13, texture", "Sets every knob (on a change of preset only)."],
+];
+const CUTTER_RHYTHM = [ /* the rhythm page (the controllers' cutter bank 2): [CC, name, range, what it does] */
+  [31, "complexity", "0 .. 6 (round(v 6 / 127)), 0 off", "Messiaen's principles on the phrase's rhythm, this many: the first bar's hits become a tala (durations in 16ths), the principles transform it, it runs through the phrase across the bar lines. From the next phrase."],
+  [32, "principles", "v 9 / 128: all · dots · added values · expansion · augmentation · inexact · chromatic · dissociation · Greek metres", "Which principles: all of them, or one."],
+  [33, "cycle", "v 15 / 128: free · next prime · 5 7 11 13 17 19 23 29 31 37 41 43 47", "The tala's length in 16ths, against the bar's 16."],
+  [34, "mirror", "0 .. 1", "How often the tala is made non-retrogradable (reads the same backwards)."],
+  [46, "rhythm on", "off < 64 ≤ on (on at start-up)", "The page's switch (the bank's bottom right). Off: as at rest, the knobs stay where they are; from the current bar the phrase's own bars come back, or on, a tala grows from this bar."],
+];
+const CUTTER_TIME = [ /* the time page (the controllers' cutter bank 3): heard time, everything on the 16th grid */
+  [47, "haunt", "0 .. 1", "An old take (a phrase as it was played) pulls this one's choices to its own: a cut or none, the move, where it read. Silent."],
+  [48, "haunt distance", "1 + v 15 / 127 = 1 .. 16 phrases back", "Which take haunts, and whose ghosts (at most the memory)."],
+  [49, "memory", "1 + v 15 / 127 = 1 .. 16 phrases (8 at start-up)", "How much heard history the forecast learns from, and how far back the haunt reaches."],
+  [50, "forecast", "(v - 64) / 63: -1 betray · 0 (64) none · +1 fulfil", "What the heard history expects on each 16th: fulfilled or betrayed, as often as it is sure."],
+  [51, "ghosts", "0 .. 1", "The old take's cuts where this one has none, faint, a 16th each."],
+  [52, "pre-echo", "0 .. 1", "A cut the forecast expects, heard faint a 16th before it."],
+  [55, "eerie presence", "0 .. 1", "Once a phrase at most: the cut the forecast is surest of left out (a silence)."],
+  [56, "eerie absence", "0 .. 1", "Once a phrase at most: a faint sound where the forecast is surest nothing comes."],
+  [57, "weird", "0 .. 1", "Rarely a cut from a sample further away in the bank (3 .. 8 along), then back."],
+  [58, "departed agent", "0 .. 1", "How often a rule (one move every 3, 5, 6 or 7 16ths) visits for 1 .. 4 phrases, then leaves."],
+  [62, "time on", "off < 64 ≤ on (on at start-up)", "The page's switch (the bank's bottom right). Off: as at rest from the next 16th, the knobs stay where they are; what is heard is still kept, so the forecast has its history when it is on again."],
 ];
 const CUTTER_MORE = [
   ["mod wheel", "0 .. 127", "Release, like its CC."],
@@ -263,15 +283,24 @@ function synDesc(name) {
   if ((m = name.match(/^env(\d)([AHDSR])$/)))
     return `Envelope ${m[1]}${m[1] === "1" ? " (amplitude)" : ""}: ` + { A: "attack", H: "hold", D: "decay", S: "sustain level", R: "release" }[m[2]] + ".";
   if ((m = name.match(/^lfo(\d)(\w+)$/)))
-    return `LFO ${m[1]}: ` + { Shape: "0 sine, 1 tri, 2 saw down, 3 saw up, 4 square, 5 S&H (in between crossfades)",
-      Rate: "rate, Hz (synced: cycles per beat, powers of two)", Sync: "rate in beats", Mode: "0 restarts per note, 1 one cycle, 2 free",
-      Rise: "fade-in time", Delay: "delay before it starts", Phase: "start phase" }[m[2]] + ".";
+    return `LFO ${m[1]}: ` + { Shape: "0 sine, 1 tri, 2 saw down, 3 saw up, 4 square, 5 S&H (in between crossfades; on a CC up to about 58); generators, a value a cycle (synced: on the clock's 32nds), from CC 64: 6 markov, 7 walk, 8 chaos, 9 net, 10 1/f, 11 sieve",
+      Rate: "rate, Hz (synced: cycles per beat, powers of two)", Sync: "rate in beats",
+      Mode: "0 restarts per note, 1 one cycle, 2 and up free (on a CC: 0-4, 5-12, 13-127); a generator's variant: markov states (0 = 2), walk order, chaos map (logistic, sine, tent), net neurons (4, 8, 16), 1/f octaves (0 = 4), sieve moduli (small primes, metric, odd, large primes, Fibonacci)",
+      Rise: "fade-in time", Delay: "delay before it starts", Phase: "start phase; a generator's seed",
+      Bounce: "a dropped ball: + speeds up, - slows down; a generator's character, tame to wild" }[m[2]] + ".";
   if ((m = name.match(/^mod(\d)(Src|Dst|Amt)$/))) {
     const dst = (names.synth || []).filter(n => names.synthInfo && names.synthInfo[n] && names.synthInfo[n].mod);
     return `Mod slot ${m[1]}: ` + { Src: "source: " + SYN_SOURCES.map((s, i) => i + " " + s).join(", "),
       Dst: "destination: 0 none, " + dst.map((s, i) => (i + 1) + " " + s).join(", "),
       Amt: "amount, of the destination's whole range (LFOs swing both ways)" }[m[2]] + ".";
   }
+  if ((m = name.match(/^sr(\d)(Src|Dst|Amt)$/)))
+    return `System route ${m[1]} (the voices, the reverb, the cutter; never in a preset): ` + {
+      Src: "source: " + (names.sysSrc || []).map((s, i) => i + " " + s).join(", ") +
+        " (an LFO's own copy: no note restarts it, synced on the clock's 32nds)",
+      Dst: "destination: " + (names.sysDst || []).map((s, i) => i + " " + s).join(", ") +
+        " (the knob stays where it is set; the route moves its sound)",
+      Amt: "amount, of the destination's whole range, either way" }[m[2]] + ".";
   if ((m = name.match(/^slot(\d)(Type|Oct)?$/)))
     return `Filter slot ${m[1]}: ` + (m[2] === "Type" ? "SVF type: 0 low-pass, 1 band-pass, 2 high-pass, 3 notch." :
       m[2] === "Oct" ? "cutoff offset, octaves." : "model: 0 clean SVF, 1 Moog ladder, 2 TB-303 diode ladder.");
@@ -469,9 +498,15 @@ function render() {
       const ctl = r.insertCell(); ctl.className = "ctl"; ctl.append(n, infoLine([rng, desc]));
       const val = r.insertCell(); val.className = "val"; val.innerHTML = '<div class="bar"><i></i></div>';
     });
+    [...CUTTER_RHYTHM, ...CUTTER_TIME].forEach(([num, n, rng, desc]) => {
+      const r = t.insertRow(); r.className = "row"; r.dataset.cc = num;
+      const cc = r.insertCell(); cc.className = "cc"; cc.textContent = num;
+      const ctl = r.insertCell(); ctl.className = "ctl"; ctl.append(n, infoLine([rng, desc]));
+      const val = r.insertCell(); val.className = "val"; val.innerHTML = '<div class="bar"><i></i></div>';
+    });
     c.append(t);
     const n = document.createElement("div"); n.className = "note";
-    n.textContent = "Set in the ESP's firmware. " + CUTTER_MORE.map(([k, r, d]) => `${k} (${r}): ${d}`).join(" · ");
+    n.textContent = "Set in the ESP's firmware. CC 35-45, 53, 54 and 59-61 are reserved. " + CUTTER_MORE.map(([k, r, d]) => `${k} (${r}): ${d}`).join(" · ");
     c.append(n);
     cards.append(c);
   }
@@ -499,8 +534,9 @@ function reference() {
   for (const k of listed(names.reverb, REVERB_INFO)) row(k, info(REVERB_INFO, k, null));
   sec("Wavetable synth page (MIDI 0 .. 127 over each range)");
   for (const k of (names.synth || []).filter(k => k !== "none")) row(k, synthInfo(k));
-  sec("Break cutter channel: CC 16 .. 30, then mod wheel, notes, pitch bend");
+  sec("Break cutter channel (all three cutters, one per voice): CC 16 .. 30, the rhythm page CC 31 .. 34, 46, the time page CC 47 .. 58, 62, then mod wheel, notes, pitch bend");
   CUTTER.forEach(([n, r, s], i) => row(`CC ${16 + i} ${n}`, [r, s]));
+  [...CUTTER_RHYTHM, ...CUTTER_TIME].forEach(([num, n, r, s]) => row(`CC ${num} ${n}`, [r, s]));
   for (const [n, r, s] of CUTTER_MORE) row(n, [r, s]);
   sec("Page and global settings");
   for (const [k, label] of [["channel", "channel"], ["voice", "voice"], ["cc", "first CC"], ["rate", "rate"],

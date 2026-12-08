@@ -85,6 +85,10 @@ int main(int argc, char** argv) {
     for (int m = 0; m < CUT_NMOVES; ++m)
         if (c.stats_hits[m])
             printf(" %s %d", cut_move_name(m), c.stats_hits[m]);
+    printf("\ntime page:");
+    for (int k = 0; k < CT_NUM; ++k)
+        if (c.stats_time[k])
+            printf(" %s %d", cut_time_stat_name(k), c.stats_time[k]);
     printf("\nsilences %d (%.2f per phrase), %.0f ms on average, longest %.0f ms\n", gaps, (double)gaps / phrases,
            gaps ? 1000 * gap_sum / gaps : 0.0, 1000 * gap_max);
     return 0;

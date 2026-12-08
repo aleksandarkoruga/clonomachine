@@ -4,6 +4,8 @@
 
 #include <string.h>
 
+#include "../esp/gen/gen.h"
+#include "../include/sampler_events.h"
 #include "dmath.h"
 #include "scales.h"
 
@@ -167,8 +169,10 @@ static void env_derive(struct sy_state* s, int e) {
 static void lfo_derive(struct sy_state* s, int l) {
     const int b = SP_LFO1SHAPE + 7 * l;
     double rate = nat_of(b + 1, s->knob[b + 1] / 65536.0);
+    s->lfo_sync[l] = 127;
     if (ival(s, b + 2)) { /* synced: cycles per beat, the nearest power of two */
         const int e = (int)(d_log(rate) / 0.69314718 + (rate >= 1 ? 0.5 : -0.5));
+        s->lfo_sync[l] = (int8_t)e;
         rate = 1;
         for (int i = 0; i < (e < 0 ? -e : e); ++i)
             rate = e < 0 ? rate * 0.5 : rate * 2;
@@ -179,6 +183,43 @@ static void lfo_derive(struct sy_state* s, int l) {
     s->lfo_rise[l] = (uint32_t)(nat_of(b + 4, s->knob[b + 4] / 65536.0) / dt);
     s->lfo_delay[l] = (uint32_t)(nat_of(b + 5, s->knob[b + 5] / 65536.0) / dt);
 }
+/* the LFO's generator from its knobs: a new type, mode or seed starts its stream again (a new
+   epoch); the character goes to the ESP as it moves */
+static void gen_config(struct sy_state* s, int l) {
+    const int b = SP_LFO1SHAPE + 7 * l;
+    struct sy_gen* G = &s->gen[l];
+    const int32_t shape = lin_q16(b, s->knob[b]); /* natural, Q16 */
+    const int type = shape >= SY_GEN_SHAPE * 65536 - 32768 ? clampi((shape + 32768) >> 16, SY_GEN_SHAPE, SY_GEN_SHAPE + GEN_NUM - 1) - SY_GEN_SHAPE : -1;
+    const int mode = type >= 0 ? clampi(ival(s, b + 3), 0, gen_nmodes(type) - 1) : 0;
+    const uint32_t seed = (uint32_t)s->knob[b + 6] + 1;
+    if (type != G->type || (type >= 0 && (mode != G->mode || seed != G->seed))) {
+        G->type = (int8_t)type, G->mode = (uint8_t)mode, G->seed = seed;
+        G->epoch = (uint8_t)((G->epoch + 1) & 63);
+        G->steps = 0, G->have_nxt = 0;
+        G->flags |= SYG_CONF;
+    }
+    const int32_t ch = lin_q16(SP_LFO1BOUNCE + l, s->knob[SP_LFO1BOUNCE + l]);
+    if (ch != G->character) {
+        G->character = ch;
+        G->flags |= SYG_CHAR;
+    }
+}
+/* a step: the next value becomes the one now (if it came; else the value holds till it does) */
+static void gen_advance(struct sy_state* s, int l) {
+    struct sy_gen* G = &s->gen[l];
+    ++G->steps;
+    if (G->have_nxt)
+        G->cur = G->nxt, G->have_nxt = 0;
+    G->flags |= SYG_STEP;
+}
+static int gen_on_grid(const struct sy_state* s, int l) { /* synced, a step at least a 32nd */
+    return s->lfo_sync[l] <= 3 && s->lfo_sync[l] >= -12;
+}
+static int classic_mode(const struct sy_state* s, int l) { /* per note / one cycle / free */
+    const int m = ival(s, SP_LFO1SHAPE + 7 * l + 3);
+    return m > 2 ? 2 : m;
+}
+
 static void porta_derive(struct sy_state* s) {
     const double t = nat_of(SP_PORTA, s->knob[SP_PORTA] / 65536.0), dt = (double)SY_TICK * 65536.0 / s->fs_q16;
     s->porta_k = t > 0.0005 ? (int32_t)(d_exp(-4.6 * dt / t) * 1073741824.0) : 0;
@@ -405,8 +446,11 @@ static void param_changed(struct sy_state* s, int p) {
     else if (p == SP_LIVEATTACK || p == SP_LIVELENGTH)
         for (int e = 0; e < 3; ++e)
             env_derive(s, e);
-    else if (p >= SP_LFO1SHAPE && p <= SP_LFO4PHASE)
+    else if (p >= SP_LFO1SHAPE && p <= SP_LFO4PHASE) {
         lfo_derive(s, (p - SP_LFO1SHAPE) / 7);
+        gen_config(s, (p - SP_LFO1SHAPE) / 7);
+    } else if (p >= SP_LFO1BOUNCE && p <= SP_LFO4BOUNCE)
+        gen_config(s, p - SP_LFO1BOUNCE);
     else if (p == SP_PORTA)
         porta_derive(s);
     else if (p == SP_SCALE || p == SP_TUNING || p == SP_ROOT || p == SP_SCALEMAP || p == SP_HARMONY || p == SP_HARMLEAD ||
@@ -566,8 +610,13 @@ void sy_init(struct sy_state* s, uint32_t fs_q16, sy_write_fn wr) {
     }
     for (int e = 0; e < 3; ++e)
         env_derive(s, e);
-    for (int l = 0; l < 4; ++l)
+    for (int l = 0; l < 4; ++l) {
+        s->gen[l].type = -1;
+        s->gen[l].cur = s->gen[l].nxt = 32768;
         lfo_derive(s, l);
+        gen_config(s, l);
+        s->gen[l].flags = 0; /* nothing to tell yet: the link sends it all when it comes up */
+    }
     porta_derive(s);
     for (int t = 0; t < 4; ++t)
         s->slot_model[t] = s->slot_prog[t] = -1;
@@ -656,7 +705,9 @@ void sy_note_on(struct sy_state* s, int note, int vel, int degree) {
         env_on(&v->env[e]);
     for (int l = 0; l < 4; ++l) {
         const int b = SP_LFO1SHAPE + 7 * l;
-        if (ival(s, b + 3) != 2) { /* not free running: from the start phase */
+        if (s->gen[l].type >= 0) /* a generator: its stream runs on, the delay and rise per note */
+            v->lfo[l].age = 0;
+        else if (classic_mode(s, l) != 2) { /* not free running: from the start phase */
             v->lfo[l].ph = (uint32_t)s->knob[b + 6] << 16;
             v->lfo[l].age = 0;
             v->lfo[l].done = 0;
@@ -934,10 +985,15 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
     for (int l = 0; l < 4; ++l) {
         const int b = SP_LFO1SHAPE + 7 * l;
         const struct sy_lfo* L = &v->lfo[l];
-        uint32_t wph;
-        int32_t amp;
-        bounce_warp(lfo_bounce(s, l), L->ph, s->lfo_inc[l], &wph, &amp);
-        int32_t y = 2 * mul16(lfo_shape(lin_q16(b, s->knob[b]), wph, L->held), amp) - 65536; /* bipolar */
+        int32_t y;
+        if (s->gen[l].type >= 0) /* a generator: its value now (the bounce is its character) */
+            y = 2 * s->gen[l].cur - 65536;
+        else {
+            uint32_t wph;
+            int32_t amp;
+            bounce_warp(lfo_bounce(s, l), L->ph, s->lfo_inc[l], &wph, &amp);
+            y = 2 * mul16(lfo_shape(lin_q16(b, s->knob[b]), wph, L->held), amp) - 65536; /* bipolar */
+        }
         if (L->age < s->lfo_delay[l]) /* delay, then a rise */
             y = 0;
         else if (L->age - s->lfo_delay[l] < s->lfo_rise[l])
@@ -1108,8 +1164,38 @@ static void voice_update(struct sy_state* s, int vi, int note_on) {
     W(s, A_AMP(vi), (uint32_t)amp & 0x3FFFF);
 }
 
+static uint32_t glfo_rnd(struct sy_state* s) { /* xorshift32 of its own */
+    uint32_t x = s->glfo_rng ? s->glfo_rng : 0x9E3779B9u;
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    return s->glfo_rng = x;
+}
+/* the system routes' copy of LFO l to phase ph: a new S&H value past a wrap or on a new bounce */
+static void glfo_to(struct sy_state* s, int l, uint32_t ph) {
+    const uint32_t old = s->glfo_ph[l];
+    if (ph < old && (uint32_t)(ph - old) < 0x80000000u) /* forwards over the wrap */
+        s->glfo_held[l] = (int32_t)(glfo_rnd(s) >> 16);
+    s->glfo_ph[l] = ph;
+    uint32_t wph;
+    int32_t amp;
+    const int bk = bounce_warp(lfo_bounce(s, l), ph, s->lfo_inc[l], &wph, &amp);
+    if (bk != s->glfo_bk[l]) {
+        s->glfo_bk[l] = (int8_t)bk;
+        s->glfo_held[l] = (int32_t)(glfo_rnd(s) >> 16);
+    }
+}
+
 void sy_tick(struct sy_state* s) {
     ++s->ticks;
+    for (int l = 0; l < 4; ++l)
+        if (s->gen[l].type < 0)
+            glfo_to(s, l, s->glfo_ph[l] + s->lfo_inc[l]);
+    for (int l = 0; l < 4; ++l) /* the generators off the grid: on their own phase */
+        if (s->gen[l].type >= 0 && !gen_on_grid(s, l)) {
+            const uint32_t np = s->gen[l].ph + s->lfo_inc[l];
+            if (np < s->gen[l].ph)
+                gen_advance(s, l);
+            s->gen[l].ph = np;
+        }
     for (int vi = 0; vi < SY_VOICES; ++vi) {
         struct sy_voice* v = &s->v[vi];
         if (!v->active) {
@@ -1125,11 +1211,10 @@ void sy_tick(struct sy_state* s) {
         for (int e = 0; e < 3; ++e)
             env_step(&s->envp[e], &v->env[e]);
         for (int l = 0; l < 4; ++l) {
-            const int b = SP_LFO1SHAPE + 7 * l;
             struct sy_lfo* L = &v->lfo[l];
             ++L->age;
-            const int mode = ival(s, b + 3);
-            if (L->age <= s->lfo_delay[l] || (mode == 1 && L->done))
+            const int mode = classic_mode(s, l);
+            if (s->gen[l].type >= 0 || L->age <= s->lfo_delay[l] || (mode == 1 && L->done))
                 continue;
             const uint32_t np = L->ph + s->lfo_inc[l];
             if (np < L->ph) { /* wrapped */
@@ -1155,4 +1240,70 @@ void sy_tick(struct sy_state* s) {
             voice_idle(s, vi);
         }
     }
+}
+
+/* ---- generator LFOs (struct sy_gen) -------------------------------------------------------- */
+void sy_gen_tick32(struct sy_state* s, uint32_t step) {
+    for (int l = 0; l < 4; ++l)
+        if (gen_on_grid(s, l)) {
+            const int e = s->lfo_sync[l]; /* 2^e cycles a beat: one every 2^(3 - e) 32nds */
+            if (s->gen[l].type >= 0) {
+                if ((step & ((1u << (3 - e)) - 1)) == 0)
+                    gen_advance(s, l);
+            } else { /* the system routes' copy: its phase from the clock, the phase knob on top */
+                const int sh = 29 + e; /* 2^(e - 3) cycles a 32nd */
+                glfo_to(s, l, (sh >= 32 ? 0u : step << sh) + ((uint32_t)s->knob[SP_LFO1SHAPE + 7 * l + 6] << 16));
+            }
+        }
+}
+
+int32_t sy_lfo_global(const struct sy_state* s, int l) {
+    if (l < 0 || l > 3)
+        return 0;
+    if (s->gen[l].type >= 0)
+        return 2 * s->gen[l].cur - 65536;
+    const int b = SP_LFO1SHAPE + 7 * l;
+    uint32_t wph;
+    int32_t amp;
+    bounce_warp(lfo_bounce(s, l), s->glfo_ph[l], s->lfo_inc[l], &wph, &amp);
+    return 2 * mul16(lfo_shape(lin_q16(b, s->knob[b]), wph, s->glfo_held[l]), amp) - 65536;
+}
+void sy_gen_in(struct sy_state* s, int chan, int seq8, int32_t v) {
+    struct sy_gen* G = &s->gen[chan & 3];
+    if (G->type < 0 || (chan >> 2) != G->epoch)
+        return; /* a stream that's over */
+    v = clampi(v, 0, 65536);
+    if ((uint8_t)seq8 == (uint8_t)G->steps) /* the value now: it came late (or it's the first) */
+        G->cur = v;
+    else if ((uint8_t)seq8 == (uint8_t)(G->steps + 1))
+        G->nxt = v, G->have_nxt = 1;
+}
+int sy_gen_events(struct sy_state* s, struct smp_event* out) {
+    int n = 0;
+    for (int l = 0; l < 4; ++l) {
+        struct sy_gen* G = &s->gen[l];
+        const int f = G->flags;
+        const uint8_t ch = (uint8_t)(l | G->epoch << 2);
+        G->flags = 0;
+        if (f & SYG_CHAR) /* before a new stream: it starts with it */
+            out[n++] = (struct smp_event){EV_GEN_CHAR, ch, 0, 0, G->character};
+        if (f & SYG_CONF)
+            out[n++] = (struct smp_event){EV_GEN_CONF, ch, (uint8_t)(G->type < 0 ? 255 : G->type), G->mode, (int32_t)G->seed};
+        if ((f & SYG_STEP) && G->type >= 0)
+            out[n++] = (struct smp_event){EV_GEN_STEP, ch, 0, 0, (int32_t)G->steps};
+    }
+    return n;
+}
+void sy_gen_resend(struct sy_state* s) {
+    for (int l = 0; l < 4; ++l) {
+        struct sy_gen* G = &s->gen[l];
+        if (G->type >= 0) {
+            G->epoch = (uint8_t)((G->epoch + 1) & 63);
+            G->steps = 0, G->have_nxt = 0;
+        }
+        G->flags |= SYG_CONF | SYG_CHAR;
+    }
+}
+int sy_lfo_mode_states(const struct sy_state* s, int l) {
+    return s->gen[l & 3].type >= 0 ? gen_nmodes(s->gen[l & 3].type) : 3;
 }

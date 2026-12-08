@@ -120,33 +120,35 @@ enum { SK_LIN, SK_EXP, SK_CUBE, SK_INT };
     SY(ENV3D,       env3D,       SK_CUBE, 0,     10,    1,      0)                               \
     SY(ENV3S,       env3S,       SK_LIN,  0,     1,     0,      0)                               \
     SY(ENV3R,       env3R,       SK_CUBE, 0,     10,    0.1,    0)                               \
-    /* LFOs: shape 0 sine 1 tri 2 saw down 3 saw up 4 square 5 S&H (fractions crossfade); rate Hz, \
-       or cycles per beat when synced (powers of two); mode 0 restarts per note 1 one cycle 2 free */ \
-    SY(LFO1SHAPE,   lfo1Shape,   SK_LIN,  0,     5,     0,      0)                               \
+    /* LFOs: shape 0 sine 1 tri 2 saw down 3 saw up 4 square 5 S&H (fractions crossfade), 6..11 a \
+       generator (fw/synth_ctl.h struct sy_gen: markov walk chaos net 1/f sieve); rate Hz, or \
+       cycles per beat when synced (powers of two); mode 0 restarts per note 1 one cycle 2 free \
+       (3.. as 2), a generator's: its modes (esp/gen/gen.h) */ \
+    SY(LFO1SHAPE,   lfo1Shape,   SK_LIN,  0,     11,    0,      0)                               \
     SY(LFO1RATE,    lfo1Rate,    SK_EXP,  0.01,  100,   1,      0)                               \
     SY(LFO1SYNC,    lfo1Sync,    SK_INT,  0,     1,     0,      0)                               \
-    SY(LFO1MODE,    lfo1Mode,    SK_INT,  0,     2,     0,      0)                               \
+    SY(LFO1MODE,    lfo1Mode,    SK_INT,  0,     15,    0,      0)                               \
     SY(LFO1RISE,    lfo1Rise,    SK_CUBE, 0,     10,    0,      0)                               \
     SY(LFO1DELAY,   lfo1Delay,   SK_CUBE, 0,     10,    0,      0)                               \
     SY(LFO1PHASE,   lfo1Phase,   SK_LIN,  0,     1,     0,      0)                               \
-    SY(LFO2SHAPE,   lfo2Shape,   SK_LIN,  0,     5,     0,      0)                               \
+    SY(LFO2SHAPE,   lfo2Shape,   SK_LIN,  0,     11,    0,      0)                               \
     SY(LFO2RATE,    lfo2Rate,    SK_EXP,  0.01,  100,   5,      0)                               \
     SY(LFO2SYNC,    lfo2Sync,    SK_INT,  0,     1,     0,      0)                               \
-    SY(LFO2MODE,    lfo2Mode,    SK_INT,  0,     2,     0,      0)                               \
+    SY(LFO2MODE,    lfo2Mode,    SK_INT,  0,     15,    0,      0)                               \
     SY(LFO2RISE,    lfo2Rise,    SK_CUBE, 0,     10,    0,      0)                               \
     SY(LFO2DELAY,   lfo2Delay,   SK_CUBE, 0,     10,    0,      0)                               \
     SY(LFO2PHASE,   lfo2Phase,   SK_LIN,  0,     1,     0,      0)                               \
-    SY(LFO3SHAPE,   lfo3Shape,   SK_LIN,  0,     5,     1,      0)                               \
+    SY(LFO3SHAPE,   lfo3Shape,   SK_LIN,  0,     11,    1,      0)                               \
     SY(LFO3RATE,    lfo3Rate,    SK_EXP,  0.01,  100,   1,      0)                               \
     SY(LFO3SYNC,    lfo3Sync,    SK_INT,  0,     1,     1,      0)                               \
-    SY(LFO3MODE,    lfo3Mode,    SK_INT,  0,     2,     0,      0)                               \
+    SY(LFO3MODE,    lfo3Mode,    SK_INT,  0,     15,    0,      0)                               \
     SY(LFO3RISE,    lfo3Rise,    SK_CUBE, 0,     10,    0,      0)                               \
     SY(LFO3DELAY,   lfo3Delay,   SK_CUBE, 0,     10,    0,      0)                               \
     SY(LFO3PHASE,   lfo3Phase,   SK_LIN,  0,     1,     0,      0)                               \
-    SY(LFO4SHAPE,   lfo4Shape,   SK_LIN,  0,     5,     5,      0)                               \
+    SY(LFO4SHAPE,   lfo4Shape,   SK_LIN,  0,     11,    5,      0)                               \
     SY(LFO4RATE,    lfo4Rate,    SK_EXP,  0.01,  100,   4,      0)                               \
     SY(LFO4SYNC,    lfo4Sync,    SK_INT,  0,     1,     1,      0)                               \
-    SY(LFO4MODE,    lfo4Mode,    SK_INT,  0,     2,     2,      0)                               \
+    SY(LFO4MODE,    lfo4Mode,    SK_INT,  0,     15,    2,      0)                               \
     SY(LFO4RISE,    lfo4Rise,    SK_CUBE, 0,     10,    0,      0)                               \
     SY(LFO4DELAY,   lfo4Delay,   SK_CUBE, 0,     10,    0,      0)                               \
     SY(LFO4PHASE,   lfo4Phase,   SK_LIN,  0,     1,     0,      0)                               \
@@ -212,7 +214,21 @@ enum { SK_LIN, SK_EXP, SK_CUBE, SK_INT };
     SY(LFO1BOUNCE,  lfo1Bounce,  SK_LIN,  -1,    1,     0,      0)                               \
     SY(LFO2BOUNCE,  lfo2Bounce,  SK_LIN,  -1,    1,     0,      0)                               \
     SY(LFO3BOUNCE,  lfo3Bounce,  SK_LIN,  -1,    1,     0,      0)                               \
-    SY(LFO4BOUNCE,  lfo4Bounce,  SK_LIN,  -1,    1,     0,      0)
+    SY(LFO4BOUNCE,  lfo4Bounce,  SK_LIN,  -1,    1,     0,      0)                               \
+    /* the system routes (appended): an LFO or a macro onto the voices, the reverb, the cutter;  \
+       never in a preset, include/sysroute_list.h (the sources, the destinations), fw/sysroute.c      */ \
+    SY(SR1SRC,     sr1Src,     SK_INT,  0,     8,     0,      0)                               \
+    SY(SR1DST,     sr1Dst,     SK_INT,  0,     73,    0,      0)                               \
+    SY(SR1AMT,     sr1Amt,     SK_LIN,  -1,    1,     0,      0)                               \
+    SY(SR2SRC,     sr2Src,     SK_INT,  0,     8,     0,      0)                               \
+    SY(SR2DST,     sr2Dst,     SK_INT,  0,     73,    0,      0)                               \
+    SY(SR2AMT,     sr2Amt,     SK_LIN,  -1,    1,     0,      0)                               \
+    SY(SR3SRC,     sr3Src,     SK_INT,  0,     8,     0,      0)                               \
+    SY(SR3DST,     sr3Dst,     SK_INT,  0,     73,    0,      0)                               \
+    SY(SR3AMT,     sr3Amt,     SK_LIN,  -1,    1,     0,      0)                               \
+    SY(SR4SRC,     sr4Src,     SK_INT,  0,     8,     0,      0)                               \
+    SY(SR4DST,     sr4Dst,     SK_INT,  0,     73,    0,      0)                               \
+    SY(SR4AMT,     sr4Amt,     SK_LIN,  -1,    1,     0,      0)
 
 #define SY_ENUM(id, name, kind, lo, hi, def, mod) SP_##id,
 enum { SYNTH_PARAMS(SY_ENUM) SP_NUM };

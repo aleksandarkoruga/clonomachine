@@ -54,7 +54,8 @@ char* strtok(char* s, const char* delim) {
     return t;
 }
 
-/* Minimal snprintf: %s %c %d %i %u %x %ld %lu %lx %%, optional width, zero-pad or '-' (left).
+/* Minimal snprintf: %s %c %d %i %u %x %ld %lu %lx %%, optional width (or *), zero-pad or '-'
+   (left), a precision for %s (%.12s, %.*s).
    Anything else is printed as it stands without taking an argument, so the ones after it would
    read the wrong arguments: host/test_esplog.c runs this one on the PC. */
 int vsnprintf(char* out, size_t size, const char* fmt, va_list ap) {
@@ -70,7 +71,23 @@ int vsnprintf(char* out, size_t size, const char* fmt, va_list ap) {
             *fmt == '-' ? (left = 1) : (zero = 1);
         if (left)
             zero = 0;
+        if (*fmt == '*') {
+            width = va_arg(ap, int);
+            ++fmt;
+            if (width < 0)
+                left = 1, zero = 0, width = -width;
+        }
         while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
+        int prec = -1;
+        if (*fmt == '.') {
+            ++fmt;
+            prec = 0;
+            if (*fmt == '*') {
+                prec = va_arg(ap, int);
+                ++fmt;
+            }
+            while (*fmt >= '0' && *fmt <= '9') prec = prec * 10 + (*fmt++ - '0');
+        }
         while (*fmt == 'l') { lng = 1; ++fmt; }
         char buf[24];
         int len = 0, neg = 0;
@@ -79,9 +96,10 @@ int vsnprintf(char* out, size_t size, const char* fmt, va_list ap) {
         case 's': {
             const char* s = va_arg(ap, const char*);
             if (!s) s = "(null)";
-            int l = (int)strlen(s);
+            int l = 0;
+            while (s[l] && (prec < 0 || l < prec)) ++l;
             for (int i = l; i < width && !left; ++i) PUT(' ');
-            while (*s) PUT(*s++);
+            for (int i = 0; i < l; ++i) PUT(s[i]);
             for (int i = l; i < width && left; ++i) PUT(' ');
             continue;
         }
@@ -119,3 +137,18 @@ int snprintf(char* out, size_t size, const char* fmt, ...) {
     va_end(ap);
     return r;
 }
+
+int sprintf(char* out, const char* fmt, ...) { /* the caller's buffer holds it, as with any sprintf */
+    va_list ap;
+    va_start(ap, fmt);
+    const int r = vsnprintf(out, (size_t)-1 >> 1, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+char* strcat(char* d, const char* s) {
+    strcpy(d + strlen(d), s);
+    return d;
+}
+
+long atol(const char* s) { return atoi(s); }

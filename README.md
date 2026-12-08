@@ -127,7 +127,8 @@
                          cache (samples.c), tempo / voice logic, USB-MIDI host
                          + MIDI pages (/midimap.json), Monomachine map, the
                          Twister and the E16's pages (twister.c,
-                         e16_layout.h), ESP link (esplink.c), reverb control
+                         e16_layout.h), the E16's layer (e16.c,
+                         e16_board.c), ESP link (esplink.c), reverb control
                          (reverb_ctl.c), playing state (state.c), LEDs
                          (leds.c), shell; the synth's control (synth_ctl.c,
                          synth_filt_ctl.c), wavetable levels (synth_wt.c),
@@ -367,22 +368,35 @@
    octaves for semitones, 1 for ratios, 0 dB, powers of two for bar lengths,
    note lengths at the tempo for the stutter interval, the LFO's shapes).
    Choices step (the reverb's glide mode too, and the cutter's phrase bars,
-   phrases per section, silences, sample switch and preset, sent as the values
-   the ESP reads as those states). A tap on an encoder flips an on / off, a
-   double tap sets the default. On synth mod, bank n is LFO n with four
-   destination slots (the routes from that LFO: turning an empty one up makes
-   a route, down to none frees it); the eight routes are synth routes, with
-   the four macros (knobs that act only as a route's source) on its bank 3.
+   phrases per section, silences, sample switch, preset, complexity,
+   principles and cycle, sent as the values the ESP reads as those states),
+   and a list only as far as there is something to pick, on the Twister as
+   on the E16 (<a href="fw/ctl.c">fw/ctl.c</a> ctl_steps: a voice's banks and its bank's
+   samples, the 109 scales, the 35 tunings, the card's wavetable banks and a
+   bank's tables), its ring full at the last one; the Machinedrum's CCs still
+   wrap over the library as before. A
+   tap on an encoder flips an on / off (the cutter's banks 2 and 3 have
+   theirs bottom right), a double tap sets the default (on the cutter's banks
+   2 and 3: the knobs at rest, the switches on). On synth
+   mod, bank n is LFO n with four destination slots (the routes from that LFO:
+   turning an empty one up makes a route, down to none frees it); the eight
+   routes are synth routes, with the four macros (knobs that act only as a
+   route's source) on its bank 3 and the system routes (below) on bank 4.
    After a bank or instrument change the encoder with the bank's number
-   blinks; <a href="host/twister_layout.py">host/twister_layout.py</a> prints the layout (<a href="host/test_twister.c">host/test_twister.c</a>
-   checks the controls on the PC). The right top button keeps the synth's
-   patch (synth keep, see 07), the right bottom one undoes it. Console twister
-   (status, fine / coarse ticks for a whole range, in to feed it a message).
+   blinks; <a href="host/twister_layout.py">host/twister_layout.py</a> prints the layout, with a page of what
+   each cutter knob does and its values (from <a href="include/param_info.txt">include/param_info.txt</a>);
+   <a href="host/test_twister.c">host/test_twister.c</a> checks the controls on the PC. The right top
+   button keeps the synth's patch (synth keep, see 07), the right bottom one
+   undoes it. Console twister (status, fine / coarse ticks for a whole range,
+   in to feed it a message).
 
    ░▒▓ OXI E16 ▓▒░ ···························································
 
-   The OXI E16 takes over from it with our own firmware (<a href="e16/README.md">e16/README.md</a>, in
-   progress: the E16's side and a PC simulator so far).
+   The OXI E16 takes over from it with our own firmware (<a href="e16/README.md">e16/README.md</a>):
+   the E16's side, a PC simulator, and the board's layer (<a href="fw/e16.c">fw/e16.c</a>: the
+   E16 on the USB host's second port, its pages, values, lists and views).
+   The layer is built and tested on the PC against the simulator's
+   stand-in (<a href="host/e16_cboard_test.py">host/e16_cboard_test.py</a>); on the unit once the E16 is here.
 
    ░▒▓ MIDI PAGES ▓▒░ ························································
 
@@ -393,7 +407,7 @@
    one (16, 16, 25) drive bufNum bank rate pitch gate interval (the 6 the MD's
    MIDI machine sends), then repeats fxSend overlap randPos randomPitch prob
    separation maxGrains tempoLock bgAdvance envHold pvTransient; velocity =
-   volume (a multiplier on top of amp, also while the cutter plays voice 0:
+   volume (a multiplier on top of amp, also while a cutter plays the voice:
    0..1 up to 63, then up to +12 dB at 127), pitch bend = cutter handover
    (voice 0) / noteMode (the MD sends only its 7 coarse bits), mod wheel =
    grains / time stretcher, aftertouch = grainDur. gate: 1/32 bar .. 16 bars,
@@ -452,10 +466,11 @@
    thru-zero FM, ...), a sub and noise into a quad morph filter (four slots of
    clean SVF, Moog, TB-303 or a low-pass gate, blended by an XY morph), three
    envelopes, four LFOs (each with a bounce: its cycle as a dropped ball, the
-   shape repeating shorter and lower each time, speeding up or slowing down)
-   and an 8-slot mod matrix; mono / legato / portamento. Played on MIDI
-   channel 9 (its page in /midimap.json), by OSC (/synth/...) or the console
-   (synth, synth params, synth note 60, synth cutoff 800).
+   shape repeating shorter and lower each time, speeding up or slowing down;
+   or a generator, below) and an 8-slot mod matrix; mono / legato /
+   portamento. Played on MIDI channel 9 (its page in /midimap.json), by OSC
+   (/synth/...) or the console (synth, synth params, synth note 60, synth
+   cutoff 800).
    · WAVETABLES are prepared on the PC: <a href="host/prepare_wt.sh">host/prepare_wt.sh</a> &lt;card&gt; [WAVs /
      folders] writes the built-ins (basic, saw, square, pwm, sine, formant,
      fold) and any wavetable WAVs (frames from the "clm " chunk, else 2048
@@ -482,6 +497,41 @@
      a short strike on the cutoff (an envelope of 10-50 ms) gives the pluck,
      ~150-250 ms long; an LFO with a bounce on the cutoff gives a bouncing
      ball.
+   · GENERATOR LFOs: an LFO's shape past S&amp;H (6..11) plays a generator
+     instead of a cycle: markov (a feedback Markov chain), walk (GENDY-style
+     Cauchy steps between barriers), chaos (the logistic, sine or tent map),
+     net (a feedback neural net), 1/f (white to pink to brown) or sieve
+     (residue classes on the step counter); <a href="esp/gen/gen.h">esp/gen/gen.h</a> describes them. One
+     value a cycle of the LFO's rate, held till the next; synced, the steps
+     fall on the clock's 32nds (rate 4: every 16th). The LFO's other knobs
+     become the generator's: mode its variant (the markov's 2..16 states, the
+     walk's order, the chaos map, the net's 4 / 8 / 16 neurons, the 1/f's
+     octaves, the sieve's moduli; the Twister's ring and the E16 follow the
+     count), phase its seed (the same seed, the same stream), bounce its
+     character from tame to wild (the chaos map through its period doublings,
+     the net from a fixed row to a changing one, the sieve from one class to
+     six). Delay and rise still act per note; the three voices share one
+     stream. The ESP computes the streams (<a href="include/sampler_events.h">include/sampler_events.h</a> EV_GEN_*,
+     <a href="esp/gen/genlink.c">esp/gen/genlink.c</a>): the board tells it each step and holds the value now
+     and the next one, so a step never waits for the link; a new type, mode
+     or seed starts the stream again, and so does an ESP restart. A preset
+     keeps the knobs (a morph switches a generator at the middle), not the
+     stream's state. <a href="host/test_genlfo.c">host/test_genlfo.c</a> runs both sides with a delaying link.
+   · SYSTEM ROUTES (sr1..4 Src / Dst / Amt, the routes' 4th page on the
+     Twister and the E16): an LFO or a macro onto a sampler voice's control
+     (rate, pitch, gate, grainDur, randPos, fxSend, volume ...), the reverb's
+     (size, decay, damp ... shimmer) or the cutter's (energy .. surprise,
+     arrangement, mirror, the time page's knobs: its CCs, sent to the ESP);
+     <a href="include/sysroute_list.h">include/sysroute_list.h</a> lists them. The amount is of the destination's
+     whole range, either way, on top of the knob: the knob stays where it is
+     set (the rings, a turn and the saved state see it), the route moves the
+     sound, and the knob comes back when the route goes. They read each LFO
+     from a copy of its own that no note restarts (a synced one on the clock's
+     32nds, its phase knob the offset; a generator as it steps) and are never
+     in a synth preset, so a preset from the Machinedrum doesn't rewire the
+     reverb or the cutter. <a href="fw/sysroute.c">fw/sysroute.c</a>, console "synth routes";
+     <a href="host/test_sysroute.c">host/test_sysroute.c</a> checks them against stand-ins of the voices, the
+     reverb and the link.
    · PRESETS on the card, /presets/NNN_name.json (<a href="fw/synth_preset.h">fw/synth_preset.h</a>: the patch
      in natural units with the parameter names, the tables by name). presetA
      and presetB pick two by number, presetMorph morphs the patch between them
@@ -504,7 +554,9 @@
      /sdwt.bin, sdwt stress &lt;n&gt; n of them at random sizes, sdwt rm removes it.
      <a href="host/lpg_presets.py">host/lpg_presets.py</a> builds a set around the low-pass gate and the bounce
      (lab renders each in the simulator for its level, upload saves them
-     through the board).
+     through the board), <a href="host/gen_presets.py">host/gen_presets.py</a> presets 90..100 around the
+     generator LFOs; <a href="host/card_presets.sh">host/card_presets.sh</a> puts a set on the card on the PC
+     (the older files of those numbers kept aside, then removed).
    · LIVE CONTROLS for a drum machine's few knobs, offsets on whatever the
      preset set (not saved in presets): liveAttack (every attack), liveLength
      (every decay and release: short to long notes in one knob), liveTune
@@ -685,10 +737,12 @@
    <a href="esp/cutter/">esp/cutter/</a> is the procedural break cutter (portable C): metric weight x
    tension -&gt; how far a hit moves from the loop -&gt; a move from a palette
    (reorder, repeat, mangle, texture, silence), phrase memory, release, an
-   optional conductor. It runs on the on-board ESP32 inside our own
-   MicroPython (<a href="esp/mpy">esp/mpy</a>: C module cutter + the 3 Mbaud link on the ESP's UART0
-   pins, moved to UART1 when it starts; <a href="esp/boards/ULX3S_CUTTER">esp/boards/ULX3S_CUTTER</a>; app <a href="esp/py">esp/py</a>,
-   settings /cutter.json on the ESP):
+   optional conductor. Three of them, one per sampler voice (drums, melody 1,
+   melody 2): the same knobs, each with its own dice, its voice's sample and
+   loop length, its own heard history. They run on the on-board ESP32 inside
+   our own MicroPython (<a href="esp/mpy">esp/mpy</a>: C module cutter + the 3 Mbaud link on the
+   ESP's UART0 pins, moved to UART1 when it starts; <a href="esp/boards/ULX3S_CUTTER">esp/boards/ULX3S_CUTTER</a>;
+   app <a href="esp/py">esp/py</a>, settings /cutter.json on the ESP):
 
    # once: ESP-IDF 5.2.2 + MicroPython 1.24.1 -&gt; tools/esp
      <a href="host/esp32/setup_toolchain.sh">host/esp32/setup_toolchain.sh</a>
@@ -725,37 +779,95 @@
      build/host/cutter_sim 6 16 173.5 -q 16=127 27=1 # ... with \
          cutter-channel CCs
 
-   It plays voice 0 only while it owns it (drum page pitch bend below the
-   centre, or cutter 1). Its speeds are relative to the voice's own rate and
-   pitch, however they were set (the drum page, the Twister, OSC, the
-   console): its 1 is the voice's setting, so a slowed or detuned voice stays
-   so under the cutter, and moving rate or pitch while it plays moves its cuts
-   too.
+   A cutter plays its voice only while the voice's cutter switch is on: the
+   drums' at the bottom right of the controllers' cutter bank 1 (or the drum
+   page's pitch bend below the centre), melody 1's and 2's in the bottom row
+   of bank 2 (or a "cutter" control on their MIDI pages), on the console
+   cutter &lt;voice&gt; &lt;0|1&gt; (cutter &lt;0|1&gt;: the drums). Each is saved with the
+   state. While a voice is its cutter's, its MIDI notes are ignored as the
+   drums' are (the velocity still sets the volume, the gate knob how long each
+   cut sounds). Handed back to MIDI, the voice returns as it was: the board
+   keeps its sample, stutter (repeats, interval), gain, gate hold and
+   bgAdvance from the moment the cutter took it and puts them back (a control
+   moved meanwhile comes back at its new value). Its speeds are relative to
+   the voice's own rate and pitch, however they were set (the voice's page,
+   the Twister, OSC, the console): its 1 is the voice's setting, so a slowed
+   or detuned voice stays so under the cutter, and moving rate or pitch while
+   it plays moves its cuts too.
 
-   MIDI channel 7 (cutterChannel) goes to it: CC 16.. energy density
+   MIDI channel 7 (cutterChannel) goes to all three: CC 16.. energy density
    syncopation anchor build character release memory surprise, CC 25 phrase
    bars (the value, 1..127), CC 26 phrases per section (1..8), CC 27 silences
    per phrase at most (drops and staccato gaps; 0 none, 127 no limit, 1 at
    start-up; a release that drops out keeps one for itself), CC 28 samples
-   (below 64 only the drum page's, from 64 the cutter may switch; switching at
-   start-up), CC 29 arrangement (0 the loop's own order .. 127 every hit from
-   the arrangement; 127 at start-up), CC 30 preset (0..127 spread over the
-   presets), mod wheel = release, notes = the rhythmic intensity (the note
+   (below 64 only the voice page's, from 64 the cutter may switch; switching
+   at start-up), CC 29 arrangement (0 the loop's own order .. 127 every hit
+   from the arrangement; 127 at start-up), CC 30 preset (0..127 spread over
+   the presets), mod wheel = release, notes = the rhythmic intensity (the note
    number 0..127 is the syncopation knob: the remaining bars of the phrase
    take it at once, several notes a bar are fine), pitch bend above the centre
    = the conductor plays the form.
+
+   The rhythm page (CC 31.., the controllers' cutter bank 2) acts on metric
+   time; at rest (CC 31 0) the cutter plays as without it. CC 31 complexity:
+   0..6 of Messiaen's principles on the phrase's rhythm (the first bar's hits
+   become a tala, its durations in 16ths; the principles transform it, and it
+   runs through the phrase at its own length, across the bar lines; from the
+   next phrase). CC 32 which ones: all, dots, added values, expansion /
+   contraction, augmentation / diminution, inexact augmentation, chromatic
+   durations, dissociation / coagulation, Greek metres. CC 33 the tala's
+   length: free, the next prime, or a prime 5..47. CC 34 how often it is made
+   non-retrogradable. CC 46 is the page's switch (the bank's bottom right, as
+   page 1's is the cutter's own; on at start-up): off, the page is at rest and
+   its knobs stay where they are; switched in a phrase it acts from the
+   current bar, off bringing back the phrase's own bars (as they were before
+   the tala), on growing a tala from this bar. CC 35-45 are reserved (CC 39-42
+   did a Risset accelerando on the hits' rate, taken out: it pulled breakbeats
+   off their grid; they do nothing now). <a href="host/test_cutter_rhythm.c">host/test_cutter_rhythm.c</a> checks each
+   principle against its definition, that CC 39-42 change nothing, and the
+   switch; <a href="host/cutter_gaps.c">host/cutter_gaps.c</a> how long voice 0 goes without a hit or a held
+   gate; <a href="host/test_cutter_voices.c">host/test_cutter_voices.c</a> the three cutters (each on its own voice,
+   the same phrase grid, their own dice and history).
+
+   The time page (CC 47.., the controllers' cutter bank 3) acts on heard
+   time: the cutter keeps what it played, 16th by 16th (2048 of them, a
+   take per phrase), and plays against it. All it adds sits on the 16th
+   grid at the voice's own speed: no hit moves in time. At rest (all 0, the
+   memory and the forecast 64) the cutter plays as without it. CC 47 haunt:
+   the take some phrases back pulls this one's choices to its own (a cut or
+   none, the move, where it read), silently. CC 48 how far back (1..16
+   phrases). CC 49 memory: how many phrases the forecast learns from (1..16,
+   8 at start-up). CC 50 the forecast (the chance of a cut on each 16th from
+   the history: the same 16th in the kept takes and this take's bars so far,
+   combined by their certainty as in IDyOM): above the centre the cutter
+   fulfils it, below it betrays it. CC 51 ghosts: the old take's cuts where
+   this one has none, faint for a 16th. CC 52 pre-echo: a cut the forecast
+   expects, faint, a 16th before it. CC 55 eerie presence: once a phrase at
+   most, the cut the forecast is surest of is left out (a silence). CC 56
+   eerie absence: a faint sound where it is surest nothing comes. CC 57
+   weird: rarely a cut from a sample 3..8 further along the bank, then back.
+   CC 58 departed agent: how often a rule (one move every 3, 5, 6 or 7
+   16ths) visits for 1..4 phrases, then leaves. CC 62 is the page's switch
+   (the bank's bottom right, on at start-up): off, the page is at rest from
+   the next 16th (a visiting agent leaves) and its knobs stay where they
+   are; what is heard is still kept, so the forecast and the haunt have
+   their history when it is on again. CC 53, 54, 59-61 are free.
+   <a href="host/test_cutter_time.c">host/test_cutter_time.c</a> checks the rest, the grid, each knob and the
+   switch.
 
    The core is the SC cutters' arrangement: every hit reads from (progress +
    bar offset + metric stability) rounded to 1/16 of the buffer, so the loop's
    pieces come in a new order, and the cuts act on that. Hits come from the SC
    pattern generator: density hits, the bits of an intensity number (the
    syncopation knob, randomised within its step) on the 16ths in bit-reversal
-   order (downbeat, half bar, quarters, 8ths, 16ths). The drum page's sample
-   knob (or OSC /slot/0/bufNum) picks the cutter's sample; its velocity
+   order (downbeat, half bar, quarters, 8ths, 16ths). A voice's sample knob
+   (or OSC /slot/&lt;n&gt;/bufNum) picks its cutter's sample; its velocity
    (volume) and gate stay MIDI's, so the gate knob sets how long each cut
    sounds; stutters, freezes and tape stops hold the gate open until they
-   return. After a stutter, a ratchet or a silence the arrangement comes back
-   on the next 16th, at full volume.
+   return, and a phrase's release that lets the loop run holds it till the
+   phrase's one (before, voice 0 went silent there once the gate ran out).
+   After a stutter, a ratchet or a silence the arrangement comes back on the
+   next 16th, at full volume.
 
    Presets: straight, edits, jungle, drill, tape, v13, texture.
 

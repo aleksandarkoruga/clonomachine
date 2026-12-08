@@ -14,6 +14,8 @@ static uint32_t xs(uint32_t* s) {
 }
 static float uni(uint32_t* s) { return (float)(xs(s) >> 8) * (1.0f / 16777216.0f); }
 static float clamp01(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+static int clampi(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi : x; }
+static int rnd(uint32_t* s, int n) { return n > 0 ? (int)(xs(s) % (uint32_t)n) : 0; }
 
 /* every 16th takes the same number of draws from the phrase's stream, so a replayed phrase
    (memory) lines up draw for draw; each can be mutated from the fresh stream */
@@ -77,6 +79,8 @@ static void params_default(struct cut_params* p) {
     p->max_silences = 1;
     p->swap = 1;
     p->arrange = 1.0f;
+    for (int k = 0; k < CX_NUM; ++k)
+        p->x[k] = (uint8_t)CX_DEFAULT(k);
 }
 
 void cut_preset(struct cutter* c, int n) {
@@ -108,7 +112,31 @@ void cut_set_swap(struct cutter* c, int on) { c->p.swap = !!on; }
 
 void cut_set_arrange(struct cutter* c, float v) { c->p.arrange = clamp01(v); }
 
+static void x_effective(struct cutter* c);
+static void rebar(struct cutter* c, int messiaen_on);
+
+/* the rhythm and time pages: the Messiaen knobs from the next phrase, the time page's at the next
+   16th. The rhythm page's switch acts from the current bar: off, the phrase's own bars come back
+   (as they were before the tala); on, a tala grows from the current bar. */
+void cut_set_x(struct cutter* c, int k, int v) {
+    if (k < 0 || k >= CX_NUM)
+        return;
+    const int was = c->p.x[CX_RHYTHM_ON] >= 64;
+    c->p.x[k] = (uint8_t)clampi(v, 0, 127);
+    if (k == CX_RHYTHM_ON && (v >= 64) != was) {
+        x_effective(c);
+        rebar(c, v >= 64);
+    }
+}
+
+static const char* const k_principle[MP_NUM] = {"all",       "dots",    "added values",       "expansion",
+                                               "augmentation", "inexact", "chromatic durations", "dissociation",
+                                               "greek metres"};
+const char* cut_principle_name(int p) { return p >= 0 && p < MP_NUM ? k_principle[p] : "?"; }
+
 static uint16_t bar_pattern(struct cutter* c, float density, float sync);
+static void messiaen(struct cutter* c, int b0);
+static float wrap01(float x);
 static int bar16(const struct cutter* c);
 static int phrase16(const struct cutter* c);
 
@@ -122,7 +150,22 @@ void cut_set_intensity(struct cutter* c, float v) {
         return;
     const int pos = (int)((c->step / 2) % (uint32_t)phrase16(c));
     for (int b = pos / bar16(c); b < c->e.phrase_bars && b < CUT_MAX_BARS; ++b)
-        c->bar_pattern[b] = bar_pattern(c, c->e.knob[CK_DENSITY], v);
+        c->bar_pattern[b] = c->plain_pattern[b] = bar_pattern(c, c->e.knob[CK_DENSITY], v);
+    messiaen(c, pos / bar16(c));
+}
+
+/* the rhythm page's switch: from the current bar on, the phrase's own bars (off) or a tala grown
+   from the current bar (on) */
+static void rebar(struct cutter* c, int messiaen_on) {
+    if (!c->have_step)
+        return;
+    const int pos = (int)((c->step / 2) % (uint32_t)phrase16(c));
+    for (int b = pos / bar16(c); b < c->e.phrase_bars && b < CUT_MAX_BARS; ++b)
+        c->bar_pattern[b] = c->plain_pattern[b];
+    if (messiaen_on)
+        messiaen(c, pos / bar16(c));
+    else
+        c->tala_n = c->tala_seed_n = c->tala_nops = 0;
 }
 
 void cut_init(struct cutter* c, uint32_t seed) {
@@ -131,6 +174,8 @@ void cut_init(struct cutter* c, uint32_t seed) {
     cut_preset(c, 1);
     c->e = c->p;
     c->rng_fresh = seed ? seed : 1;
+    c->rng_time = (seed ^ 0x5BD1E995u) | 1;
+    c->presence_at = c->absence_at = -1;
     c->bpm = 120;
     c->n16 = 16;
     c->last_buf = -1;
@@ -161,11 +206,20 @@ static void conductor_next(struct cutter* c) {
     c->cond_state = next;
 }
 
+/* the rhythm and time pages as they act: a page switched off is at rest, its knobs kept */
+static void x_effective(struct cutter* c) {
+    memcpy(c->e.x, c->p.x, sizeof(c->e.x));
+    for (int k = 0; k < CX_NUM; ++k)
+        if (k != CX_RHYTHM_ON && k != CX_TIME_ON && c->p.x[k < 16 ? CX_RHYTHM_ON : CX_TIME_ON] < 64)
+            c->e.x[k] = (uint8_t)CX_REST(k);
+}
+
 /* what plays: the knobs, through the conductor's section state (q: progress in the section).
    The phrase geometry only changes at a phrase start (geometry = 1). */
 static void effective(struct cutter* c, float q, int geometry) {
     const int bpb = c->e.beats_per_bar, pb = c->e.phrase_bars, sp = c->e.section_phrases;
     c->e = c->p;
+    x_effective(c);
     if (!geometry && pb > 0) {
         c->e.beats_per_bar = bpb;
         c->e.phrase_bars = pb;
@@ -274,6 +328,477 @@ static uint16_t bar_pattern(struct cutter* c, float density, float sync) {
     return pat;
 }
 
+/* ---- Messiaen's principles (the rhythm page) ------------------------------------------------
+ * A tala is a list of durations in 16ths. Its principles of rhythm, as operations on it:
+ *   dots             a value gains half of itself (a dot), or a dotted value loses its dot
+ *   added values     a short value (one 16th) is added
+ *   expansion        one value grows by a 16th and back over four statements (|1,3| |2,3| |3,3| |2,3|)
+ *   augmentation     the tala followed by its augmentation (x2) or diminution (/2)
+ *   inexact          the same, a 16th too long or too short here and there
+ *   chromatic        a run of durations rising or falling by a 16th (|1,2,3,4,5| or back)
+ *   dissociation     a value split in two a little too long or short, or values coagulated in one
+ *   greek metres     two or three values replaced by a Greek foot (short = u, long = 2u)
+ * then non-retrogradable (a palindrome around its central value) and a prime length (the
+ * principle of prime numbers: added values or shortened ones until the length is prime). */
+struct tala {
+    int n;
+    uint8_t d[CUT_TALA_MAX];
+};
+static int tala_len(const struct tala* t) {
+    int L = 0;
+    for (int i = 0; i < t->n; ++i)
+        L += t->d[i];
+    return L;
+}
+static int tala_insert(struct tala* t, int at, int v) {
+    if (t->n >= CUT_TALA_MAX)
+        return 0;
+    for (int i = t->n; i > at; --i)
+        t->d[i] = t->d[i - 1];
+    t->d[at] = (uint8_t)clampi(v, 1, 48);
+    ++t->n;
+    return 1;
+}
+static void tala_remove(struct tala* t, int at) {
+    for (int i = at; i + 1 < t->n; ++i)
+        t->d[i] = t->d[i + 1];
+    --t->n;
+}
+static int tala_append(struct tala* t, const struct tala* u, int mul, int div, int jitter, uint32_t* r) {
+    if (t->n + u->n > CUT_TALA_MAX)
+        return 0;
+    for (int i = 0; i < u->n; ++i) {
+        int v = u->d[i] * mul / div;
+        if (jitter && rnd(r, 3) == 0)
+            v += rnd(r, 2) ? 1 : -1;
+        t->d[t->n++] = (uint8_t)clampi(v, 1, 48);
+    }
+    return 1;
+}
+
+static const uint8_t k_feet[][5] = { /* {count, values}: short 1, long 2 */
+    {2, 1, 2},       {2, 2, 1},       {2, 2, 2},       {3, 1, 1, 1},    {3, 2, 1, 1},    {3, 1, 1, 2},
+    {3, 1, 2, 1},    {3, 2, 1, 2},    {3, 1, 2, 2},    {3, 2, 2, 1},    {3, 2, 2, 2},    {4, 2, 1, 1, 2},
+    {4, 1, 1, 2, 2}, {4, 2, 2, 1, 1}, {4, 2, 1, 1, 1}, {4, 1, 2, 1, 1}, {4, 1, 1, 2, 1}, {4, 1, 1, 1, 2},
+    {4, 1, 2, 2, 2},
+}; /* iamb, trochee, spondee, tribrach, dactyl, anapest, amphibrach, cretic, bacchius, antibacchius,
+      molossus, choriamb, ionics minor and major, the four paeons, an epitrite */
+#define NFEET ((int)(sizeof(k_feet) / sizeof(k_feet[0])))
+
+static int principle(struct tala* t, int p, uint32_t* r) {
+    struct tala u = *t;
+    switch (p) {
+    case MP_DOTS: {
+        int dotted[CUT_TALA_MAX], nd = 0, plain[CUT_TALA_MAX], np = 0;
+        for (int i = 0; i < t->n; ++i) {
+            if (t->d[i] % 3 == 0)
+                dotted[nd++] = i;
+            if (t->d[i] >= 2)
+                plain[np++] = i;
+        }
+        if (nd && (!np || rnd(r, 2))) { /* subtract a dot */
+            const int i = dotted[rnd(r, nd)];
+            t->d[i] = (uint8_t)(t->d[i] * 2 / 3);
+            return 1;
+        }
+        if (!np)
+            return 0;
+        const int i = plain[rnd(r, np)]; /* add a dot */
+        t->d[i] = (uint8_t)clampi(t->d[i] + t->d[i] / 2, 1, 48);
+        return 1;
+    }
+    case MP_ADDED:
+        return tala_insert(t, rnd(r, t->n + 1), 1);
+    case MP_EXPAND: { /* t, t with value i + 1, + 2, + 1 */
+        const int i = rnd(r, t->n);
+        for (int k = 1; k <= 3; ++k) {
+            struct tala w = u;
+            w.d[i] = (uint8_t)clampi(w.d[i] + (k == 2 ? 2 : 1), 1, 48);
+            if (!tala_append(t, &w, 1, 1, 0, r)) {
+                *t = u;
+                return 0;
+            }
+        }
+        return 1;
+    }
+    case MP_AUGMENT:
+    case MP_INEXACT: {
+        int even = 1;
+        for (int i = 0; i < t->n; ++i)
+            even &= t->d[i] % 2 == 0;
+        const int dim = even && rnd(r, 2);
+        if (!tala_append(t, &u, dim ? 1 : 2, dim ? 2 : 1, p == MP_INEXACT, r)) {
+            *t = u;
+            return 0;
+        }
+        return 1;
+    }
+    case MP_CHROMATIC: { /* 1, 2, .. k (or back) as long as the tala, the rest on the longest */
+        const int L = tala_len(t);
+        int k = 1;
+        while ((k + 1) * (k + 2) / 2 <= L && k + 1 < CUT_TALA_MAX)
+            ++k;
+        const int down = rnd(r, 2);
+        t->n = k;
+        for (int i = 0; i < k; ++i)
+            t->d[i] = (uint8_t)(down ? k - i : i + 1);
+        t->d[down ? 0 : k - 1] = (uint8_t)clampi(t->d[down ? 0 : k - 1] + L - k * (k + 1) / 2, 1, 48);
+        return 1;
+    }
+    case MP_DISSOCIATE: {
+        if (t->n >= 3 && rnd(r, 2)) { /* coagulation: two or three values in one */
+            const int m = 2 + rnd(r, 2), i = rnd(r, t->n - m + 1);
+            int s = 0;
+            for (int k = 0; k < m; ++k)
+                s += t->d[i + k];
+            for (int k = 1; k < m; ++k)
+                tala_remove(t, i + 1);
+            t->d[i] = (uint8_t)clampi(s, 1, 48);
+            return 1;
+        }
+        int big[CUT_TALA_MAX], nb = 0;
+        for (int i = 0; i < t->n; ++i)
+            if (t->d[i] >= 3)
+                big[nb++] = i;
+        if (!nb || t->n >= CUT_TALA_MAX)
+            return 0;
+        const int i = big[rnd(r, nb)], v = t->d[i]; /* dissociation: halves, a 16th off */
+        const int a = v / 2, b = v - a + (rnd(r, 2) ? 1 : -1);
+        t->d[i] = (uint8_t)a;
+        return tala_insert(t, i + 1, b < 1 ? 1 : b);
+    }
+    case MP_GREEK: {
+        const int m = t->n >= 3 ? 2 + rnd(r, 2) : t->n, i = rnd(r, t->n - m + 1);
+        int s = 0;
+        for (int k = 0; k < m; ++k)
+            s += t->d[i + k];
+        const uint8_t* f = k_feet[rnd(r, NFEET)];
+        int fs = 0;
+        for (int k = 1; k <= f[0]; ++k)
+            fs += f[k];
+        const int unit = clampi((s + fs / 2) / fs, 1, 8);
+        if (t->n - m + f[0] > CUT_TALA_MAX)
+            return 0;
+        for (int k = 0; k < m; ++k)
+            tala_remove(t, i);
+        for (int k = 0; k < f[0]; ++k)
+            tala_insert(t, i + k, f[1 + k] * unit);
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+static const uint8_t k_primes[] = {5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47};
+static int is_prime(int n) {
+    if (n < 2)
+        return 0;
+    for (int k = 2; k * k <= n; ++k)
+        if (n % k == 0)
+            return 0;
+    return 1;
+}
+
+/* the phrase's rhythm from bar b0 on: the tala grown from bar b0's hits, laid over the phrase */
+static void messiaen(struct cutter* c, int b0) {
+    const int ops = (int)lrintf((float)c->e.x[CX_COMPLEXITY] * 6.0f / 127.0f);
+    c->tala_n = c->tala_seed_n = c->tala_nops = 0;
+    if (ops <= 0)
+        return;
+    const int B = bar16(c), P = phrase16(c);
+    if (B > 16 || b0 >= c->e.phrase_bars || b0 >= CUT_MAX_BARS)
+        return;
+    /* the seed: the bar's durations, the last one wrapping to its first hit */
+    const uint16_t pat = c->bar_pattern[b0];
+    int on[16], no = 0;
+    for (int i = 0; i < B; ++i)
+        if ((pat >> i) & 1)
+            on[no++] = i;
+    struct tala t = {0, {0}};
+    if (!no) {
+        on[no++] = 0;
+        t.d[t.n++] = (uint8_t)B;
+    } else
+        for (int k = 0; k < no; ++k)
+            t.d[t.n++] = (uint8_t)(k + 1 < no ? on[k + 1] - on[k] : B - on[k] + on[0]);
+    c->tala_seed_n = t.n;
+    memcpy(c->tala_seed, t.d, (size_t)t.n);
+    uint32_t* r = &c->rng_phrase;
+    const int set = clampi(c->e.x[CX_PRINCIPLES] * MP_NUM / 128, 0, MP_NUM - 1);
+    for (int k = 0; k < ops; ++k) {
+        const int p = set == MP_ALL ? 1 + rnd(r, MP_NUM - 1) : set;
+        if (principle(&t, p, r) && c->tala_nops < 8)
+            c->tala_ops[c->tala_nops++] = p;
+    }
+    int mirrored = 0;
+    if (uni(r) * 127.0f < (float)c->e.x[CX_MIRROR]) { /* non-retrogradable: t + its retrograde */
+        if (2 * t.n - 1 > CUT_TALA_MAX)
+            t.n = (CUT_TALA_MAX + 1) / 2;
+        for (int i = t.n - 2; i >= 0; --i)
+            t.d[t.n++] = t.d[i];
+        mirrored = 1;
+    }
+    const int cyc = clampi(c->e.x[CX_CYCLE] * 15 / 128, 0, 14);
+    if (cyc) { /* prime numbers: the next prime, or the one asked for */
+        int target = cyc == 1 ? tala_len(&t) : k_primes[cyc - 2];
+        while (cyc == 1 && !is_prime(target))
+            ++target;
+        int L = tala_len(&t);
+        if (mirrored) { /* the central value and the mirrored pairs: still non-retrogradable */
+            const int m = t.n / 2;
+            for (int i = 0; L < target && i < 4 * CUT_TALA_MAX; ++i) {
+                if (target - L >= 2 && t.d[m] >= 48 && m > 0) { /* a pair a 16th longer */
+                    const int k = rnd(r, m);
+                    ++t.d[k], ++t.d[t.n - 1 - k];
+                    L += 2;
+                } else {
+                    const int add = clampi(target - L, 0, 48 - t.d[m]);
+                    if (!add)
+                        break;
+                    t.d[m] = (uint8_t)(t.d[m] + add);
+                    L += add;
+                }
+            }
+            for (int i = 0; L > target && i < 8 * CUT_TALA_MAX; ++i) {
+                const int mm = t.n / 2;
+                int k = -1;
+                for (int j = 0; j < mm; ++j)
+                    if (t.d[j] > 1 && (k < 0 || t.d[j] > t.d[k]))
+                        k = j;
+                if (L - target >= 2 && k >= 0) { /* a pair a 16th shorter */
+                    --t.d[k], --t.d[t.n - 1 - k];
+                    L -= 2;
+                } else if (L - target >= 2 && t.n >= 3) { /* only 1s around: the pair by the centre out */
+                    tala_remove(&t, mm + 1);
+                    tala_remove(&t, mm - 1);
+                    L -= 2;
+                } else if (t.d[mm] > 1) {
+                    --t.d[mm];
+                    --L;
+                } else if (k >= 0) { /* one over, the centre at 1: a pair shorter, the centre longer */
+                    --t.d[k], --t.d[t.n - 1 - k];
+                    ++t.d[mm];
+                    --L;
+                } else if (t.n >= 3) {
+                    tala_remove(&t, mm + 1);
+                    tala_remove(&t, mm - 1);
+                    ++t.d[(t.n) / 2];
+                    --L;
+                } else
+                    break;
+            }
+        } else {
+            while (L < target) { /* added values (or a value lengthened when the tala is full) */
+                if (!tala_insert(&t, rnd(r, t.n + 1), 1)) {
+                    const int k = rnd(r, t.n);
+                    if (t.d[k] >= 48)
+                        break;
+                    ++t.d[k];
+                }
+                ++L;
+            }
+            while (L > target) { /* the longest value shortened, or a 16th taken out */
+                int m = 0;
+                for (int i = 1; i < t.n; ++i)
+                    if (t.d[i] > t.d[m])
+                        m = i;
+                if (t.d[m] > 1)
+                    --t.d[m];
+                else if (t.n > 1)
+                    tala_remove(&t, m);
+                else
+                    break;
+                --L;
+            }
+        }
+    }
+    c->tala_n = t.n;
+    memcpy(c->tala, t.d, (size_t)t.n);
+    /* laid over the phrase from the seed's first hit, across the bar lines */
+    for (int b = b0; b < c->e.phrase_bars && b < CUT_MAX_BARS; ++b)
+        c->bar_pattern[b] = 0;
+    int pos = b0 * B + on[0], i = 0;
+    c->tala_at = pos;
+    if (tala_len(&t) <= 0)
+        return;
+    while (pos < P) {
+        const int b = pos / B;
+        if (b < CUT_MAX_BARS)
+            c->bar_pattern[b] |= (uint16_t)(1u << (pos % B));
+        pos += t.d[i];
+        i = (i + 1) % t.n;
+    }
+}
+
+/* ---- heard time (the time page) ------------------------------------------------------------
+ * What was heard, 16th by 16th, in a ring: per 16th heard or not, a cut (a hit) or not, a faint
+ * event, the move, where it read. A take is a phrase as it was played. The page reads it back:
+ *   haunt     the take d phrases back pulls this one's choices to its own (hit or not, the move,
+ *             where it read), silently: no sound of its own
+ *   forecast  p(a hit) per 16th from the history: a long-term model (the same 16th in the kept
+ *             takes) and a short-term one (this take's bars so far), each a KT estimate, combined
+ *             by their certainty as IDyOM does; 0..63 betrays it, 65..127 fulfils it, each 16th as
+ *             likely as the model is sure of its side (|2p - 1|). 16ths a move ran over (busy)
+ *             aren't choices: the models skip them, the haunt too
+ *   ghosts    the old take's hits where this one has none, faint
+ *   pre-echo  a hit the forecast expects, faint, on the 16th before it
+ *   eerie     presence: the phrase's surest hit left out; absence: a faint event where it is
+ *             surest of none (the sound of the surest hit)
+ *   weird     rarely a hit from a sample further away in the bank
+ *   agent     a rule (one move every k 16ths, k = 3 5 6 7) that visits for 1 .. 4 phrases, leaves
+ * Everything stays on the 16th grid, at rate 1 where the moves don't say otherwise. At rest (all 0,
+ * the memory and the forecast 64) none of it acts and the time page's dice aren't drawn. */
+#define FAINT 0.4f /* the faint events' level */
+
+static float xk(const struct cutter* c, int k) { return (float)c->e.x[k] / 127.0f; }
+static int kept(const struct cutter* c) { return 1 + c->e.x[CX_HEARD] * 15 / 127; }
+static int take_len_now(const struct cutter* c) { return c->take_live ? c->take_len[(c->takes - 1) % CUT_TAKES] : 0; }
+
+static void take_begin(struct cutter* c) {
+    if (c->take_live)
+        c->h_at += c->take_len[(c->takes - 1) % CUT_TAKES];
+    c->take_live = c->owner && c->playing;
+    if (!c->take_live)
+        return;
+    const int P = phrase16(c), L = P < CUT_HEARD ? P : CUT_HEARD;
+    for (int i = 0; i < L; ++i)
+        c->h_kind[(c->h_at + (uint32_t)i) % CUT_HEARD] = 0;
+    c->take_at[c->takes % CUT_TAKES] = c->h_at;
+    c->take_len[c->takes % CUT_TAKES] = (uint16_t)L;
+    ++c->takes;
+}
+
+/* the take d phrases back (1: the last one): where it starts in the ring and its length; 0 when
+   there is none or the ring has written over it */
+static int take_back(const struct cutter* c, int d, uint32_t* at, int* len) {
+    if (!c->take_live || d < 1 || d >= CUT_TAKES || (uint32_t)d >= c->takes)
+        return 0;
+    const uint32_t t = c->takes - 1 - (uint32_t)d;
+    *at = c->take_at[t % CUT_TAKES];
+    *len = c->take_len[t % CUT_TAKES];
+    return *len > 0 && c->h_at + (uint32_t)take_len_now(c) - *at <= CUT_HEARD;
+}
+static int heard_at(const struct cutter* c, uint32_t at, int len, int n) {
+    return c->h_kind[(at + (uint32_t)(n % len)) % CUT_HEARD];
+}
+static float heard_pos(const struct cutter* c, uint32_t at, int len, int n) {
+    return (float)c->h_pos[(at + (uint32_t)(n % len)) % CUT_HEARD] * (1.0f / 65536.0f);
+}
+
+/* 16th n of this take as heard: CH_* | the move, where it read; the ring index, -1 if not kept */
+static int mark(struct cutter* c, int n, int kind, float pos) {
+    if (!c->take_live)
+        take_begin(c); /* the cutter came in mid-phrase: a take from here */
+    if (!c->take_live || n < 0 || n >= take_len_now(c))
+        return -1;
+    const int i = (int)((c->h_at + (uint32_t)n) % CUT_HEARD);
+    c->h_kind[i] = (uint8_t)(CH_HEARD | kind);
+    c->h_pos[i] = (uint16_t)((uint32_t)lrintf(wrap01(pos) * 65536.0f) & 0xFFFFu);
+    return i;
+}
+
+static float entropy2(float p) { return p <= 0 || p >= 1 ? 0 : -(p * log2f(p) + (1 - p) * log2f(1 - p)); }
+
+/* p(a hit on the 16th n of this phrase) and its certainty (1 - its entropy) */
+static float forecast(const struct cutter* c, int n, int long_only, float* cert) {
+    float hl = 0, tl = 0, hs = 0, ts = 0;
+    const int K = kept(c);
+    for (int d = 1; d <= K; ++d) {
+        uint32_t at;
+        int len;
+        if (!take_back(c, d, &at, &len))
+            break;
+        const int k = heard_at(c, at, len, n);
+        if ((k & (CH_HEARD | CH_BUSY)) == CH_HEARD)
+            tl += 1, hl += (k & CH_HIT) ? 1.0f : 0.0f;
+    }
+    if (!long_only && c->take_live) /* this take's bars so far, at the same place in the bar */
+        for (int m = n - bar16(c); m >= 0; m -= bar16(c))
+            if (m < take_len_now(c)) {
+                const int k = c->h_kind[(c->h_at + (uint32_t)m) % CUT_HEARD];
+                if ((k & (CH_HEARD | CH_BUSY)) == CH_HEARD)
+                    ts += 1, hs += (k & CH_HIT) ? 1.0f : 0.0f;
+            }
+    const float pl = (hl + 0.5f) / (tl + 1), ps = (hs + 0.5f) / (ts + 1);
+    const float wl = tl > 0 ? 1 / (entropy2(pl) + 0.05f) : 0, ws = ts > 0 ? 1 / (entropy2(ps) + 0.05f) : 0;
+    const float p = wl + ws > 0 ? (wl * pl + ws * ps) / (wl + ws) : 0.5f;
+    if (cert)
+        *cert = 1 - entropy2(p);
+    return p;
+}
+
+static int in_release_at(const struct cutter* c, int n) {
+    const float rel = c->e.knob[CK_RELEASE] * 0.5f;
+    return rel > 0 && (float)n / (float)phrase16(c) >= 1 - rel;
+}
+
+/* at the phrase's start: where the eerie acts (from the long-term model: this take has no bars
+   yet). Presence: the planned hit the history is surest of; absence: the 16th it is surest has none. */
+static void plan_eerie(struct cutter* c) {
+    c->presence_at = c->absence_at = -1;
+    if (!c->take_live || (!c->e.x[CX_PRESENCE] && !c->e.x[CX_ABSENCE]))
+        return;
+    const int P = phrase16(c) < CUT_HEARD ? phrase16(c) : CUT_HEARD, B = bar16(c);
+    int hit_n = -1, none_n = -1, hit_ties = 0, none_ties = 0;
+    float hit_c = 0, none_c = 0;
+    for (int n = 0; n < P; ++n) {
+        if (in_release_at(c, n))
+            break;
+        float cert;
+        const float p = forecast(c, n, 1, &cert);
+        const int planned = n == 0 || ((c->bar_pattern[(n / B) % CUT_MAX_BARS] >> ((n % B) & 15)) & 1);
+        if (planned && p > 0.5f) {
+            if (cert > hit_c + 1e-4f)
+                hit_c = cert, hit_n = n, hit_ties = 1;
+            else if (cert > hit_c - 1e-4f && rnd(&c->rng_time, ++hit_ties) == 0)
+                hit_n = n;
+        } else if (!planned && p < 0.5f) {
+            if (cert > none_c + 1e-4f)
+                none_c = cert, none_n = n, none_ties = 1;
+            else if (cert > none_c - 1e-4f && rnd(&c->rng_time, ++none_ties) == 0)
+                none_n = n;
+        }
+    }
+    if (c->e.x[CX_PRESENCE] && hit_n >= 0 && uni(&c->rng_time) < xk(c, CX_PRESENCE) * hit_c)
+        c->presence_at = hit_n;
+    if (c->e.x[CX_ABSENCE] && none_n >= 0 && uni(&c->rng_time) < xk(c, CX_ABSENCE) * none_c) {
+        c->absence_at = none_n;
+        uint32_t at;
+        int len;
+        const int L = c->n16 > 0 ? c->n16 : 16, src = hit_n >= 0 ? hit_n : 0;
+        c->absence_pos = take_back(c, 1, &at, &len) && (heard_at(c, at, len, src) & CH_HEARD)
+                             ? heard_pos(c, at, len, src)
+                             : (float)(src % L) / (float)L;
+    }
+}
+
+/* the departed agent: a rule (one move every k 16ths) arrives now and then, stays 1 .. 4 phrases
+   and leaves; a phrase at least goes by before the next one */
+static void agent_phrase(struct cutter* c) {
+    if (c->agent.on) {
+        if (--c->agent.phrases <= 0)
+            c->agent.on = 0;
+        return;
+    }
+    if (!c->e.x[CX_AGENT] || uni(&c->rng_time) >= 0.5f * xk(c, CX_AGENT))
+        return;
+    static const uint8_t periods[] = {3, 5, 6, 7};
+    static const uint8_t moves[] = {M_NUDGE, M_JUMP, M_SCAN, M_REPEAT, M_STAB, M_SWAP, M_DROP};
+    c->agent.on = 1;
+    c->agent.period = periods[rnd(&c->rng_time, 4)];
+    c->agent.phase = rnd(&c->rng_time, c->agent.period);
+    c->agent.move = moves[rnd(&c->rng_time, 7)];
+    c->agent.phrases = 1 + rnd(&c->rng_time, 4);
+    c->agent.r4 = uni(&c->rng_time);
+    c->agent.r5 = uni(&c->rng_time);
+    ++c->stats_time[CT_ARRIVE];
+}
+
+static const char* const k_time_stat[CT_NUM] = {"haunted", "fulfilled", "betrayed", "ghosts", "pre-echoes",
+                                                "presence", "absence", "weird", "agent", "arrivals"};
+const char* cut_time_stat_name(int k) { return k >= 0 && k < CT_NUM ? k_time_stat[k] : "?"; }
+
 static void new_phrase(struct cutter* c) {
     const int sp = c->e.section_phrases > 0 ? c->e.section_phrases : 4;
     const int section_start = c->phrase_idx % (uint32_t)sp == 0;
@@ -286,8 +811,12 @@ static void new_phrase(struct cutter* c) {
         c->phrase_seed = xs(&c->rng_fresh) | 1;
     c->rng_phrase = c->phrase_seed;
     for (int b = 0; b < c->e.phrase_bars && b < CUT_MAX_BARS; ++b)
-        c->bar_pattern[b] = bar_pattern(c, c->e.knob[CK_DENSITY], c->e.knob[CK_SYNCOPATION]);
+        c->bar_pattern[b] = c->plain_pattern[b] = bar_pattern(c, c->e.knob[CK_DENSITY], c->e.knob[CK_SYNCOPATION]);
+    messiaen(c, 0);
     c->silences = 0;
+    take_begin(c);
+    agent_phrase(c);
+    plan_eerie(c);
 }
 
 /* one more silence (drop, staccato gap) in this phrase? The release's drop keeps one for itself. */
@@ -333,12 +862,13 @@ static struct cut_frame* frame_at(struct cutter* c, float delay) {
     struct cut_frame* f = &c->q[c->nq++];
     f->due = c->now + delay;
     f->seq = c->seq++;
+    f->slot = (uint8_t)c->slot;
     f->n = 0;
     return f;
 }
 static void ev(struct cut_frame* f, int pid, int32_t v) {
     if (f && f->n < CUT_MAX_EV) {
-        const struct smp_event e = {EV_RAW_PARAM, 0, 0, (uint8_t)pid, v};
+        const struct smp_event e = {EV_RAW_PARAM, 0, f->slot, (uint8_t)pid, v};
         f->ev[f->n++] = e;
     }
 }
@@ -423,7 +953,8 @@ static void sixteenth(struct cutter* c, uint32_t s, int n, int emit) {
     const float g16 = 1.0f / (float)L;
     /* the base: the arrangement for this step, or (arrange below 1) the loop's own position */
     const int arr = r[9] < c->e.arrange;
-    const float base = arr ? arranged(s) : natural;
+    float base = arr ? arranged(s) : natural;
+    mark(c, n, 0, base); /* heard: no cut, unless one follows */
     const float w = metric(c, n, 4);
     const float rel = c->e.knob[CK_RELEASE] * 0.5f;
     const int in_release = rel > 0 && p >= 1 - rel;
@@ -431,14 +962,25 @@ static void sixteenth(struct cutter* c, uint32_t s, int n, int emit) {
     int buf = c->e.base_buf;
 
     if (n == 0) { /* the phrase starts: on the base again, everything reset */
-        hit(c, 0, buf, AMP, 1, 1, 0, 0, base, 0);
-        ++c->stats_hits[M_ONE];
         c->busy_until = 0;
         c->resume = 0;
+        if (c->presence_at == 0 && c->e.x[CX_PRESENCE] && silence_ok(c, 0)) { /* eerie: the one left out */
+            ev(frame_at(c, 0), P_GATEOFF, 0);
+            ++c->silences;
+            ++c->stats_time[CT_PRESENCE];
+            c->busy_until = c->now + 0.5f * s16;
+            c->resume = 1;
+            return;
+        }
+        hit(c, 0, buf, AMP, 1, 1, 0, 0, base, 0);
+        mark(c, n, CH_HIT | M_ONE, base);
+        ++c->stats_hits[M_ONE];
         return;
     }
-    if (c->now < c->busy_until)
+    if (c->now < c->busy_until) {
+        mark(c, n, CH_BUSY, base); /* not a choice: the move runs on */
         return;
+    }
     const int resume = c->resume; /* after a stutter or a silence: the base again */
     c->resume = 0;
     if (in_release) {
@@ -448,9 +990,11 @@ static void sixteenth(struct cutter* c, uint32_t s, int n, int emit) {
             ++c->stats_hits[M_DROP];
             return; /* drop: silence till the one */
         }
-        if (c->e.release_mode != CR_FILL) { /* run (or no drop): the loop plays on */
-            if (resume)
-                hit(c, 0, buf, AMP, 1, 1, 0, 0, base, 0);
+        if (c->e.release_mode != CR_FILL) { /* run (or no drop): the loop plays on from here, its
+                                               gate held open till the phrase's one (the drum
+                                               page's gate would close it after the last hit) */
+            if (resume || c->held != 1)
+                hit(c, 0, buf, AMP, 1, 1, 0, 0, base, 1);
             return;
         }
         if (c->e.swap)
@@ -461,7 +1005,76 @@ static void sixteenth(struct cutter* c, uint32_t s, int n, int emit) {
     int is_hit = (c->bar_pattern[bar] >> (in_bar & 15)) & 1;
     if (in_release && c->e.release_mode == CR_FILL)
         is_hit = is_hit || r[1] < 0.5f;
+
+    /* the time page: the old take's pull, the forecast's, a visiting rule, the eerie */
+    int forced = -1, agent = 0;
+    float old_pos = -1;
+    uint32_t oat = 0;
+    int olen = 0;
+    const int have_old =
+        !in_release && take_back(c, clampi(1 + c->e.x[CX_DISTANCE] * 15 / 127, 1, kept(c)), &oat, &olen);
+    const int old = have_old ? heard_at(c, oat, olen, n) : 0;
+    if (!in_release) {
+        if ((old & (CH_HEARD | CH_BUSY)) == CH_HEARD && c->e.x[CX_HAUNT] && uni(&c->rng_time) < xk(c, CX_HAUNT)) {
+            is_hit = (old & CH_HIT) != 0;
+            if (is_hit) {
+                forced = old & CH_MOVE;
+                old_pos = heard_pos(c, oat, olen, n);
+            }
+            ++c->stats_time[CT_HAUNT];
+        }
+        const float f = clampi(c->e.x[CX_FORECAST] - 64, -63, 63) / 63.0f;
+        if (f != 0) {
+            float cert;
+            const float pf = forecast(c, n, 0, &cert);
+            c->fc_p = pf, c->fc_c = cert;
+            if (uni(&c->rng_time) < fabsf(f) * fabsf(2 * pf - 1)) { /* as sure as it is of the side */
+                const int want = f > 0 ? pf > 0.5f : pf < 0.5f;
+                if (want != is_hit) {
+                    is_hit = want;
+                    forced = -1, old_pos = -1;
+                    ++c->stats_time[f > 0 ? CT_FULFIL : CT_BETRAY];
+                }
+            }
+        }
+        if (c->agent.on && !c->e.x[CX_AGENT]) /* knob 0 or the page off: it leaves at once */
+            c->agent.on = 0;
+        if (c->agent.on && (n - c->agent.phase) % c->agent.period == 0 && n >= c->agent.phase) {
+            is_hit = 1, agent = 1;
+            forced = c->agent.move, old_pos = -1;
+            ++c->stats_time[CT_AGENT];
+        }
+        if (n == c->presence_at && c->e.x[CX_PRESENCE] && is_hit && silence_ok(c, 0)) { /* eerie: the surest hit left out */
+            ev(frame_at(c, 0), P_GATEOFF, 0);
+            ++c->silences;
+            ++c->stats_time[CT_PRESENCE];
+            c->busy_until = c->now + 0.5f * s16;
+            c->resume = 1;
+            return;
+        }
+    }
     if (!is_hit) {
+        if (!in_release) { /* faint events: eerie absence, a ghost, a pre-echo */
+            float at = -1;
+            int what = -1;
+            if (n == c->absence_at && c->e.x[CX_ABSENCE])
+                at = c->absence_pos, what = CT_ABSENCE;
+            else if ((old & CH_HIT) && c->e.x[CX_GHOSTS] && uni(&c->rng_time) < xk(c, CX_GHOSTS))
+                at = heard_pos(c, oat, olen, n), what = CT_GHOST;
+            else if (c->e.x[CX_PREECHO] && n + 1 < P && !in_release_at(c, n + 1)) {
+                float cert;
+                const float pn = forecast(c, n + 1, 0, &cert);
+                if (pn > 0.5f && uni(&c->rng_time) < xk(c, CX_PREECHO) * (2 * pn - 1))
+                    at = arr ? arranged(s + 2) : natural + g16, what = CT_PREECHO;
+            }
+            if (what >= 0) {
+                hit(c, 0, buf, FAINT, 1, 1, 0, 0, at, 0);
+                mark(c, n, CH_FAINT, at);
+                ++c->stats_time[what];
+                c->resume = 1; /* the loop again, at its level, on the next 16th */
+                return;
+            }
+        }
         if (resume)
             hit(c, 0, buf, AMP, 1, 1, 0, 0, base, 0);
         return;
@@ -474,9 +1087,27 @@ static void sixteenth(struct cutter* c, uint32_t s, int n, int emit) {
         d = 0.5f;
     d = clamp01(d);
     int m = choose_move(c, d, r[2]);
+    if (forced >= 0) { /* the haunting take's move, or the agent's, where it may */
+        m = forced;
+        if (m == M_ONE || ((m == M_DROP || m == M_STAB) && !silence_ok(c, 0)) || (m == M_SWAP && !c->e.swap))
+            m = agent ? M_JUMP : M_STRAIGHT;
+    }
+    if (agent) /* the rule's shape stays the same on each visit */
+        r[4] = c->agent.r4, r[5] = c->agent.r5;
     if (in_release && c->e.release_mode == CR_FILL && (m < M_REPEAT || m == M_DROP))
         m = r[3] < 0.5f ? M_REPEAT : M_RATCHET;
     ++c->stats_hits[m];
+    if (old_pos >= 0) /* the moves act on where the old take read */
+        base = old_pos;
+    const int hi = mark(c, n, CH_HIT | m, base);
+    if (!in_release && c->e.x[CX_WEIRD] && uni(&c->rng_time) < 0.125f * xk(c, CX_WEIRD)) {
+        const int k = 3 + rnd(&c->rng_time, 6); /* a sample from elsewhere in the bank, once */
+        buf = c->e.base_buf + (uni(&c->rng_time) < 0.5f ? -k : k);
+        if (buf < 0)
+            buf = -buf;
+        c->resume = 1;
+        ++c->stats_time[CT_WEIRD];
+    }
     float pos = base, rate = 1, pitch = 1, stab = 0;
 
     switch (m) {
@@ -572,6 +1203,10 @@ static void sixteenth(struct cutter* c, uint32_t s, int n, int emit) {
         return;
     }
     }
+    if (old_pos >= 0 && m <= M_SCAN) /* straight, nudge, jump, scan: exactly where it read */
+        pos = old_pos;
+    if (hi >= 0 && m <= M_SCAN)
+        c->h_pos[hi] = (uint16_t)((uint32_t)lrintf(wrap01(pos) * 65536.0f) & 0xFFFFu);
     hit(c, 0, buf, AMP, rate, pitch, 0, 0, pos, 0);
     if (stab > 0) {
         ev(frame_at(c, stab), P_GATEOFF, 0);
@@ -634,8 +1269,8 @@ void cut_rx(struct cutter* c, const struct smp_event* e) {
         c->nq = 0;
         c->held = -1;
         break;
-    case EV_OWNER:
-        if (e->a == 0) {
+    case EV_OWNER: /* its voice: played by the cutter (b) or MIDI, its loop's 16ths (value) */
+        if (e->a == c->slot) {
             if (e->value > 0)
                 c->n16 = e->value;
             if (e->b && !c->owner)
@@ -647,8 +1282,8 @@ void cut_rx(struct cutter* c, const struct smp_event* e) {
             c->owner = e->b;
         }
         break;
-    case EV_LOAD_BUF: /* the drum page's sample knob: the cutter's base sample */
-        if (e->a == 0)
+    case EV_LOAD_BUF: /* its voice's sample knob: the cutter's base sample */
+        if (e->a == c->slot)
             c->p.base_buf = e->b;
         break;
     case EV_CC: /* the cutter channel: CC 16.. = the knobs, then phrase bars, section phrases,
@@ -671,6 +1306,8 @@ void cut_rx(struct cutter* c, const struct smp_event* e) {
             if (n != c->preset)
                 cut_preset(c, n);
         }
+        else if (e->a >= CUT_XCC && e->a < CUT_XCC + CX_NUM)
+            cut_set_x(c, e->a - CUT_XCC, e->b);
         else if (e->a == 1)
             cut_set_knob(c, CK_RELEASE, (float)e->b / 127.0f);
         break;
@@ -687,6 +1324,8 @@ void cut_rx(struct cutter* c, const struct smp_event* e) {
 }
 
 void cut_clock(struct cutter* c, double t) { c->now = t; }
+
+void cut_set_slot(struct cutter* c, int slot) { c->slot = slot < 0 ? 0 : slot > 2 ? 2 : slot; }
 
 double cut_next_due(const struct cutter* c) {
     double t = -1;

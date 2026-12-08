@@ -23,6 +23,7 @@
 #include "reverb.h"
 #include "usbh.h"
 #include "twister.h"
+#include "e16.h"
 #include "state.h"
 #include "synth.h"
 
@@ -38,8 +39,8 @@ static void dispatch(const struct slip* d) {
             esplink_sim_event(&e); /* the PC standing in for the ESP: its rules apply */
             continue;
         }
-        if (e.type == EV_RAW_PARAM && e.a == 0 && e.b == P_BUFNUM)
-            esplink_base_buf(e.value); /* OSC's sample for voice 0 is the cutter's, as the drum page's */
+        if (e.type == EV_RAW_PARAM && e.a < NUM_SLOTS && e.b == P_BUFNUM)
+            esplink_base_buf(e.a, e.value); /* OSC's sample for a voice is its cutter's, as the page's */
         mapping_event(&e);
     }
 }
@@ -114,11 +115,11 @@ static void help(void) {
     puts("status | list [lib [bank]] | pool | rescan | bank <slot> <n> | buf <slot> <n> | bpm <x>\n"
          "trig <slot> [pos] | note <slot> <note> [vel] | set <slot> <param> <value> | gatetest <slot>\n"
          "dsm <0|1> | norm <0|1> | verbose <0|1> (loads: where the time goes) | prof (main loop: time per task) | reset\n"
-         "usb | usbdesc | twister [mon <0|1> | inst <n> | cc <ch> <cc> <v>] | midimon <0|1|2 raw|3 raw+clocks> | usbpull <0 pull-downs|1 released> | clock <0|1> (follow MIDI clock)\n"
+         "usb | usbdesc | twister [mon <0|1> | inst <n> | cc <ch> <cc> <v>] | e16 [mon <0|1> | hello | inst <n> | in <st> <d1> <d2>] | midimon <0|1|2 raw|3 raw+clocks> | usbpull <0 pull-downs|1 released> | clock <0|1> (follow MIDI clock)\n"
          "rev [<control> <0..127>] (plate reverb: size decay damp diffusion wander return glide spread glideMode send0..2\n"
          "    shimmer shimInterval)\n"
          "revq <control> <0..65536> (the same in 16 bits)\n"
-         "esp [sim <0|1> | crash | log <0|1>] (link to the ESP32 cutter; sim: the PC stands in on this console; crash: its last crash record; log: crash records to /logs on the card) | cutter <0|1> (voice 0 played by the cutter / MIDI)\n"
+         "esp [sim <0|1> | crash | log <0|1>] (link to the ESP32 cutter; sim: the PC stands in on this console; crash: its last crash record; log: crash records to /logs on the card) | cutter [voice] <0|1> (the voice, 0 the drums by default, played by its cutter / MIDI)\n"
          "midimap [reload|defaults] (MIDI pages from /midimap.json) | midiin <status> <d1> <d2> (hex, as from USB)"
          "\nsynth [tables|params|scales|note <n>|deg <d>|off|<param> <value>] (the wavetable synth, MIDI channel 9)"
          "\nstate [save|defaults|on|off|dump|erase|unprotect] (the playing state kept in flash; UP held 2 s: defaults)");
@@ -186,6 +187,7 @@ static void shell_line(char* line) {
     else if (!strcmp(c, "usb")) { usbh_status(); mapping_midi_status(); }
     else if (!strcmp(c, "usbdesc")) usbh_descriptors();
     else if (!strcmp(c, "twister")) twister_console(argc, argv);
+    else if (!strcmp(c, "e16")) e16_console(argc, argv);
     else if (!strcmp(c, "state")) state_console(argc, argv);
     else if (!strcmp(c, "mmput") && argc > 1) mapping_midimap_put(argv[1], argc > 2 ? argv[2] : NULL);
     else if (!strcmp(c, "rev") && argc > 2) { reverb_knob(rk_of(argv[1]), atoi(argv[2])); reverb_status(); }
@@ -196,7 +198,8 @@ static void shell_line(char* line) {
     else if (!strcmp(c, "rev")) reverb_status();
     else if (!strcmp(c, "revbench")) { void reverb_bench(void); reverb_bench(); }
     else if (!strcmp(c, "esp")) esplink_console(argc, argv);
-    else if (!strcmp(c, "cutter") && argc > 1) mapping_set_cutter(atoi(argv[1]));
+    else if (!strcmp(c, "cutter") && argc > 2) mapping_set_cutter(atoi(argv[1]), atoi(argv[2]));
+    else if (!strcmp(c, "cutter") && argc > 1) mapping_set_cutter(0, atoi(argv[1]));
     else if (!strcmp(c, "synth")) synth_console(argc, argv);
     else if (!strcmp(c, "midimap")) {
         if (argc > 1 && !strcmp(argv[1], "json")) { mapping_midimap_json(); return; }
@@ -425,7 +428,7 @@ int main(void) {
         });
         PF(PF_ESP, esplink_poll());
         PF(PF_REVERB, reverb_service());
-        PF(PF_USB, { usbh_poll(); twister_poll(); });
+        PF(PF_USB, { usbh_poll(); twister_poll(); e16_poll(); });
         PF(PF_LOADER, samples_poll());
         PF(PF_SLOTS, slots_service());
         PF(PF_SYNTH, synth_service());

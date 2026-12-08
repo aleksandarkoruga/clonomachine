@@ -18,6 +18,7 @@
 
 #include <string.h>
 
+#include "e16.h"
 #include "engine.h"
 #include "samples.h"
 
@@ -451,10 +452,13 @@ void slot_trig(int s) {
     const struct sample* smp = cur_sample(s);
     if (!smp)
         return;
-    eng_slot_write(s, SMP_R_POS, pos_reg(sl, smp));
+    const uint32_t pr = pos_reg(sl, smp);
+    eng_slot_write(s, SMP_R_POS, pr);
     eng_slot_write(s, SMP_R_REPEATS, (uint32_t)clampi(sl->repeats, 0, 126));
     eng_slot_write(s, SMP_R_INTERVAL, (uint32_t)clampi(seconds_to_samples(sl->interval_q16), 1, 12000));
     eng_slot_write(s, SMP_R_STROBE, SMP_STROBE_TRIG); /* strobe last: params land first */
+    if (smp->frames) /* the E16's views: where the note starts (u24.8 frames -> Q30 of the sample) */
+        e16_voice_trig(s, (uint32_t)(((uint64_t)pr << 22) / smp->frames), sl->rate_q16 < 0);
 }
 
 static int32_t fmod_i(int32_t a, int32_t n) {

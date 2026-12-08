@@ -5,6 +5,7 @@
 #include "esplink.h"
 #include "leds.h"
 #include "reverb.h"
+#include "sysroute.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,28 +147,29 @@ static void raw_param(int s, int p, int32_t v) {
     }
 }
 
-extern int g_md_slot0_external;
+int g_cutter_on[NUM_SLOTS];
 /* each voice's rate and pitch as the player set them, whoever set them (its MIDI page, the
-   Monomachine table, the Twister or E16, OSC, the console): the cutter's speeds on voice 0 are
+   Monomachine table, the Twister or E16, OSC, the console): a cutter's speeds on its voice are
    factors on these (its 1 is the voice's own setting), so a voice detuned or slowed stays so when
    the cutter takes it */
 static int32_t g_base_rate[NUM_SLOTS] = {[0 ... NUM_SLOTS - 1] = 65536}, g_base_pitch[NUM_SLOTS] = {[0 ... NUM_SLOTS - 1] = 65536};
-static int32_t g_cut_rate = 65536, g_cut_pitch = 65536; /* the cutter's last factors on voice 0 */
+static int32_t g_cut_rate[NUM_SLOTS] = {[0 ... NUM_SLOTS - 1] = 65536}, /* each cutter's last factors */
+    g_cut_pitch[NUM_SLOTS] = {[0 ... NUM_SLOTS - 1] = 65536};
 static int32_t mulq(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b + 32768) >> 16); }
 static void set_speed(int s, int p, int32_t v) { /* p: P_RATE or P_PITCH, as set */
     if (p == P_RATE)
         g_base_rate[s] = v;
     else
         g_base_pitch[s] = v;
-    if (s == 0 && g_md_slot0_external)
-        v = mulq(v, p == P_RATE ? g_cut_rate : g_cut_pitch);
+    if (g_cutter_on[s])
+        v = mulq(v, p == P_RATE ? g_cut_rate[s] : g_cut_pitch[s]);
     raw_param(s, p, v);
 }
 
 static struct midimap g_mm;
 
 void mapping_event(const struct smp_event* e) {
-    if (e->type == EV_SYN_NOTE || e->type == EV_SYN_PARAM || e->type == EV_SYN_HOFS) { /* the harmony generator, OSC */
+    if (e->type == EV_SYN_NOTE || e->type == EV_SYN_PARAM || e->type == EV_SYN_HOFS || e->type == EV_GEN) { /* the harmony generator, OSC, the generator LFOs */
         synth_event(e);
         return;
     }
@@ -242,14 +244,15 @@ void mapping_event(const struct smp_event* e) {
     }
 }
 
-/* the cutter's events (fw/esplink.c): its rate and pitch on voice 0 are factors on the player's */
+/* the cutters' events (fw/esplink.c): their rate and pitch on their voice are factors on the player's */
 void mapping_cutter_event(const struct smp_event* e) {
-    if (e->type == EV_RAW_PARAM && e->a == 0 && (e->b == P_RATE || e->b == P_PITCH)) {
+    const int s = e->a;
+    if (e->type == EV_RAW_PARAM && s < NUM_SLOTS && (e->b == P_RATE || e->b == P_PITCH)) {
         if (e->b == P_RATE)
-            g_cut_rate = e->value;
+            g_cut_rate[s] = e->value;
         else
-            g_cut_pitch = e->value;
-        raw_param(0, e->b, mulq(e->value, e->b == P_RATE ? g_base_rate[0] : g_base_pitch[0]));
+            g_cut_pitch[s] = e->value;
+        raw_param(s, e->b, mulq(e->value, e->b == P_RATE ? g_base_rate[s] : g_base_pitch[s]));
         return;
     }
     mapping_event(e);
@@ -266,13 +269,31 @@ static struct {
     int last_note;
     int8_t last[MT_NUM]; /* last value per control, -1: never moved (cutter handover) */
 } g_pg[MM_MAX_PAGES];
-int g_md_slot0_external;
 int g_clock_follow = 1;
 static uint32_t g_midi_count;
-/* what the SC cutter sets itself while it plays voice 0: the page's values wait */
-/* what the cutter sets per hit while it plays voice 0; volume (velocity) and gate stay MIDI's, rate
+/* what a cutter sets per hit while it plays its voice; volume (velocity) and gate stay MIDI's, rate
    and pitch the player's (the cutter's speeds are factors on them: set_speed) */
 static const uint8_t g_cutter_owns[MT_NUM] = {[MT_BUFNUM] = 1, [MT_INTERVAL] = 1, [MT_AMP] = 1};
+
+/* what a cutter changes on its voice besides the speeds (those are factors: set_speed): the
+   voice's own values as the cutter took it, put back exactly when it returns to MIDI; a control the
+   player moved meanwhile comes back at its new value instead */
+static const uint8_t k_kept_t[] = {MT_BUFNUM, MT_INTERVAL, MT_AMP, MT_ENVHOLD, MT_BGADVANCE, MT_REPEATS};
+static const uint8_t k_kept_p[] = {P_BUFNUM, P_INTERVAL, P_AMP, P_ENVHOLD, P_BGADVANCE, P_REPEATS};
+#define NKEPT ((int)sizeof(k_kept_t))
+static int32_t g_kept[NUM_SLOTS][NKEPT];
+static uint8_t g_moved[NUM_SLOTS][MT_NUM]; /* moved by the player while the voice's cutter plays */
+static int32_t kept_now(int s, int k) {
+    const struct slot* sl = &g_slots[s];
+    switch (k_kept_p[k]) {
+    case P_BUFNUM: return sl->want_buf;
+    case P_INTERVAL: return sl->interval_q16;
+    case P_AMP: return sl->amp_q16;
+    case P_ENVHOLD: return sl->env_hold;
+    case P_BGADVANCE: return sl->bg_advance;
+    default: return sl->repeats;
+    }
+}
 
 static void pages_prepare(void) {
     for (int i = 0; i < g_mm.npages; ++i) {
@@ -403,7 +424,7 @@ void mapping_midimap_put(const char* arg, const char* arg2) {
     printf("MMPUT OK %d pages (the old file is /midimap.json.bak)\n", g_mm.npages);
 }
 
-static void md_set_external(int on);
+static void set_cutter(int s, int on);
 
 /* one control of page pi to value v (0..127) */
 static void apply(int pi, int t, int v) {
@@ -411,14 +432,15 @@ static void apply(int pi, int t, int v) {
     if (t <= MT_NONE || t >= MT_NUM || s >= NUM_SLOTS)
         return;
     g_pg[pi].last[t] = (int8_t)v;
-    if (t == MT_BUFNUM && s == 0)
-        esplink_base_buf(v); /* the cutter plays from the sample this knob picks */
+    if (g_cutter_on[s])
+        g_moved[s][t] = 1; /* back to MIDI, the voice takes this rather than what it had */
+    if (t == MT_BUFNUM)
+        esplink_base_buf(s, v); /* the voice's cutter plays from the sample this knob picks */
     if (t == MT_CUTTER) {
-        if (s == 0)
-            md_set_external(v < 64);
+        set_cutter(s, v < 64);
         return;
     }
-    if (s == 0 && g_md_slot0_external && g_cutter_owns[t])
+    if (g_cutter_on[s] && g_cutter_owns[t])
         return;
     switch (t) {
     case MT_BUFNUM: raw_param(s, P_BUFNUM, v); break;
@@ -452,26 +474,37 @@ static void apply(int pi, int t, int v) {
     }
 }
 
-static void md_set_external(int on) {
-    if (on == g_md_slot0_external)
+/* voice s to its cutter (on) or back to MIDI */
+static void set_cutter(int s, int on) {
+    if (s < 0 || s >= NUM_SLOTS || on == g_cutter_on[s])
         return;
-    g_md_slot0_external = on;
-    printf("voice 0: %s\n", on ? "played by the cutter, its MIDI notes ignored" : "MIDI");
-    esplink_owner(0, on);
-    g_cut_rate = g_cut_pitch = 65536; /* the voice as the player set it, until the cutter's first hit */
-    raw_param(0, P_RATE, g_base_rate[0]);
-    raw_param(0, P_PITCH, g_base_pitch[0]);
+    if (on) { /* the voice as it is: what comes back */
+        for (int k = 0; k < NKEPT; ++k)
+            g_kept[s][k] = kept_now(s, k);
+        memset(g_moved[s], 0, sizeof(g_moved[s]));
+    }
+    g_cutter_on[s] = on;
+    printf("voice %d: %s\n", s, on ? "played by its cutter, its MIDI notes ignored" : "MIDI, as it was");
+    esplink_owner(s, on);
+    g_cut_rate[s] = g_cut_pitch[s] = 65536; /* the voice as the player set it, until the cutter's first hit */
+    raw_param(s, P_RATE, g_base_rate[s]);
+    raw_param(s, P_PITCH, g_base_pitch[s]);
     if (on) { /* no MIDI stutter left over */
-        raw_param(0, P_REPEATS, 0);
+        raw_param(s, P_REPEATS, 0);
         return;
     }
-    raw_param(0, P_AMP, 65536); /* unity again: a roll the cutter didn't finish can't leave it quieter */
-    raw_param(0, P_ENVHOLD, 0); /* nor a gate it held open for a stutter, freeze or tape stop */
-    for (int pi = 0; pi < g_mm.npages; ++pi) /* the controls the cutter overrode come back */
-        if (g_mm.page[pi].voice == 0)
-            for (int t = 0; t < MT_NUM; ++t)
-                if ((g_cutter_owns[t] || t == MT_ENVHOLD) && g_pg[pi].last[t] >= 0)
+    for (int k = 0; k < NKEPT; ++k) { /* its sample, stutter, gain, gate hold, bgAdvance as they were */
+        const int t = k_kept_t[k];
+        int moved = 0;
+        if (g_moved[s][t])
+            for (int pi = 0; pi < g_mm.npages; ++pi)
+                if (g_mm.page[pi].voice == s && g_pg[pi].last[t] >= 0) {
                     apply(pi, t, g_pg[pi].last[t]);
+                    moved = 1;
+                }
+        if (!moved)
+            raw_param(s, k_kept_p[k], g_kept[s][k]);
+    }
 }
 
 /* MIDI clock: tempo over the last 96 ticks (4 beats), applied when it moves by > 0.1 bpm */
@@ -605,7 +638,7 @@ void mapping_midi_at(uint8_t st, uint8_t d1, uint8_t d2, uint32_t t) {
     const int s = pg->voice;
     if (s >= NUM_SLOTS)
         return;
-    const int ext = s == 0 && g_md_slot0_external;
+    const int ext = g_cutter_on[s];
     switch (type) {
     case 0x90:
         if (d2) {
@@ -649,11 +682,12 @@ void mapping_midi_status(void) {
         printf("%lu.%02lu bpm", (unsigned long)(g_clock_bpm_milli / 1000), (unsigned long)(g_clock_bpm_milli % 1000 / 10));
     else
         printf("none");
-    printf(" (follow %s)  voice 0 %s  %d pages\n", g_clock_follow ? "on" : "off",
-           g_md_slot0_external ? "external (cutter)" : "MIDI", g_mm.npages);
+    printf(" (follow %s)  voices 0 1 2: %s %s %s  %d pages\n", g_clock_follow ? "on" : "off",
+           g_cutter_on[0] ? "cutter" : "MIDI", g_cutter_on[1] ? "cutter" : "MIDI", g_cutter_on[2] ? "cutter" : "MIDI",
+           g_mm.npages);
 }
 
-void mapping_set_cutter(int on) { md_set_external(!!on); }
+void mapping_set_cutter(int s, int on) { set_cutter(s, !!on); }
 
 /* ---- a voice's controls at a position (fw/twister.c) --------------------------------------
  * Continuous controls: pos Q16 0..65536 over the knob's 0..127, on the same curves as the MIDI
@@ -750,11 +784,50 @@ int32_t mapping_slot_pos(int s, int t, int32_t x) {
     case MT_RANDOMPITCH: return lut_pos(lut_randpitch, 128, 2 * x);
     case MT_VOLUME: return lut_pos(lut_vol, 128, q16(d_exp(0.11512925464970229 * x / 65536.0))); /* 10^(dB/20) */
     case MT_ATTACK: case MT_RELEASE: return lut_pos(lut_ar, 128, x);
+    case MT_GRAINDUR: return lut_pos(lut_graindur_at, 128, x);
+    case MT_PROB: case MT_SEPARATION: case MT_FXSEND: return x < 0 ? 0 : x > 65536 ? 65536 : x;
+    case MT_RANDPOS: return x <= 0 ? 0 : x >= 65536 ? 65536 : (int32_t)isqrt64((uint64_t)x << 16); /* pos^2 */
     default: return -1;
     }
 }
 
+/* a continuous control's natural value at knob position pos (as fw/e16.c shows it): rate, amp,
+   overlap as ratios, pitch in semitones, gate in bars, interval, grain length, attack, release in
+   seconds, volume in dB (-99 silent), randPos, prob, separation, fxSend 0..1, random pitch -1..1 */
+double mapping_slot_natural(int s, int t, int32_t pos) {
+    pos = pos < 0 ? 0 : pos > 65536 ? 65536 : pos;
+    const double q = 1.0 / 65536;
+    switch (t) {
+    case MT_RATE: return lut_at(rate_lut(s < 0 || s >= NUM_SLOTS ? 0 : s), 128, pos) * q;
+    case MT_PITCH: { /* a ratio: 12 log2 */
+        const int32_t r = lut_at(lut_pitch, 128, pos);
+        return r > 0 ? 12 * d_log(r * q) / 0.6931471805599453 : -99;
+    }
+    case MT_GATE: return lut_at(lut_gate, 128, pos) * q;
+    case MT_INTERVAL: return lut_at(lut_interval, 129, pos) * q;
+    case MT_AMP: return lut_at(lut_amp, 128, pos) * q;
+    case MT_OVERLAP: return lut_at(lut_overlap, 128, pos) * q;
+    case MT_RANDPOS: return (double)pos * pos * q * q;
+    case MT_RANDOMPITCH: return lut_at(lut_randpitch, 128, pos) * q / 2;
+    case MT_PROB: case MT_SEPARATION: case MT_FXSEND: return pos * q;
+    case MT_GRAINDUR: return lut_at(lut_graindur_at, 128, pos) * q;
+    case MT_VOLUME: { /* a gain: 20 log10 */
+        const int32_t g = lut_at(lut_vol, 128, pos);
+        return g > 0 ? 20 * d_log(g * q) / 2.302585092994046 : -99;
+    }
+    case MT_ATTACK: case MT_RELEASE: return lut_at(lut_ar, 128, pos) * q;
+    default: return pos * q;
+    }
+}
+
 int32_t mapping_slot_get(int s, int t) {
+    int32_t b;
+    if (sysroute_base(SR_KIND_VOICE, s, t, &b)) /* a system route moves it: the knob as set */
+        return b;
+    return mapping_slot_get_raw(s, t);
+}
+
+int32_t mapping_slot_get_raw(int s, int t) {
     if (s < 0 || s >= NUM_SLOTS)
         return 0;
     const struct slot* sl = &g_slots[s];
@@ -771,7 +844,7 @@ int32_t mapping_slot_get(int s, int t) {
     case MT_ENVHOLD: return !!sl->env_hold;
     case MT_PVTRANSIENT: return !!sl->pv_transient;
     case MT_ALGO: return !!sl->algo;
-    case MT_CUTTER: return s == 0 && g_md_slot0_external;
+    case MT_CUTTER: return g_cutter_on[s];
     case MT_RATE: return lut_pos(rate_lut(s), 128, g_base_rate[s]); /* as set (the cutter's factors aside) */
     case MT_PITCH: return lut_pos(lut_pitch, 128, g_base_pitch[s]);
     case MT_GATE: return lut_pos(lut_gate, 128, sl->env_bars_q16);
@@ -791,6 +864,7 @@ int32_t mapping_slot_get(int s, int t) {
     }
 }
 
+static void ctl_set_pos(int s, int t, int32_t pos);
 void mapping_slot_set(int s, int t, int32_t x) {
     if (s < 0 || s >= NUM_SLOTS || t <= MT_NONE || t >= MT_NUM)
         return;
@@ -798,8 +872,7 @@ void mapping_slot_set(int s, int t, int32_t x) {
     if (n) { /* a state: through the page's own path (bufNum to the cutter, the cutter switch, ...) */
         x = x < 0 ? 0 : x >= n ? n - 1 : x;
         if (t == MT_CUTTER) {
-            if (s == 0)
-                md_set_external((int)x);
+            set_cutter(s, (int)x);
             return;
         }
         int v = (int)((x * 128 + 64) / n);
@@ -808,10 +881,24 @@ void mapping_slot_set(int s, int t, int32_t x) {
             apply(pi, t, v);
         return;
     }
-    int32_t pos = x < 0 ? 0 : x > 65536 ? 65536 : x;
+    const int32_t pos = x < 0 ? 0 : x > 65536 ? 65536 : x;
     if (pi >= 0)
         g_pg[pi].last[t] = (int8_t)((pos * 127 + 32768) >> 16);
-    if (s == 0 && g_md_slot0_external && g_cutter_owns[t])
+    if (g_cutter_on[s])
+        g_moved[s][t] = 1;
+    ctl_set_pos(s, t, pos);
+}
+
+/* a system route's value: the control's sound only (its MIDI page's last value stays) */
+void mapping_slot_mod(int s, int t, int32_t pos) {
+    if (s < 0 || s >= NUM_SLOTS || t <= MT_NONE || t >= MT_NUM || mapping_slot_states(t))
+        return;
+    ctl_set_pos(s, t, pos < 0 ? 0 : pos > 65536 ? 65536 : pos);
+}
+
+/* a continuous control to knob position pos (0..65536) */
+static void ctl_set_pos(int s, int t, int32_t pos) {
+    if (g_cutter_on[s] && g_cutter_owns[t])
         return;
     switch (t) {
     case MT_RATE: set_speed(s, P_RATE, lut_at(rate_lut(s), 128, pos)); break;

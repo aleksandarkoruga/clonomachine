@@ -87,9 +87,11 @@ synthtop2: obj_st2/Vsynth_top
 .PHONY: synthtop synthtop2
 
 # the synth firmware (fw/synth_ctl.c ...) driving rtl/synth_top.v:  make synthfw && ./obj_sfw/Vsynth_top
+# (+ the ESP's generators, esp/gen: the harness stands in for the ESP's side of the generator LFOs)
 SFW_C = synth_ctl.c synth_filt_ctl.c synth_wt.c scales.c synth_preset.c jsonp.c
-obj_sfwlib/libsfw.a: $(addprefix ../fw/,$(SFW_C)) ../fw/synth_preset.h ../fw/jsonp.h ../fw/synth_ctl.h ../fw/synth_wt.h ../fw/scales.h ../fw/synth_ucode.h ../fw/dmath.h ../include/synth_params.h
-	mkdir -p obj_sfwlib && cd obj_sfwlib && gcc -O2 -std=gnu11 -Wall -Wextra $(SFW_CFLAGS) -c $(addprefix ../../fw/,$(SFW_C)) && ar rcs libsfw.a $(SFW_C:.c=.o)
+SFW_GEN = gen.c genlink.c
+obj_sfwlib/libsfw.a: $(addprefix ../fw/,$(SFW_C)) $(addprefix ../esp/gen/,$(SFW_GEN)) ../esp/gen/gen.h ../esp/gen/genlink.h ../fw/synth_preset.h ../fw/jsonp.h ../fw/synth_ctl.h ../fw/synth_wt.h ../fw/scales.h ../fw/synth_ucode.h ../fw/dmath.h ../include/synth_params.h
+	mkdir -p obj_sfwlib && cd obj_sfwlib && gcc -O2 -std=gnu11 -Wall -Wextra $(SFW_CFLAGS) -c $(addprefix ../../fw/,$(SFW_C)) $(addprefix ../../esp/gen/,$(SFW_GEN)) && ar rcs libsfw.a $(SFW_C:.c=.o) $(SFW_GEN:.c=.o)
 obj_sfw/Vsynth_top: $(ST_RTL) tb_synth_fw.cpp obj_sfwlib/libsfw.a ../model/wt_tables.cpp ../model/wav.h
 	rm -f $@   # verilator's own check doesn't see the library: link again
 	$(VERILATOR) --cc --exe --build -O3 -j 8 --x-assign 0 --x-initial 0 --Mdir obj_sfw --top-module synth_top \

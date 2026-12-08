@@ -61,6 +61,24 @@ struct sy_voice {
 
 struct sy_envp { int32_t atk_step, sus; uint32_t hold, dec_ticks, rel_ticks; int32_t dec_k, rel_k; };
 
+/* An LFO playing a generator (its shape 6..11: esp/gen/gen.h's markov walk chaos net 1/f sieve;
+   its mode the generator's, its phase the seed, its bounce the character). The ESP computes the
+   stream (include/sampler_events.h EV_GEN_*); the synth steps it, one step a cycle of the LFO's
+   rate (synced: on the 32nd grid of sy_gen_tick32, so a step falls on the beat), and holds the
+   value now and the next one, so a step never waits for the link. One stream for the three
+   voices, each through its own delay and rise. */
+struct sy_gen {
+    int8_t type;                   /* GEN_*, -1: a classic shape */
+    uint8_t mode, epoch, flags;    /* flags: what fw/synth.c has to tell the ESP (SYG_*) */
+    uint32_t seed;
+    int32_t character;             /* Q16 -1..1 */
+    uint32_t ph, steps;            /* its own phase (not synced), the steps in this epoch */
+    int32_t cur, nxt;              /* Q16 0..1 */
+    uint8_t have_nxt;
+};
+enum { SYG_CONF = 1, SYG_CHAR = 2, SYG_STEP = 4 };
+#define SY_GEN_SHAPE 6             /* lfoNShape from 5.5 on: a generator, round(shape) - 6 */
+
 struct sy_state {
     int32_t knob[SP_NUM];          /* Q16, 0..65536 */
     struct sy_voice v[SY_VOICES];
@@ -76,6 +94,13 @@ struct sy_state {
     /* derived (sy_param_changed) */
     struct sy_envp envp[3];
     uint32_t lfo_inc[4], lfo_rise[4], lfo_delay[4];   /* per tick / ticks */
+    int8_t lfo_sync[4];            /* synced: log2 of cycles per beat; 127 free */
+    struct sy_gen gen[4];
+    /* each LFO's copy for the system routes (sy_lfo_global): free running, a synced one on the
+       clock's 32nds; its own S&H values (its own generator: the voices' random draws unchanged) */
+    uint32_t glfo_ph[4], glfo_rng;
+    int32_t glfo_held[4];
+    int8_t glfo_bk[4];
     int32_t porta_k;               /* Q30, 0: no glide */
     uint8_t dst_param[24];         /* mod destination index -> parameter */
     int ndst;
@@ -118,6 +143,22 @@ void sy_bend(struct sy_state* s, int v14);
 void sy_set_harm_offset(struct sy_state* s, int degrees);
 void sy_set_harm_chord(struct sy_state* s, int degrees, int bass);
 void sy_tick(struct sy_state* s);                  /* one control tick */
+/* the generator LFOs (struct sy_gen): a 32nd of the transport (step since start: the synced ones
+   step on it), a value from the ESP (EV_GEN's chan, b, value), what to tell the ESP now (the
+   EV_GEN_CHAR / CONF / STEP events into out, at most SY_GEN_EVENTS; returns how many), and the
+   link came up again (each one restarts) */
+#define SY_GEN_EVENTS 12
+struct smp_event;
+void sy_gen_tick32(struct sy_state* s, uint32_t step);
+void sy_gen_in(struct sy_state* s, int chan, int seq8, int32_t v);
+int sy_gen_events(struct sy_state* s, struct smp_event* out);
+void sy_gen_resend(struct sy_state* s);
+/* lfoNMode's choices: per note / one cycle / free (3), or the generator's modes */
+int sy_lfo_mode_states(const struct sy_state* s, int l);
+/* LFO l as the system routes read it (bipolar Q16, -65536..65536): not per voice and no note
+   restarts it (no delay or rise either); classic shapes on a free phase of their own (synced:
+   set from the 32nd ticks of sy_gen_tick32, the phase knob the offset); a generator its value */
+int32_t sy_lfo_global(const struct sy_state* s, int l);
 int sy_param_of(const char* name);                 /* -1 if unknown (case-insensitive) */
 const char* sy_param_name(int p);
 const char* sy_source_name(int src);

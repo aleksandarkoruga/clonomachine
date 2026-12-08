@@ -8,9 +8,11 @@
 #include "../include/sampler_regs.h"
 #include "dmath.h"
 #include "engine.h"
+#include "mapping.h"
 #include "midimap.h"
 #include "reverb_ctl.h"
 #include "slot.h"
+#include "sysroute.h"
 
 static struct rv_ctl g_rv;
 static struct rv_params g_p;
@@ -127,16 +129,16 @@ void reverb_knob_q16(int k, int32_t q) {
 
 int32_t reverb_knob_default_q16(int k) { return k >= 0 && k < RK_NUM ? q_of7(k_default[k]) : 0; }
 int32_t reverb_knob_q16_value(int k) {
-    if (k >= RK_SEND0 && k <= RK_SEND2) /* the voice's own send */
-        return k - RK_SEND0 < NUM_SLOTS ? g_slots[k - RK_SEND0].fxsend_q16 : 0;
-    return k > RK_NONE && k < RK_NUM ? g_knob[k] : 0;
+    int32_t b;
+    if (k >= RK_SEND0 && k <= RK_SEND2) /* the voice's own send (its knob as set) */
+        return k - RK_SEND0 < NUM_SLOTS ? mapping_slot_get(k - RK_SEND0, MT_FXSEND) : 0;
+    if (sysroute_base(SR_KIND_REVERB, 0, k, &b)) /* a system route moves it: the knob as set */
+        return b;
+    return reverb_knob_q16_raw(k);
 }
+int32_t reverb_knob_q16_raw(int k) { return k > RK_NONE && k < RK_NUM ? g_knob[k] : 0; }
 
-int reverb_knob_value(int k) {
-    if (k >= RK_SEND0 && k <= RK_SEND2)
-        return (int)((reverb_knob_q16_value(k) * 127 + 32768) / 65536);
-    return k > RK_NONE && k < RK_NUM ? (int)(((int64_t)g_knob[k] * 127 + 32768) >> 16) : 0;
-}
+int reverb_knob_value(int k) { return (int)(((int64_t)reverb_knob_q16_value(k) * 127 + 32768) >> 16); }
 
 void reverb_service(void) {
     if (!g_inited)
@@ -199,4 +201,14 @@ void reverb_status(void) {
     for (int r = 0; r < RV_RAILS; r += 5)
         printf(" %lu", (unsigned long)(g_regs.target[r] >> 20));
     printf(" ...\n");
+}
+
+/* the plate as the E16's view draws it (fw/e16_board.c): the rails' lengths now (samples Q20),
+   the lows' and the highs' T60 (ms) */
+void reverb_view(uint32_t rails[16], uint32_t* t60_lo_ms, uint32_t* t60_hi_ms) {
+    for (int r = 0; r < 16 && r < RV_RAILS; ++r)
+        rails[r] = g_regs.target[r];
+    const uint32_t lo = (uint32_t)(((int64_t)g_p.decay * 1000) >> 16), hi = (uint32_t)(((int64_t)g_p.hf_decay * 1000) >> 16);
+    *t60_lo_ms = lo;
+    *t60_hi_ms = hi && hi < lo ? hi : lo;
 }

@@ -1,12 +1,14 @@
-/* The ESP's two cores (esp/cutter/cutter.c, esp/harmony/harmony.c) fed random event streams as
- * the ESP's link task feeds them (fw/esplink.c's ticks, transport, owner, the cutter channel's
- * CCs and notes, the synth's parameters, trigs), with its pops after each frame. A call that
+/* The ESP's cores (esp/cutter/cutter.c, esp/harmony/harmony.c, the synth's generator LFOs in
+ * esp/gen/genlink.c) fed random event streams as the ESP's link task feeds them (fw/esplink.c's
+ * ticks, transport, owner, the cutter channel's CCs and notes, the synth's parameters, trigs, the
+ * generators' configurations, characters and steps), with its pops after each frame. A call that
  * doesn't return within a second is reported as a hang with the events before it; built with
  * the sanitizers, memory errors stop it too. The ESP's task watchdog doesn't reset it on a hang,
  * so a hang there is a silent ESP (no hellos: link down).
  *
  *   gcc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude host/fuzz_esp.c \
- *       esp/cutter/cutter.c esp/harmony/harmony.c fw/scales.c -lm -o build/fuzz_esp
+ *       esp/cutter/cutter.c esp/harmony/harmony.c esp/gen/gen.c esp/gen/genlink.c fw/scales.c -lm \
+ *       -o build/fuzz_esp
  *   build/fuzz_esp [runs] [events per run] [seed]
  */
 #include <signal.h>
@@ -16,12 +18,15 @@
 #include <unistd.h>
 
 #include "../esp/cutter/cutter.h"
+#include "../esp/gen/genlink.h"
 #include "../esp/harmony/harmony.h"
 #include "../fw/scales.h"
 #include "../include/synth_params.h"
 
-static struct cutter C;
+#define NCUT 3 /* one cutter per sampler voice, as on the ESP (esp/mpy/cutter/modcutter.c) */
+static struct cutter C[NCUT];
 static struct harmony H;
+static struct genlink GL;
 static uint32_t g_rng;
 static uint32_t rnd(void) {
     g_rng ^= g_rng << 13, g_rng ^= g_rng >> 17, g_rng ^= g_rng << 5;
@@ -78,17 +83,21 @@ int main(int argc, char** argv) {
         g_rng = 1;
     scales_init();
     signal(SIGALRM, on_alarm);
-    long frames = 0, hofs = 0;
+    long frames = 0, hofs = 0, gens = 0;
     for (g_run = 0; g_run < runs; ++g_run) {
-        cut_init(&C, rnd());
+        for (int c = 0; c < NCUT; ++c) {
+            cut_init(&C[c], rnd());
+            cut_set_slot(&C[c], c);
+        }
         harm_init(&H, rnd());
-        uint32_t step = 0;
+        genlink_init(&GL);
+        uint32_t step = 0, gsteps[4] = {0};
         double t = 0;
         int playing = 1;
         const int jumpy = rn(4) == 0; /* a run with lost and repeated ticks, restarts */
         for (int i = 0; i < nev; ++i) {
             struct smp_event e = {0};
-            const int k = rn(100);
+            const int k = rn(108);
             if (k < 70) { /* a 32nd */
                 if (jumpy && rn(50) == 0)
                     step = rn(3) ? step + 1 + rn(80) : rnd() % 4096;
@@ -102,30 +111,57 @@ int main(int argc, char** argv) {
                 const int p = HARM_P[rn((int)(sizeof(HARM_P) / sizeof(HARM_P[0])))];
                 e.type = EV_SYN_PARAM, e.a = (uint8_t)p, e.value = param_value(p);
             } else if (k < 92) {
-                e.type = EV_CC, e.chan = 15, e.a = (uint8_t)(rn(8) ? 16 + rn(16) : rn(128)), e.b = (uint8_t)rn(128);
+                e.type = EV_CC, e.chan = 15, e.a = (uint8_t)(rn(8) ? 16 + rn(47) : rn(128)), e.b = (uint8_t)rn(128);
             } else if (k < 94) {
                 e.type = rn(2) ? EV_NOTE_ON : EV_NOTE_OFF, e.chan = 15, e.a = (uint8_t)rn(128), e.b = (uint8_t)rn(128);
             } else if (k < 96) {
-                e.type = EV_OWNER, e.a = (uint8_t)(rn(4) ? 0 : rn(3)), e.b = (uint8_t)rn(2), e.value = rn(5) ? 32 << rn(4) : rn(3000);
+                e.type = EV_OWNER, e.a = (uint8_t)(rn(4) ? rn(3) : rn(5)), e.b = (uint8_t)rn(2), e.value = rn(5) ? 32 << rn(4) : rn(3000);
             } else if (k < 97) {
-                e.type = EV_LOAD_BUF, e.a = 0, e.b = (uint8_t)rn(256);
+                e.type = EV_LOAD_BUF, e.a = (uint8_t)rn(4), e.b = (uint8_t)rn(256);
             } else if (k < 98) {
                 e.type = EV_BPM, e.value = rn(10) ? 60000 + rn(200000) : (int32_t)rnd();
             } else if (k < 99) {
                 e.type = rn(2) ? EV_START : EV_STOP;
                 playing = e.type == EV_START;
-            } else {
-                e.type = (uint8_t)rn(20), e.chan = (uint8_t)rn(16), e.a = (uint8_t)rnd(), e.b = (uint8_t)rnd(),
+            } else if (k < 100) {
+                e.type = (uint8_t)rn(24), e.chan = (uint8_t)rnd(), e.a = (uint8_t)rnd(), e.b = (uint8_t)rnd(),
                 e.value = (int32_t)(rnd() % (1u << 31)) - (1 << 30);
+            } else { /* the generator LFOs: mostly steps, now and then a new stream or character */
+                const int l = rn(4), kk = rn(20);
+                e.chan = (uint8_t)(l | rn(64) << 2);
+                if (kk == 0) {
+                    e.type = EV_GEN_CONF, e.a = (uint8_t)(rn(4) ? rn(GEN_NUM) : rnd()), e.b = (uint8_t)(rn(4) ? rn(16) : rnd());
+                    e.value = (int32_t)rnd();
+                    gsteps[l] = 0;
+                } else if (kk == 1) {
+                    e.type = EV_GEN_CHAR, e.value = rn(8) ? rn(131073) - 65536 : (int32_t)rnd();
+                } else {
+                    gsteps[l] += rn(30) ? 1 : rn(3) ? (uint32_t)rn(500) : (uint32_t)rn(100000);
+                    e.type = EV_GEN_STEP, e.value = (int32_t)gsteps[l];
+                }
             }
             g_hist[g_nh++ % HIST] = e;
             alarm(1);
             g_where = "cut_clock";
-            cut_clock(&C, t);
+            for (int c = 0; c < NCUT; ++c)
+                cut_clock(&C[c], t);
             g_where = "cut_rx";
-            cut_rx(&C, &e);
+            for (int c = 0; c < NCUT; ++c)
+                cut_rx(&C[c], &e);
             g_where = "harm_rx";
             harm_rx(&H, &e);
+            g_where = "gen_rx";
+            genlink_rx(&GL, &e);
+            struct smp_event gv[16];
+            g_where = "genlink_pop";
+            for (int n, guard = 0; (n = genlink_pop(&GL, gv, 16)) > 0; ++guard) {
+                gens += n;
+                if (guard > 1000) {
+                    fprintf(stderr, "HANG: genlink_pop keeps giving values: ");
+                    dump();
+                    return 3;
+                }
+            }
             struct harm_frame hf;
             g_where = "harm_pop";
             while (harm_pop(&H, &hf)) {
@@ -135,19 +171,29 @@ int main(int argc, char** argv) {
             }
             struct cut_frame cf;
             g_where = "cut_pop";
-            for (int guard = 0; cut_pop(&C, t, &cf); ++guard) {
-                ++frames;
-                if (guard > 10000) {
-                    fprintf(stderr, "HANG: cut_pop keeps giving frames: ");
-                    dump();
-                    return 3;
+            for (int c = 0; c < NCUT; ++c) {
+                for (int guard = 0; cut_pop(&C[c], t, &cf); ++guard) {
+                    ++frames;
+                    for (int j = 0; j < cf.n; ++j)
+                        if (cf.ev[j].type != EV_RAW_PARAM || cf.ev[j].a != c) {
+                            fprintf(stderr, "cutter %d sent an event for voice %d (type %d): ", c, cf.ev[j].a,
+                                    cf.ev[j].type);
+                            dump();
+                            return 4;
+                        }
+                    if (guard > 10000) {
+                        fprintf(stderr, "HANG: cut_pop keeps giving frames: ");
+                        dump();
+                        return 3;
+                    }
                 }
+                g_where = "cut_next_due";
+                (void)cut_next_due(&C[c]);
             }
-            g_where = "cut_next_due";
-            (void)cut_next_due(&C);
             alarm(0);
         }
     }
-    printf("%d runs x %d events: no hang, no memory error (%ld frames out, %ld offsets)\n", runs, nev, frames, hofs);
+    printf("%d runs x %d events: no hang, no memory error (%ld frames out, %ld offsets, %ld generator values)\n", runs, nev,
+           frames, hofs, gens);
     return 0;
 }

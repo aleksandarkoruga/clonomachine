@@ -1,10 +1,11 @@
 /* The Midi Fighter Twister's controls (fw/twister.c) on the PC, the encoders and switches fed as
  * it sends them: harmLead on the harmony page, the reverb in 16 bits with a stepped glide mode,
  * the cutter's stepped CCs as the ESP reads them, the LFO banks' destination slots (a route made,
- * found, moved, freed), the detents (several on a control, at the tempo), taps and double taps.
+ * found, moved, freed), the detents (several on a control, at the tempo), taps and double taps,
+ * the lists stepped only as far as they go (scales, tunings, wavetables, the library's banks).
  * The synth is the real fw/synth_ctl.c; the voices, the reverb, the ESP and USB are stand-ins.
  *
- *   gcc -O2 -Wall -Ihost/test_stub -Iinclude -Ifw host/test_twister.c fw/synth_ctl.c fw/synth_filt_ctl.c \
+ *   gcc -O2 -Wall -Ihost/test_stub -Iinclude -Ifw host/test_twister.c fw/ctl.c fw/synth_ctl.c fw/synth_filt_ctl.c \
  *       fw/scales.c -lm -o build/test_twister && build/test_twister
  */
 #include "../fw/twister.c"
@@ -12,6 +13,7 @@
 #include <math.h>
 
 #include "../fw/scales.h"
+#include "../esp/gen/gen.h"
 
 uint32_t g_test_samples = 1000;
 uint32_t g_bpm_milli = 120000;
@@ -26,6 +28,14 @@ int32_t synth_knob_get(int p) { return g_knob[p]; }
 void synth_knob_set(int p, int32_t k) { g_knob[p] = k < 0 ? 0 : k > 65536 ? 65536 : k; }
 int synth_keep(void) { return 0; }
 int synth_undo(void) { return 0; }
+static int g_ntab, g_nbanks, g_nsamples; /* the card's wavetables, the voice's banks and samples (0: none known) */
+int synth_table_count(void) { return g_ntab; }
+int e16b_bank_count(int voice) { return (void)voice, g_nbanks; }
+int e16b_sample_count(int voice) { return (void)voice, g_nsamples; }
+int synth_lfo_mode_states(int l) { /* as fw/synth_ctl.c sy_lfo_mode_states, from the shape's knob */
+    const double x = sy_natural_of(SP_LFO1SHAPE + 7 * l, g_knob[SP_LFO1SHAPE + 7 * l]);
+    return x >= SY_GEN_SHAPE - 0.5 ? gen_nmodes((int)(x + 0.5) - SY_GEN_SHAPE) : 3;
+}
 
 static int32_t g_rev[RK_NUM];
 void reverb_knob_q16(int k, int32_t q) { g_rev[k] = q; }
@@ -39,6 +49,10 @@ static int g_cc[128];
 static int g_cut_sent;
 int mapping_cutter_channel(void) { return 15; }
 int esplink_cutter_cc(int cc) { return g_cc[cc]; }
+int esplink_cutter_cc_def(int cc) { return g_cc[cc] < 0 ? esplink_cutter_default(cc) : g_cc[cc]; }
+int esplink_cutter_default(int cc) {
+    return cc == 25 ? 4 : cc == 46 || cc == 62 ? 127 : cc == 49 || cc == 50 ? 64 : cc >= 31 && cc < 63 ? 0 : 64;
+}
 void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2) {
     (void)st;
     g_cc[d1] = d2;
@@ -47,11 +61,18 @@ void esplink_forward_midi(uint8_t st, uint8_t d1, uint8_t d2) {
 
 /* the voices: continuous controls as plain positions; the interval's curve 0 .. 0.25 s linear,
    the rate's 0 .. 1 .. 3 (two lines) */
-static int32_t g_slot[MT_NUM];
-int mapping_slot_states(int t) { return t == MT_ALGO || t == MT_TEMPOLOCK ? 2 : 0; }
+static int32_t g_slot[MT_NUM], g_cut_on[3];
+int mapping_slot_states(int t) {
+    return t == MT_BANK || t == MT_BUFNUM ? 128 : t == MT_ALGO || t == MT_TEMPOLOCK || t == MT_CUTTER ? 2 : 0;
+}
 int32_t mapping_slot_detent(int t) { return (void)t, -1; }
-int32_t mapping_slot_get(int s, int t) { return (void)s, g_slot[t]; }
-void mapping_slot_set(int s, int t, int32_t x) { (void)s, g_slot[t] = x; }
+int32_t mapping_slot_get(int s, int t) { return t == MT_CUTTER ? g_cut_on[s] : g_slot[t]; }
+void mapping_slot_set(int s, int t, int32_t x) {
+    if (t == MT_CUTTER)
+        g_cut_on[s] = x;
+    else
+        g_slot[t] = x;
+}
 int32_t mapping_slot_pos(int s, int t, int32_t x) {
     (void)s;
     if (t == MT_INTERVAL)
@@ -92,7 +113,7 @@ static void tap_enc(int n) {
     release(n);
     wait_ms(120);
 }
-static int si(int p) { return syn_int(p); }
+static int si(int p) { return ctl_syn_int(p); }
 static double snat(int p) { return sy_natural_of(p, g_knob[p]); }
 
 int main(void) {
@@ -175,55 +196,131 @@ int main(void) {
     inst("cutter");
     g_cc[30] = 0;
     enc(14, 4);
-    check(cut_reads(30, g_cc[30]) == 1, "preset: 4 ticks, the next preset (as the ESP reads it)");
+    check(ctl_cut_reads(30, g_cc[30]) == 1, "preset: 4 ticks, the next preset (as the ESP reads it)");
     enc(14, 40);
-    check(cut_reads(30, g_cc[30]) == 6 && g_cc[30] == cut_value(30, 6), "and on to the last, 7 presets");
+    check(ctl_cut_reads(30, g_cc[30]) == 6 && g_cc[30] == ctl_cut_value(30, 6), "and on to the last, 7 presets");
     g_cc[26] = 64;
-    const int ph = cut_reads(26, 64);
+    const int ph = ctl_cut_reads(26, 64);
     enc(10, 4);
-    check(cut_reads(26, g_cc[26]) == ph + 1, "phrases per section: one more in 4 ticks");
+    check(ctl_cut_reads(26, g_cc[26]) == ph + 1, "phrases per section: one more in 4 ticks");
     g_cc[28] = 0;
     tap_enc(12);
     check(g_cc[28] >= 64, "samples switch: a tap flips it");
     g_cc[16] = 64;
     enc(0, 3);
     check(g_cc[16] == 67, "energy: one a tick (128 steps)");
+    printf("cutter, bank 2 (rhythm):\n");
+    g_cc[31] = -1; /* nothing sent yet: the ESP plays complexity 0 */
+    enc(16, 4);
+    check(ctl_cut_reads(31, g_cc[31]) == 1, "complexity: from the ESP's rest (off), 4 ticks = one principle");
+    g_cc[33] = 0;
+    enc(18, 8);
+    check(ctl_cut_reads(33, g_cc[33]) == 2 && g_cc[33] == ctl_cut_value(33, 2), "cycle: 8 ticks from free = the prime 5");
+    g_cc[34] = 90;
+    wait_ms(1000);
+    tap_enc(19);
+    tap_enc(19);
+    check(g_cc[34] == 0, "mirror: a double tap = at rest (0)");
+    g_cc[46] = -1; /* nothing sent yet: the ESP's page is on */
+    wait_ms(1000);
+    tap_enc(31);
+    check(g_cc[46] >= 0 && g_cc[46] < 64, "rhythm page switch (bottom right): a tap turns it off");
+    wait_ms(1000);
+    tap_enc(31);
+    check(g_cc[46] >= 64, "and a tap on again");
+    wait_ms(1000);
+    tap_enc(28);
+    check(g_cut_on[1] == 1 && g_cut_on[2] == 0 && g_cut_on[0] == 0, "melody 1's cutter (bank 2, bottom row): a tap hands it over");
+    wait_ms(1000);
+    tap_enc(29);
+    check(g_cut_on[2] == 1 && g_cut_on[1] == 1, "melody 2's next to it");
+    wait_ms(1000);
+    tap_enc(28);
+    check(g_cut_on[1] == 0 && g_cut_on[2] == 1, "a tap gives melody 1 back to MIDI, melody 2 stays");
+    printf("cutter, bank 3 (time):\n");
+    g_cc[49] = -1; /* nothing sent yet: the ESP keeps 8 phrases (CC 64) */
+    enc(34, 4);
+    check(ctl_cut_reads(49, g_cc[49]) == 8 && g_cc[49] == ctl_cut_value(49, 8), "memory: from the ESP's 8 phrases, 4 ticks = 9");
+    g_cc[48] = 0;
+    enc(33, 8);
+    check(ctl_cut_reads(48, g_cc[48]) == 2, "haunt distance: 8 ticks from 1 phrase back = 3");
+    g_cc[50] = 100;
+    wait_ms(1000);
+    tap_enc(35);
+    tap_enc(35);
+    check(g_cc[50] == 64, "forecast: a double tap = the centre (64, leaves it alone)");
+    g_cc[47] = 90;
+    wait_ms(1000);
+    tap_enc(32);
+    tap_enc(32);
+    check(g_cc[47] == 0, "haunt: a double tap = at rest (0)");
+    g_cc[58] = 10;
+    enc(43, 3);
+    check(g_cc[58] == 13, "departed agent: one a tick (128 steps)");
+    g_cc[62] = 0;
+    wait_ms(1000);
+    tap_enc(47);
+    wait_ms(1000);
+    check(g_cc[62] >= 64, "time page switch (bottom right): a tap turns it on");
+    tap_enc(47);
+    tap_enc(47);
+    check(g_cc[62] >= 64, "a double tap: on (its default)");
     int all = 1;
-    for (int cc = 25; cc <= 30; ++cc)
-        for (int st = 0; st < cut_states(cc); ++st)
-            all &= cut_reads(cc, cut_value(cc, st)) == st;
-    check(all, "every state's CC value reads back as it");
+    const int stepped[] = {25, 26, 27, 28, 30, 31, 32, 33, 46, 48, 49, 62};
+    for (unsigned i = 0; i < sizeof(stepped) / sizeof(stepped[0]); ++i)
+        for (int st = 0; st < ctl_cut_states(stepped[i]); ++st)
+            all &= ctl_cut_reads(stepped[i], ctl_cut_value(stepped[i], st)) == st;
+    check(all, "every state's CC value reads back as it (the rhythm and time pages' too)");
 
     printf("synth mod (bank n = LFO n, its destination slots):\n");
     inst("synth mod");
     for (int r = 0; r < 8; ++r)
-        clear_route(r);
+        ctl_clear_route(r);
     const int d0 = 16 + 8, a0 = 16 + 9, d1 = 16 + 10; /* bank 2: LFO 2's first two slots */
     struct ctl tmp;
     check(ctl_of(a0, &tmp) == 0, "an empty slot's amount is dark");
     enc(d0, 4);
-    int r0 = slot_route(2, 0);
+    int r0 = ctl_slot_route(2, 0);
     check(r0 == 0 && si(RT(0, 0)) == SYS_LFO2 && si(RT(0, 1)) == 2, "4 ticks on an empty destination: route 1, LFO 2 -> dest 2");
     check(ctl_of(a0, &tmp) && tmp.id == RT(0, 2), "its amount is route 1's");
     enc(a0, 12 + 20);
     check(snat(RT(0, 2)) > 0.01, "the amount turns (past the 0 detent)");
     enc(d1, 6);
-    check(slot_route(2, 1) == 1 && si(RT(1, 1)) == 3, "the next slot: route 2, dest 3");
+    check(ctl_slot_route(2, 1) == 1 && si(RT(1, 1)) == 3, "the next slot: route 2, dest 3");
     enc(d0, -4);
-    check(si(RT(0, 0)) == 0 && slot_route(2, 0) == 1, "slot 1 down to none: route 1 freed, route 2 moves up");
+    check(si(RT(0, 0)) == 0 && ctl_slot_route(2, 0) == 1, "slot 1 down to none: route 1 freed, route 2 moves up");
     tap_enc(d0);
     tap_enc(d0);
-    check(slot_route(2, 0) < 0 && si(RT(1, 0)) == 0, "a double tap on a destination: removed");
+    check(ctl_slot_route(2, 0) < 0 && si(RT(1, 0)) == 0, "a double tap on a destination: removed");
     for (int r = 0; r < 8; ++r) {
-        syn_int_set(RT(r, 0), SYS_ENV1);
-        syn_int_set(RT(r, 1), 1);
+        ctl_syn_int_set(RT(r, 0), SYS_ENV1);
+        ctl_syn_int_set(RT(r, 1), 1);
         synth_knob_set(RT(r, 2), sy_knob_of(RT(r, 2), 0.5));
     }
     enc(d0, 8);
-    check(slot_route(2, 0) < 0, "all 8 routes in use: nothing made");
+    check(ctl_slot_route(2, 0) < 0, "all 8 routes in use: nothing made");
     synth_knob_set(RT(5, 2), sy_knob_of(RT(5, 2), 0.0));
     enc(d0, 4);
-    check(slot_route(2, 0) == 5, "a route doing nothing (amount 0) is taken");
+    check(ctl_slot_route(2, 0) == 5, "a route doing nothing (amount 0) is taken");
+    {   /* LFO 1's mode (bank 1, encoder 3): its choices follow its shape */
+        inst("synth mod");
+        const int mode = 3;
+        struct ctl mc;
+        g_knob[SP_LFO1SHAPE] = sy_knob_of(SP_LFO1SHAPE, 1.0);
+        ctl_syn_int_set(SP_LFO1MODE, 0);
+        enc(mode, 4 * 20);
+        check(si(SP_LFO1MODE) == 2 && ring_of(ctl_of(mode, &mc)) == 127, "a triangle: three modes, turned up stops at free");
+        g_knob[SP_LFO1SHAPE] = sy_knob_of(SP_LFO1SHAPE, SY_GEN_SHAPE + GEN_MARKOV);
+        check(ctl_states(ctl_of(mode, &mc)) == 15, "a markov: its 15 modes");
+        enc(mode, 4 * 20);
+        check(si(SP_LFO1MODE) == 14, "turned up: the last (16 states)");
+        g_knob[SP_LFO1SHAPE] = sy_knob_of(SP_LFO1SHAPE, 4.0);
+        check(ctl_get(ctl_of(mode, &mc)) == 2 && si(SP_LFO1MODE) == 14, "a square again: reads free, the markov's mode kept");
+        enc(mode, -4);
+        check(si(SP_LFO1MODE) == 1, "turned down from there: one cycle");
+        ctl_syn_int_set(SP_LFO1MODE, 0);
+        g_knob[SP_LFO1SHAPE] = sy_default_knob(SP_LFO1SHAPE);
+    }
     inst("synth routes");
     check(g_inst[g_tw.inst].layout[4 * 5 + 1].id == SP_MOD6DST, "synth routes: one a row");
 
@@ -232,8 +329,8 @@ int main(void) {
     const int pitch = 48 + 1; /* bank 4: pitch */
     g_knob[SP_PITCH] = sy_knob_of(SP_PITCH, 0.0);
     struct ctl pc;
-    int32_t det[MAXDET];
-    const int nd = detents(ctl_of(pitch, &pc), det);
+    int32_t det[CTL_MAXDET];
+    const int nd = ctl_detents(ctl_of(pitch, &pc), det);
     check(nd == 1, "synth pitch (+-12 st): 0 (the octaves are its ends)");
     enc(pitch, 11);
     check(fabs(snat(SP_PITCH)) < 1e-3, "11 ticks: held at 0");
@@ -243,10 +340,10 @@ int main(void) {
     check(fabs(snat(SP_PITCH) - 12) < 1e-3, "and holds there");
     inst("drums");
     struct ctl ic;
-    const int nt = detents(ctl_of(9, &ic), det); /* interval */
+    const int nt = ctl_detents(ctl_of(9, &ic), det); /* interval */
     check(nt == 6 && det[0] == 8192, "stutter interval: note lengths at 120 bpm, 1/64 bar (31 ms) .. 1/12");
     g_bpm_milli = 60000;
-    detents(ctl_of(9, &ic), det);
+    ctl_detents(ctl_of(9, &ic), det);
     check(det[0] == 16384, "at 60 bpm: twice as long");
     g_slot[MT_RATE] = 0;
     enc(2, 125);
@@ -257,6 +354,51 @@ int main(void) {
     tap_enc(2);
     tap_enc(2);
     check(g_slot[MT_RATE] == 32768, "a double tap on rate: 1");
+
+    printf("lists as far as they go (fw/ctl.c ctl_steps):\n");
+    inst("harmony");
+    struct ctl lc;
+    ctl_syn_int_set(SP_TUNING, 0);
+    enc(13, 2 * 200);
+    check(si(SP_TUNING) == tunings_count() - 1 && g_e[13].ring == 127,
+          "tuning turned up: stops at the last of the tunings, the ring full");
+    enc(13, -2);
+    check(si(SP_TUNING) == tunings_count() - 2, "2 ticks back: the one before (not 128 states' worth)");
+    ctl_syn_int_set(SP_SCALE, 0);
+    enc(12, 2 * 200);
+    check(si(SP_SCALE) == scales_count() - 1 && g_e[12].ring == 127, "scale: stops at the last scale, the ring full");
+    ctl_syn_int_set(SP_SCALE, 0);
+    ctl_syn_int_set(SP_TUNING, 0);
+    inst("synth osc");
+    check(ctl_steps(ctl_of(1, &lc)) == 128 && ctl_steps(ctl_of(2, &lc)) == 16, "no wavetables known: tables 128, banks 16");
+    g_ntab = 300; /* banks of 128, 128 and 44 */
+    ctl_syn_int_set(SP_A_BANK, 0);
+    enc(2, 4 * 20);
+    check(si(SP_A_BANK) == 2 && g_e[2].ring == 127, "300 tables: the bank stops at the third, the ring full");
+    check(ctl_steps(ctl_of(1, &lc)) == 44, "the third bank's tables: 44");
+    ctl_syn_int_set(SP_A_TABLE, 0);
+    enc(1, 2 * 100);
+    check(si(SP_A_TABLE) == 43 && g_e[1].ring == 127, "the table: stops at its last, the ring full");
+    enc(2, -4);
+    check(ctl_steps(ctl_of(1, &lc)) == 128, "the bank before: 128 tables");
+    g_ntab = 0;
+    ctl_syn_int_set(SP_A_BANK, 0);
+    ctl_syn_int_set(SP_A_TABLE, 0);
+    inst("drums");
+    g_nbanks = 5, g_nsamples = 12;
+    g_slot[MT_BANK] = g_slot[MT_BUFNUM] = 0;
+    enc(1, 4 * 20);
+    check(g_slot[MT_BANK] == 4 && g_e[1].ring == 127, "5 banks: the bank stops at the fifth, its ring full (sections)");
+    enc(0, 4 * 20);
+    check(g_slot[MT_BUFNUM] == 11 && g_e[0].ring == 127, "12 samples: stops at the twelfth, the ring full");
+    g_slot[MT_BUFNUM] = 40; /* the library changed under it */
+    check(ring_of(ctl_of(0, &lc)) == 127, "a sample past the library's last: the ring full, not past it");
+    g_nbanks = 2;
+    tap_enc(1);
+    wait_ms(1000);
+    check(g_slot[MT_BANK] == 4, "a tap on a library of 2 banks: not a switch");
+    g_nbanks = g_nsamples = 0;
+    check(ctl_steps(ctl_of(1, &lc)) == 128, "the card says none: 128 banks");
 
     printf("%s\n", fails ? "FAILED" : "all ok");
     return fails != 0;

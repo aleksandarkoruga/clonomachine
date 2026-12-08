@@ -9,11 +9,16 @@
 # format, the same rule everywhere: amounts in % (0..100), bipolar amounts in +-%, real units
 # where there are some (Hz, s, st semitones, ct cents, oct, dB, x a ratio, bars), counts as
 # numbers (beats: a count of beats; n(127:no limit) names a value), choices by name ({a,b,c} in the
-# firmware's order, state 0 first; @warp @src @dst @scale @tuning @note @shape: firmware lists). A
+# firmware's order, state 0 first; @warp @src @dst @scale @tuning @note @shape @syssrc @sysdst:
+# firmware lists, the last two include/sysroute_list.h; @lfomode: the LFO's shape's, per note / one
+# cycle / free or a generator's, esp/gen/gen.h). A
 # value that can't be negative reads without a sign. Every choice by name shows its list while
 # turned (on/off doesn't: it's a switch).
 # The cutter's CCs (C): the ESP reads them as esp/cutter/cutter.c does (16..24, 29: v / 127; 25:
-# phrase bars v, 0 as 1; 26: 1 + v 7 / 127; 27: v, 127 no limit; 28: v >= 64; 30: preset v 7 / 128);
+# phrase bars v, 0 as 1; 26: 1 + v 7 / 127; 27: v, 127 no limit; 28: v >= 64; 30: preset v 7 / 128;
+# the rhythm page: 31 round(v 6 / 127), 32 v 9 / 128, 33 v 15 / 128, 34 v / 127; the time page:
+# 47, 51, 52, 55 .. 58 v / 127, 48 and 49 1 + v 15 / 127, 50 (v - 64) / 63; the pages' switches
+# 46, 62: v >= 64);
 # a state is sent as the smallest CC value read as it (host/e16_sim.py cc_value, tested).
 # ~: the ring pulses with the value: a rate (Hz) at that rate, a time (s, bars, beats) with that
 # period, on the clock for bars and beats; too quick or slow to see, folded by octaves.
@@ -48,7 +53,7 @@ V envHold      on/off     []                   On: the gate stays open until the
 V noteMode     {grid,transients,snapped} []    Grid: notes spread over the sample. Transients: note k starts at transient k. Snapped: the grid moved to the nearest transient.
 V maxGrains    n          [1 .. 32 lin]        Grains: the most grains at once for this voice.
 V out          {left,right,both} []            The voice's output.
-V cutter       {MIDI,cutter} []                Drums: MIDI plays the voice, or the ESP32 break cutter does.
+V cutter       {MIDI,cutter} []                MIDI plays the voice, or its break cutter on the ESP32 does (one per voice, all set by the cutter's knobs, each its own dice); its notes are ignored then, the velocity still sets the volume.
 V fxSend       %          [0 .. 1 lin]         Send into the plate reverb, which comes back on the right output.
 V attack       s          [0.001 .. 10 cube]   How long the voice takes to fade in when a note starts; at least 1 ms (no click).
 V release      s          [0.001 .. 10 cube]   How long it takes to fade out once the gate ends (gate length, note-off with envHold); a new note rises from where it is.
@@ -65,21 +70,37 @@ R glideMode    {lag,constant} []               Glide shape: an exponential lag, 
 R shimmer      %          [0 .. 1 lin]         A pitch shifter in the plate's loop: every pass another interval up. From about a third the octaves build up.
 R shimInterval {octave,oct+fifth,up+down} []   The shimmer's shift: an octave up; an octave and a fifth up; an octave up and one down (a drone near the top).
 
-C 16           %          [0 .. 1 lin]         How far the cuts move away from the loop.
-C 17           %          [0 .. 1 lin]         How many 16ths of a bar get a hit, up to all 16, varied per phrase.
-C 18           %          [0 .. 1 lin]         Low: hits on the strong positions of the bar. High: on the weak ones.
-C 19           %          [0 .. 1 lin]         How much a strong position protects the loop from the cuts.
-C 20           %          [0 .. 1 lin]         Tension over the phrase: low rises early, high surges late.
-C 21           %          [0 .. 1 lin]         The family of moves the cuts favour: 0 edits, 33 rolls, 66 tape, 100 texture.
-C 22           %          [0 .. 1 lin]         The phrase's ending, where the loop runs, fills or drops out.
-C 23           %          [0 .. 1 lin]         0: new dice every phrase. 100: the same phrase again.
-C 24           %          [0 .. 1 lin]         A wider choice of moves and more abrupt changes of the conductor.
+C 16           %          [0 .. 1 lin]         How far the cuts move away from the loop: 0 plays the arranged loop as it is; higher, bigger moves, most where the meter is weak and the tension high.
+C 17           %          [0 .. 1 lin]         How many 16ths of a bar get a hit, up to all 16, varied per phrase. From the next phrase.
+C 18           %          [0 .. 1 lin]         Low: hits on the strong positions of the bar. High: on the weak ones. From the next phrase (a note on the cutter channel sets it at once, its number the amount).
+C 19           %          [0 .. 1 lin]         How much a strong position protects the loop from the cuts: 0 cuts land anywhere, 100 the downbeats keep the loop.
+C 20           %          [0 .. 1 lin]         Tension over the phrase and the section, which scales the cuts: low rises early, 50 evenly, high surges late.
+C 21           %          [0 .. 1 lin]         The family of moves the cuts favour, blended in between: 0 edits (nudge, jump, scan), 33 rolls (repeat, ratchet), 66 tape (pitch, half speed, reverse, tape stop), 100 texture (stab, swap, freeze). Drops can come from all.
+C 22           %          [0 .. 1 lin]         How long the phrase's ending is, 0 .. half the phrase. What happens there is the preset's: the loop runs (straight, edits, drill, v13), fills (jungle) or drops out (tape, texture).
+C 23           %          [0 .. 1 lin]         0: new dice every phrase. 100: the same phrase again (a new section renews it more often). Below 100 the dice also mutate a little, more as the tension rises.
+C 24           %          [0 .. 1 lin]         A wider choice of moves, and, with the conductor on (the cutter channel's pitch bend above the centre), more abrupt changes between its sections.
 C 25           bars~      [1 .. 127 lin] Phrase length, from the next phrase.
-C 26           n          [1 .. 8 lin]         Phrases in a section of the conductor's form.
-C 27           n(127:no limit) [0 .. 127 lin]  The most drops and staccato gaps in a phrase.
-C 28           {drum page,may switch} []       Only the sample the drum page picks, or the cutter may swap to its neighbours.
-C 29           %          [0 .. 1 lin]         How many hits come from the re-arranged loop instead of where the loop would be.
-C 30           {straight,edits,jungle,drill,tape,v13,texture} [] Sets every knob of the cutter, on a change of preset only.
+C 26           n          [1 .. 8 lin]         Phrases in a section of the conductor's form (groove, build, peak, break: it scales energy, density and character). The conductor runs while the cutter channel's pitch bend is above the centre.
+C 27           n(127:no limit) [0 .. 127 lin]  The most drops and staccato gaps in a phrase; a release that drops out keeps one for itself.
+C 28           {voice page,may switch} []      Only the sample its voice's page picks, or each cutter may swap to its neighbours.
+C 29           %          [0 .. 1 lin]         How many hits read from the re-arranged loop (each hit from a scrambled position) instead of where the loop would be: 0 the loop's own order.
+C 30           {straight,edits,jungle,drill,tape,v13,texture} [] Sets the page-1 knobs and the release's kind (run, fill, drop), on a change of preset only; the knobs then move from there.
+C 31           n(0:off)   [0 .. 6 lin]         Messiaen's principles on the phrase's rhythm, this many of them: the first bar's hits become a tala that the principles transform, then it runs through the phrase across the bar lines. From the next phrase.
+C 32           {all,dots,added values,expansion,augmentation,inexact,chromatic,dissociation,greek metres} [] Which principles: all, or one: a dot added or taken, added values, expansion / contraction, augmentation / diminution, inexact augmentation, chromatic durations, dissociation / coagulation, Greek metres.
+C 33           {free,next prime,5,7,11,13,17,19,23,29,31,37,41,43,47} [] The tala's length in 16ths: as it comes, the next prime, or this prime, against the bar's 16.
+C 34           %          [0 .. 1 lin]         How often the tala is made non-retrogradable (it reads the same backwards).
+C 46           on/off     []                   The rhythm page. Off: as at rest (no tala), the knobs stay where they are; from the current bar: the phrase's own bars come back, or a tala grows from this bar.
+C 47           %          [0 .. 1 lin]         Haunt: an old take (the phrase as it was played) pulls this one's choices back to its own: a cut or none, the move, where it read. Silent: no sound of its own. 100 replays the old take's cuts.
+C 48           n          [1 .. 16 lin]        Which take haunts, and whose ghosts: so many phrases back (at most the memory).
+C 49           n          [1 .. 16 lin]        Memory: how many phrases of what was heard the forecast learns from (and how far back the haunt can reach).
+C 50           +-%        [-1 .. 0 .. 1 lin]   The forecast (what the heard history expects on each 16th, cut or not): above the centre the cutter fulfils it, below it betrays it, each 16th as often as the forecast is sure. 0 leaves it alone.
+C 51           %          [0 .. 1 lin]         Ghosts: where the old take had a cut and this one has none, its sound comes back, faint, for a 16th.
+C 52           %          [0 .. 1 lin]         Pre-echo: a cut the forecast expects is heard faint a 16th before it, as often as the forecast is sure.
+C 55           %          [0 .. 1 lin]         Eerie presence: once a phrase at most, the cut the forecast is surest of is left out (a 16th of silence). Counts as one of the phrase's silences.
+C 56           %          [0 .. 1 lin]         Eerie absence: once a phrase at most, a faint sound (the surest cut's) on the 16th where the forecast is surest nothing comes.
+C 57           %          [0 .. 1 lin]         Weird: rarely, a cut plays a sample from further away in the bank (3 .. 8 along), then back.
+C 58           %          [0 .. 1 lin]         Departed agent: how often a rule visits (one move every 3, 5, 6 or 7 16ths), stays 1 .. 4 phrases and leaves; the forecast keeps expecting it a while.
+C 62           on/off     []                   The time page. Off: as at rest from the next 16th (a visiting agent leaves), the knobs stay where they are; what is heard is still kept, so the forecast and the haunt have their history when it is on again.
 
 S ?On          on/off                          Oscillator on.
 S ?Table       n                               Wavetable in the bank; loads in the background while the old one plays.
@@ -138,17 +159,20 @@ S env#D        s                               Envelope #: decay.
 S env#S        %                               Envelope #: sustain level.
 S env#R        s                               Envelope #: release.
 S macro#       %                               Macro #: a mod source to route anywhere.
-S lfo#Shape    @shape     <0 1 2 3 4 5>        LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold; between them a crossfade.
+S lfo#Shape    @shape     <0 1 2 3 4 5 6 7 8 9 10 11> LFO #'s shape: sine, triangle, saw down, saw up, square, sample and hold, between them a crossfade; then the generators, a value a cycle: markov, walk, chaos, net, 1/f, sieve (its mode, phase and bounce are theirs).
 S lfo#Rate     Hz~                             LFO #'s speed; synced: cycles per beat.
 S lfo#Sync     on/off                          LFO # follows the clock: its rate in cycles per beat, powers of two.
-S lfo#Mode     {per note,one cycle,free}       LFO # restarts with each note, runs one cycle, or runs free.
+S lfo#Mode     @lfomode                        LFO # restarts with each note, runs one cycle, or runs free; a generator's variant: the markov's states, the walk's order, the chaos map, the net's neurons, the 1/f's octaves, the sieve's moduli.
 S lfo#Rise     s                               LFO #'s fade-in after its delay.
 S lfo#Delay    s                               Time before LFO # starts after a note.
-S lfo#Phase    %                               LFO #'s start phase.
-S lfo#Bounce   +-%                             LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier.
+S lfo#Phase    %                               LFO #'s start phase; a generator's seed (the same seed, the same stream).
+S lfo#Bounce   +-%                             LFO # as a dropped ball: each cycle its shape repeats, every time shorter and lower; + speeds up, - slows down, more is bouncier. A generator's character: from tame to wild.
 S mod#Src      @src                            Route #'s source.
 S mod#Dst      @dst                            Route #'s destination.
 S mod#Amt      +-%                             Route #'s amount, either way.
+S sr#Src       @syssrc                         System route #'s source: an LFO (its own copy, no note restarts it; synced on the clock) or a macro. Not in presets.
+S sr#Dst       @sysdst                         System route #'s destination: a voice's, the reverb's or the cutter's control; the knob stays where it is set and the route moves its sound.
+S sr#Amt       +-%                             System route #'s amount, either way, of the destination's whole range.
 S harmony      {off,play,offset}               Harmony generator: off, play the chords, or add the chord's root to the MIDI notes.
 S harmTrig     {beat,notes}                    Chords step on the beat, or on every n-th chord on the synth channel (note-ons within 20 ms are one).
 S harmLead     on/off                          Offset mode: each MIDI note moves to the nearest note of the chord (voice leading), not all by its root.

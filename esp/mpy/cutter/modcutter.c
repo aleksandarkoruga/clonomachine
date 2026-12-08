@@ -1,11 +1,17 @@
-/* MicroPython module "cutter": the break cutter (esp/cutter/cutter.c) and the harmony generator
- * (esp/harmony/harmony.c) on the ULX3S's on-board ESP32, talking to the FPGA (fw/esplink.c) at
+/* MicroPython module "cutter": the break cutters (esp/cutter/cutter.c), the harmony generator
+ * (esp/harmony/harmony.c) and the synth LFOs' generators (esp/gen/genlink.c) on the ULX3S's
+ * on-board ESP32, talking to the FPGA (fw/esplink.c) at
  * 3 Mbaud in the SLIP + CRC-8 event frames of include/sampler_events.h.
  *
  * The ESP's UART0 pins (GPIO1 TX -> FPGA K4, GPIO3 RX <- FPGA K3) are the FPGA link. MicroPython's
  * REPL starts on them (115200, reachable through host/esp32/passthru.v); cutter.start() moves the
  * pins to UART1 at 3 Mbaud for the link and cuts UART0's RX off (constant high), so frames never
  * reach the REPL. cutter.stop() gives the pins back to UART0.
+ *
+ * Three cutters, one per sampler voice (0 the drums, 1 and 2 the melodies), each with its own dice
+ * (seed), its own sample, loop length and heard history; the cutter channel's CCs, notes and bend
+ * set all three alike (shared settings). Each plays its voice only while the FPGA hands it over
+ * (EV_OWNER for that voice).
  *
  * A task on core 1 (above MicroPython's) does all the cutting: it wakes on received bytes, on a
  * one-shot esp_timer when a delayed frame (ratchet, tape stop) is due, and twice a second to send
@@ -41,6 +47,7 @@
 
 #include "crash.h"
 #include "cutter.h"
+#include "genlink.h"
 #include "harmony.h"
 
 #define LINK_UART UART_NUM_1
@@ -53,15 +60,20 @@
 #define WDT_MS 3000        /* the link task stuck this long: the ESP restarts */
 
 /* where the link task is, for the hello after a watchdog restart */
-enum { W_NONE, W_WAIT, W_MUTEX, W_READ, W_CUT_RX, W_HARM_RX, W_HARM_OUT, W_DUE, W_SEND, W_HELLO, W_NUM };
+enum { W_NONE, W_WAIT, W_MUTEX, W_READ, W_CUT_RX, W_HARM_RX, W_HARM_OUT, W_DUE, W_SEND, W_HELLO, W_GEN_RX,
+       W_GEN_OUT, W_NUM };
 static const char* const k_where[W_NUM] = {"", "waiting", "mutex", "uart read", "cut_rx", "harm_rx",
-                                           "harmony out", "cut due", "uart write", "hello"};
+                                           "harmony out", "cut due", "uart write", "hello", "gen_rx",
+                                           "generators out"};
 RTC_NOINIT_ATTR static uint32_t g_where;
 #define AT(w) (g_where = crash_where = (w))
 static int g_boot_reason = -1, g_boot_where; /* esp_reset_reason() at the first start, W_* */
 
-static struct cutter g_c;
+#define NCUT 3 /* the sampler voices */
+static struct cutter g_cuts[NCUT];
+#define g_c g_cuts[0] /* the drums' (status, the Python calls read it) */
 static struct harmony g_h;
+static struct genlink g_gl;
 static int g_inited, g_running;
 static SemaphoreHandle_t g_mutex;
 static QueueHandle_t g_q;
@@ -145,7 +157,9 @@ static void frame_in(void) {
     }
     ++g_st.rx_frames;
     g_st.last_rx_us = esp_timer_get_time();
-    cut_clock(&g_c, now_s());
+    const double t = now_s();
+    for (int k = 0; k < NCUT; ++k)
+        cut_clock(&g_cuts[k], t);
     for (unsigned i = 0; i + 8 < n; i += 8) {
         struct smp_event e;
         memcpy(&e, g_rx.buf + i, 8);
@@ -154,15 +168,22 @@ static void frame_in(void) {
         else if (e.type == EV_ESP_CRASH && e.a == 255) /* written to the card */
             crash_done(e.chan);
         AT(W_CUT_RX);
-        cut_rx(&g_c, &e);
+        for (int k = 0; k < NCUT; ++k)
+            cut_rx(&g_cuts[k], &e);
         AT(W_HARM_RX);
         harm_rx(&g_h, &e);
+        AT(W_GEN_RX);
+        genlink_rx(&g_gl, &e);
     }
     AT(W_HARM_OUT);
     struct harm_frame hf; /* the harmony generator answers on the tick itself */
     while (harm_pop(&g_h, &hf))
         if (hf.n)
             send(hf.ev, hf.n);
+    AT(W_GEN_OUT);
+    struct smp_event gv[CUT_MAX_EV]; /* the LFOs' generators: the values the FPGA needs */
+    for (int n; (n = genlink_pop(&g_gl, gv, CUT_MAX_EV)) > 0;)
+        send(gv, n);
 }
 
 static void byte_in(uint8_t c) {
@@ -194,9 +215,14 @@ static void flush_due(void) {
     AT(W_DUE);
     struct cut_frame f;
     const double t = now_s();
-    while (cut_pop(&g_c, t, &f))
-        send(f.ev, f.n);
-    const double next = cut_next_due(&g_c);
+    double next = -1;
+    for (int k = 0; k < NCUT; ++k) {
+        while (cut_pop(&g_cuts[k], t, &f))
+            send(f.ev, f.n);
+        const double d = cut_next_due(&g_cuts[k]);
+        if (d >= 0 && (next < 0 || d < next))
+            next = d;
+    }
     esp_timer_stop(g_due);
     if (next >= 0) {
         const double us = (next - t) * 1e6;
@@ -260,8 +286,12 @@ static void link_task(void* arg) {
 static void ensure_init(void) {
     if (g_inited)
         return;
-    cut_init(&g_c, esp_random());
+    for (int k = 0; k < NCUT; ++k) {
+        cut_init(&g_cuts[k], esp_random());
+        cut_set_slot(&g_cuts[k], k);
+    }
     harm_init(&g_h, esp_random());
+    genlink_init(&g_gl);
     g_mutex = xSemaphoreCreateMutex();
     const esp_timer_create_args_t due = {.callback = mark, .arg = (void*)MARK_TIMER, .name = "cut_due"};
     const esp_timer_create_args_t hel = {.callback = mark, .arg = (void*)MARK_HELLO, .name = "cut_hello"};
@@ -361,7 +391,8 @@ static mp_obj_t cutter_knob(size_t n, const mp_obj_t* args) {
         mp_raise_ValueError(MP_ERROR_TEXT("knob"));
     lock();
     if (n > 1)
-        cut_set_knob(&g_c, k, mp_obj_get_float(args[1]));
+        for (int c = 0; c < NCUT; ++c)
+            cut_set_knob(&g_cuts[c], k, mp_obj_get_float(args[1]));
     const float v = g_c.p.knob[k];
     unlock();
     return mp_obj_new_float(v);
@@ -371,7 +402,8 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(cutter_knob_obj, 1, 2, cutter_knob);
 static mp_obj_t cutter_preset(size_t n, const mp_obj_t* args) {
     lock();
     if (n > 0)
-        cut_preset(&g_c, mp_obj_get_int(args[0]));
+        for (int k = 0; k < NCUT; ++k)
+            cut_preset(&g_cuts[k], mp_obj_get_int(args[0]));
     const int p = g_c.preset;
     unlock();
     return mp_obj_new_str(cut_preset_name(p), strlen(cut_preset_name(p)));
@@ -381,7 +413,8 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(cutter_preset_obj, 0, 1, cutter_prese
 static mp_obj_t cutter_conductor(size_t n, const mp_obj_t* args) {
     lock();
     if (n > 0)
-        cut_set_conductor(&g_c, mp_obj_is_true(args[0]));
+        for (int k = 0; k < NCUT; ++k)
+            cut_set_conductor(&g_cuts[k], mp_obj_is_true(args[0]));
     const int on = g_c.conductor;
     unlock();
     return mp_obj_new_bool(on);
@@ -390,7 +423,8 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(cutter_conductor_obj, 0, 1, cutter_co
 
 static mp_obj_t cutter_phrase(mp_obj_t bars, mp_obj_t sections) {
     lock();
-    cut_set_phrase(&g_c, mp_obj_get_int(bars), mp_obj_get_int(sections));
+    for (int k = 0; k < NCUT; ++k)
+        cut_set_phrase(&g_cuts[k], mp_obj_get_int(bars), mp_obj_get_int(sections));
     unlock();
     return mp_const_none;
 }
@@ -421,6 +455,30 @@ static mp_obj_t cutter_status(void) {
             mp_obj_dict_store(moves, mp_obj_new_str(cut_move_name(m), strlen(cut_move_name(m))),
                               mp_obj_new_int(g_c.stats_hits[m]));
     PUT("moves", moves);
+    mp_obj_t tm = mp_obj_new_dict(0); /* the time page: its events, the takes heard, the agent */
+    for (int k = 0; k < CT_NUM; ++k)
+        if (g_c.stats_time[k])
+            mp_obj_dict_store(tm, mp_obj_new_str(cut_time_stat_name(k), strlen(cut_time_stat_name(k))),
+                              mp_obj_new_int(g_c.stats_time[k]));
+    PUT("time", tm);
+    PUT("takes", mp_obj_new_int(g_c.takes));
+    PUT("agent", g_c.agent.on ? mp_obj_new_str(cut_move_name(g_c.agent.move), strlen(cut_move_name(g_c.agent.move)))
+                              : mp_const_none);
+    mp_obj_t voices = mp_obj_new_list(0, NULL); /* the three cutters: each one's voice, its own state */
+    for (int k = 0; k < NCUT; ++k) {
+        const struct cutter* c = &g_cuts[k];
+        mp_obj_t v = mp_obj_new_dict(0);
+        mp_obj_dict_store(v, mp_obj_new_str("owner", 5), mp_obj_new_bool(c->owner));
+        mp_obj_dict_store(v, mp_obj_new_str("n16", 3), mp_obj_new_int(c->n16));
+        mp_obj_dict_store(v, mp_obj_new_str("buf", 3), mp_obj_new_int(c->p.base_buf));
+        mp_obj_dict_store(v, mp_obj_new_str("takes", 5), mp_obj_new_int(c->takes));
+        int hits = 0;
+        for (int m = 0; m < CUT_NMOVES; ++m)
+            hits += c->stats_hits[m];
+        mp_obj_dict_store(v, mp_obj_new_str("hits", 4), mp_obj_new_int(hits));
+        mp_obj_list_append(voices, v);
+    }
+    PUT("voices", voices);
     PUT("harmony", mp_obj_new_int(g_h.mode));
     PUT("harm_trig", mp_obj_new_int(g_h.trig));
     PUT("harm_offset", mp_obj_new_int(g_h.mode == 2 ? harm_offset(&g_h) : 0));

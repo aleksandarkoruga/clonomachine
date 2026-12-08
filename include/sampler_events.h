@@ -44,10 +44,22 @@ enum {
                            chan = 1 + the chord's bass (a degree in the octave), 0 none */
     EV_SYN_TRIG  = 17,  /* FPGA -> ESP: a chord step trig (every harmBeats-th note-on on the
                            synth's channel, harmTrig 1); the pending offset has just been applied */
-    EV_ESP_CRASH = 18   /* ESP -> FPGA: a piece of the ESP's crash record (include/esp_crash.h):
+    EV_ESP_CRASH = 18,  /* ESP -> FPGA: a piece of the ESP's crash record (include/esp_crash.h):
                            chan = its seq & 255, a = the piece, b = how many, value = 4 bytes of it
                            (little-endian), sent again every few seconds until FPGA -> ESP
                            a = 255, chan = seq: written to the card                            */
+    /* the synth's LFOs playing a generator (shapes 6..11): the ESP computes the streams
+       (esp/gen/genlink.c), the FPGA steps them on the LFO's own phase, a synced one on the 32nd
+       ticks (fw/synth_ctl.c struct sy_gen). chan =
+       the LFO (0..3) | the epoch << 2 (a new one on every new type, mode or seed: older values
+       are dropped). Values are numbered from the seed (seq); the FPGA holds seq = its steps (now)
+       and steps + 1 (next), so a step never waits for the link. */
+    EV_GEN_CONF  = 19,  /* FPGA -> ESP: a = the generator (esp/gen/gen.h GEN_*, 255 none), b = its
+                           mode, value = its seed; the stream starts again                     */
+    EV_GEN_CHAR  = 20,  /* FPGA -> ESP: value = the character, -1..1 x 2^16 (live; before a CONF
+                           too: the stream starts with it)                                      */
+    EV_GEN_STEP  = 21,  /* FPGA -> ESP: value = the steps the FPGA has taken in this epoch       */
+    EV_GEN       = 22   /* ESP -> FPGA: b = seq & 255, value = 0..1 x 2^16                       */
 };
 
 struct __attribute__((packed)) smp_event {

@@ -5,7 +5,7 @@ BUILD_DIR ?= ../build/ulx3s_sampler
 include $(BUILD_DIR)/software/include/generated/variables.mak
 include $(SOC_DIRECTORY)/software/common.mak
 
-OBJECTS = crt0.o main.o uart.o libc_extra.o samples.o onsets.o wavutil.o slot.o mapping.o slip.o usbh.o twister.o state.o state_rec.o esplink.o esplog.o reverb.o reverb_ctl.o midimap.o jsonp.o synth.o synth_ctl.o synth_filt_ctl.o synth_wt.o synth_preset.o scales.o sdc.o leds.o ff.o ffunicode.o
+OBJECTS = crt0.o main.o uart.o libc_extra.o samples.o onsets.o wavutil.o slot.o mapping.o slip.o usbh.o ctl.o twister.o e16.o e16_board.o state.o state_rec.o esplink.o esplog.o reverb.o reverb_ctl.o midimap.o jsonp.o synth.o synth_ctl.o synth_filt_ctl.o synth_wt.o synth_preset.o sysroute.o scales.o sdc.o leds.o ff.o ffunicode.o
 # LiteX's read-only libfatfs is replaced by fatfs/
 FW_LIBS = $(filter-out libfatfs,$(LIBS))
 CFLAGS += -I$(CURDIR) -Wno-missing-prototypes

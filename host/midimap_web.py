@@ -47,10 +47,18 @@ def synth_info():
     return info, order
 
 
+def sysroute_lists():
+    """include/sysroute_list.h: the system routes' sources and destinations (0 none)"""
+    sr = open(os.path.join(HERE, "..", "include", "sysroute_list.h")).read()
+    src = re.findall(r"S\((\w+)\)", re.search(r"#define SR_SOURCES\(S\)(.*)", sr).group(1))
+    return src, ["none"] + re.findall(r'SRD\(\w, \d+, \w+, "([^"]+)"\)', sr)
+
+
 def with_synth(names):
     info, order = synth_info()
     names.setdefault("synth", ["none", "bend"] + order)  # an older firmware has no synth list
     names["synthInfo"] = info
+    names["sysSrc"], names["sysDst"] = sysroute_lists()
     return names
 MIDI_RE = re.compile(r"\[midi ([0-9a-f]{2})\s+(\d+)\s+(\d+)\s+ch (\d+)\]")
 CHUNK = 80  # bytes per "mmput" line (160 hex digits; the console takes 191 characters)

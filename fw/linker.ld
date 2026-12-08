@@ -103,6 +103,9 @@ SECTIONS
 /* Firmware owns the first 2 MB of SDRAM (code, data, bss, stack); the sample pool
    starts at ORIGIN(main_ram) + 2 MB (see samples.c). */
 PROVIDE(_fstack = ORIGIN(main_ram) + 0x200000 - 16);
+/* the stack grows down from there towards _end: keep it room (the deepest call path measured
+   ~3 KB: an SD write through FatFs from a console command or a keep), and the pool untouched */
+ASSERT(_end <= ORIGIN(main_ram) + 0x200000 - 0x2000, "firmware: code + data + bss leave the stack under 8 KB below the sample pool")
 
 PROVIDE(_fdata_rom = LOADADDR(.data));
 PROVIDE(_edata_rom = LOADADDR(.data) + SIZEOF(.data));
