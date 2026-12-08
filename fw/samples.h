@@ -1,6 +1,6 @@
 /* Sample library: WAV files on the SD card, held in SDRAM per bank.
  *
- * Libraries are the top folders (/drums, /melody, /bass, /kick). A library is split
+ * Libraries are the top folders /drums (voice 0) and /melody (voices 1, 2). A library is split
  * into banks: every subfolder is a bank, loose files are packed in name order into
  * banks of at most BANK_MAX_BYTES / 127 files. A bank is the unit of SDRAM residency:
  * sample changes inside the playing bank are instant, a bank change loads in the
@@ -22,7 +22,7 @@
 
 #include <stdint.h>
 
-#define MAX_LIBS          4
+#define MAX_LIBS          2           /* /drums, /melody */
 #define MAX_PER_LIB       1024
 #define MAX_BANKS_PER_LIB 160
 #define BANK_MAX_FILES    127

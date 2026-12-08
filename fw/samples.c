@@ -36,7 +36,7 @@ int g_sd_verbose = 0;
 
 static struct sample g_store[MAX_LIBS][MAX_PER_LIB];
 static struct bank g_bstore[MAX_LIBS][MAX_BANKS_PER_LIB];
-static const char* const g_dirs[MAX_LIBS] = {"/drums", "/melody", "/bass", "/kick"};
+static const char* const g_dirs[MAX_LIBS] = {"/drums", "/melody"};
 
 #define POOL_START_WORDS (0x200000u / 2)  /* firmware owns the first 2 MB (fw/linker.ld) */
 static volatile int16_t* const g_mem = (volatile int16_t*)MAIN_RAM_BASE;

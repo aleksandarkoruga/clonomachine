@@ -1,5 +1,5 @@
 // Prepares a sample card on the PC so the board loads fast and has nothing to analyse:
-// every WAV in /drums /melody /bass /kick (loose files and one level of subfolders, as the
+// every WAV in /drums and /melody (loose files and one level of subfolders, as the
 // firmware indexes them) becomes mono 16-bit PCM at its own sample rate, normalised; then
 // each folder gets the firmware's caches, computed with the firmware's own code:
 //   .smpidx  format / length / peak per file              (fw/samples.c, version 2)
@@ -51,7 +51,7 @@ extern "C" {
 namespace fs = std::filesystem;
 
 static const uint32_t kMaxFrames = BANK_MAX_BYTES / 2 - SMP_PREPAD - SMP_POSTPAD - 64; // = SAMPLE_MAX_FRAMES
-static const char* const kLibs[] = {"drums", "melody", "bass", "kick"};
+static const char* const kLibs[] = {"drums", "melody"};
 
 static uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24; }
 static uint16_t rd16(const uint8_t* p) { return uint16_t(p[0] | p[1] << 8); }
@@ -344,7 +344,7 @@ static FILE* g_csv;
 static bool g_loudness = true;
 static LevelParams g_lp;
 static std::vector<std::pair<std::string, double>> g_targets = {
-    {"drums", -12}, {"melody", -14}, {"bass", -14}, {"kick", -12}};
+    {"drums", -12}, {"melody", -14}};
 
 static double target_of(const std::string& lib) {
     for (const auto& t : g_targets)

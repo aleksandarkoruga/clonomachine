@@ -220,51 +220,76 @@
  █▓▒░ 04 ░▒▓█  T H E  S A M P L E R  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-   · Grain engine = BufGrainPlay: "OLA stretch" and "granular" are only
-     parameter values. /slot/n/ names = BufGrainPlay arguments (bufNum pos
-     rate pitch grainDur overlap prob separation randPos randomPitch); pos >=
-     0 pins, < 0 runs free.
-   · /slot/n/algo 1: phase vocoder (Bungee Basic) with the same rate / pitch /
-     pos / gate semantics; switches live with a 5 ms crossfade. Every voice's
-     output has a constant 2.7 ms latency (the PV start-up time), so grain and
-     PV voices stay in sync. Pinned pos + PV = spectral freeze.
-   · /slot/n/paulstretch 1 / 2: Paulstretch in the same unit (random phases
-     for every bin: a frozen sound without the PV's periodic buzz); 1 takes
-     over as the playhead slows (none at 0.25x, all of it at 0.05x), 2 always.
-     Its frames are the FFT's 85 ms, shorter than Paulstretch's usual
+   Each voice plays a sample from its bank through one of two engines,
+   switched live with a 5 ms crossfade: grains in the time domain, or a phase
+   vocoder (the time stretcher) whose analysis frames are grains as well. The
+   controls are the arguments of BufGrainPlay, the SuperCollider UGen the
+   grain engine implements, under /slot/<n>/ on OSC: bufNum pos rate pitch
+   grainDur overlap prob separation randPos randomPitch, with maxGrains, the
+   gate and the stutter beside them.
+
+   · GRAINS (algo 0): up to 32 grains per voice (maxGrains), each a
+     Hann-windowed segment grainDur long. They start overlap times per
+     grainDur (overlap 4: four sound at once), each at 1/overlap of the level,
+     and read from a playhead that moves at rate (1 the sample's own speed,
+     0.5 half, negative backwards; with tempoLock a loop follows the bpm).
+     pitch is each grain's own playback rate, so it transposes without
+     changing the time scale. pos >= 0 pins the playhead (a freeze), pos < 0
+     lets it run.
+   · TIME STRETCH: with the random knobs at 0 the grains come at a steady rate
+     and add up to a continuous sound. A playhead slower than 1 makes
+     consecutive grains repeat material, a faster one skips some, while the
+     pitch stays where it is set.
+   · CLOUDS: the random knobs make the stream asynchronous. separation moves
+     each grain's start by up to 90 % of the interval either way, prob lets
+     each one sound or not (the density), randPos reads each from a random
+     offset ahead of the playhead (up to that share of the sample),
+     randomPitch transposes each by a random amount within its range in
+     octaves, up or down. Short, sparse, scattered grains break the sound into
+     a texture; long, dense ones blur it.
+   · PHASE VOCODER (algo 1, Bungee Basic, rtl/pv_unit.v; the voices' default):
+     the same rate, pitch, pos and gate. Its grains are analysis frames: every
+     512 samples a frame of 85 ms at the playhead is windowed and transformed,
+     each partial's phase carries on from the previous frame, and the frames
+     are overlap-added four at a time. A pinned pos repeats one spectrum: a
+     spectral freeze. Every voice is delayed by 2.7 ms (the PV's start-up), so
+     grain and PV voices stay in time with each other.
+   · PAULSTRETCH (/slot/<n>/paulstretch 1 / 2): the same unit with random
+     phases for every bin, a frozen sound without the PV's periodic buzz; 1
+     takes over as the playhead slows (none at 0.25x, all of it at 0.05x), 2
+     always. Its frames are the PV's 85 ms, shorter than Paulstretch's usual
      windows, so it is grainier.
-   · The grain knobs work on the PV and Paulstretch too, on its grains (one
-     per 512-sample hop, four overlapped): prob drops grains, separation
+   · The grain knobs act on the PV's frames too: prob drops frames, separation
      jitters their times, randPos and randomPitch move each one, overlap sets
      the hop (4 = its own; 1 leaves gaps, 8 is denser), grainDur below 40 ms
-     shrinks the analysis window (sharper in time, blurrier in pitch). At the
-     voice's defaults the PV is exactly as without them (bit for bit).
-   · /slot/n/noteMode: 0 notes 0..127 spread over the sample (0 = the first
-     frame, 127 = the last), 1 note k -> transient k mod n (note 0 = the
-     first, so with 4 transients notes 0 4 8 .. play the first), 2 the note's
-     position moved to the nearest transient within half a 16th. A sample
-     without transients (or not analysed yet) plays as 0.
-   · Gate: (CC10+1)/32 bar in real time (240/bpm s per bar, measured engine
-     rate), identical for every loop at a given bpm. A note-off ends the gate
-     early (1 ms ramp), so the gate length is the longest a note plays;
-     envHold 1 keeps it open until the note-off. attack / release (1 ms .. 10
-     s, 1 ms each by default: a click-free gate) fade the voice in when a note
-     starts and out once its gate ends; a new note rises from where the fade
-     is.
-   · Stutter: TRIG latches POS; REPEATS retrigger pulses every INTERVAL
-     samples re-latch the playhead (no record buffer).
-   · Engine rate 48014.3 Hz (PLL 49.1667 MHz); tempo and pitch are
-     compensated.
-   · Outputs: voice 0 (drums) on the left channel, every other voice on the
-     right; /slot/n/out 0 left, 1 right, 2 both.
-   · Voices: 0 plays /drums, 1 and 2 play /melody. Defaults: time stretcher,
-     drum notes on transients, the melody voices with bgAdvance (the drums
-     without).
-   · bgAdvance: a note starts from pos + the file's own playhead in real time,
-     the time since Start at the file's sample rate wrapped at its length (no
-     tempo, no rate; after a buffer switch the new file's own playhead), then
-     the playhead runs at rate from there (slow, reverse ...). Not synced to
-     the bars: a long file plays a different part on every pass.
+     shrinks the analysis window (sharper in time, blurrier in pitch). At
+     their defaults they leave the PV as it is.
+   · NOTE MODE (/slot/<n>/noteMode): 0 notes 0..127 spread over the sample (0
+     = the first frame, 127 = the last), 1 note k -> transient k mod n (note 0
+     = the first, so with 4 transients notes 0 4 8 .. play the first), 2 the
+     note's position moved to the nearest transient within half a 16th. A
+     sample without transients plays as 0.
+   · GATE: a length in bars (1/32 bar to 16 bars on the MIDI pages), in real
+     time (240/bpm s per bar), the same for every loop at a given bpm. A
+     note-off ends the gate early (1 ms ramp), so the gate length is the
+     longest a note plays; envHold 1 keeps it open until the note-off. attack
+     / release (1 ms .. 10 s, 1 ms each by default: a click-free gate) fade
+     the voice in when a note starts and out once its gate ends; a new note
+     rises from where the fade is.
+   · STUTTER: a note latches the playhead's position; repeats retriggers it
+     that many times, every interval samples.
+   · The engine runs at 48014.3 Hz (PLL 49.1667 MHz); tempo and pitch are
+     scaled to it.
+   · OUTPUTS: voice 0 (drums) on the left channel, every other voice on the
+     right; /slot/<n>/out 0 left, 1 right, 2 both.
+   · VOICES: 0 plays /drums, 1 and 2 play /melody. Defaults: the phase
+     vocoder, drum notes on transients, the melody voices with bgAdvance (the
+     drums without).
+   · BACKGROUND PLAYHEAD (bgAdvance): each file has a playhead of its own that
+     runs in real time from MIDI Start, at the file's sample rate, wrapping at
+     its end. A note starts from pos plus that playhead and moves at rate from
+     there, so a long file plays a different part on every pass, as if it had
+     been playing all along.
 
 
  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
@@ -272,14 +297,13 @@
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
    FAT32 or exFAT, MBR or GPT. Folders are libraries: /drums -> voice 0,
-   /melody -> voices 1 and 2 (/bass and /kick are indexed too, no voice
-   plays them). WAV PCM
-   8/16/24/32-bit or float 32/64-bit, 1-8 channels (mixed to mono), any rate.
+   /melody -> voices 1 and 2. WAV PCM 8/16/24/32-bit or float 32/64-bit, 1-8
+   channels (mixed to mono), any rate.
    · BANKS: every subfolder is a bank; loose files are packed in name order
      into banks of up to 5.5 MB / 127 files (4 banks resident with the synth,
      whose wavetables take the top 8 MB of the SDRAM; 5 without it). A voice's
      whole bank sits in SDRAM: CC1 / bufNum switch instantly inside it.
-     Program change / /slot/n/bank loads the new bank in the background, the
+     Program change / /slot/<n>/bank loads the new bank in the background, the
      requested sample first (~0.1-0.3 s), while the old bank keeps playing;
      the next bank is prefetched, so stepping banks upward is usually instant.
      Loading ~2 MB/s.
@@ -292,7 +316,7 @@
    · INDEX: <dir>/.smpidx caches format, length, BPM, peak per WAV (name +
      size + date); only new or changed files are parsed (848 files index in
      ~0.8 s). A file in a format the board can't play (e.g. ADPCM) is named at
-     boot and skipped; it doesn't make the index new.
+     boot and skipped.
    · CARD ACCESS (fw/sdc.c, from LiteX's driver): litesdcard drops a command
      response with a bad CRC without saying so and skips the data phase,
      leaving the card waiting for a block (and, on a write, the block in the
@@ -309,8 +333,7 @@
      the playhead moves to the same sixteenth of the bar in the new loop:
      switches crossfade, no gap.
    · BACKUP: host/sd_backup.sh copies the whole card to
-     ~/Music/fpga_sd_full_<date> and compares it (only reads the card; these
-     copies are never deleted by the tools).
+     ~/Music/fpga_sd_full_<date> and compares it (it only reads the card).
    · PREPARING A CARD ON THE PC (faster loads, nothing left to analyse on the
      board), also after adding new samples: host/prepare_sd.sh
      /run/media/$USER/FPGA reports, ... --write backs the card up to
@@ -325,9 +348,9 @@
      below their folder's target (drums -12, melody -14 LUFS by default,
      --target folder=LUFS) are raised to it: a 3-band compressor and a
      look-ahead limiter (at most --limit dB, default 6) make the room, the
-     peak stays at full scale. Louder files stay as they are (the board would
-     bring a lower peak back up). A levelled file carries a "lvl " chunk after
-     its audio and isn't levelled again; --no-loudness skips the stage.
+     peak stays at full scale. Louder files stay as they are (the board
+     normalises every sample's peak). A levelled file carries a "lvl " chunk
+     after its audio and isn't levelled again; --no-loudness skips the stage.
    · TRANSIENTS: <dir>/.smptr caches up to 64 onsets per sample (at most one
      per 1/64 of the sample, the strongest), found by spectral flux
      (fw/onsets.c, after FluCoMa's OnsetSlice) on the PC by host/prepare_sd.sh
@@ -351,17 +374,16 @@
 
    ░▒▓ MIDI FIGHTER TWISTER ▓▒░ ··············································
 
-   A Midi Fighter Twister gets a port of its own (fw/twister.c, never the
-   MIDI pages: its channels would collide with them), with MIDI out to it.
-   With its encoders set to relative (Enc 3FH/41H in its configuration;
-   host/mft_web.sh serves a browser editor for it), the board owns every
-   value: the left side
-   buttons step through the instruments (drums, melody 1, melody 2, synth osc
-   / filter+env / mod / routes, harmony, cutter, reverb), its four banks are
-   their pages, the E16's (fw/e16_layout.h: related controls in one row, never
-   split over two banks, each parameter in one place only, the Machinedrum's
-   live controls and presets left out), the rings follow the parameters
-   whatever moves them, controls without one are dark.
+   A Midi Fighter Twister gets a port of its own (fw/twister.c; not through
+   the MIDI pages), with MIDI out to it. With its encoders set to relative
+   (Enc 3FH/41H in its configuration; host/mft_web.sh serves a browser editor
+   for it), the board owns every value: the left side buttons step through the
+   instruments (drums, melody 1, melody 2, synth osc / filter+env / mod /
+   routes, harmony, cutter, reverb), its four banks are their pages, the E16's
+   (fw/e16_layout.h: related controls in one row, never split over two banks,
+   each parameter in one place only, the Machinedrum's live controls and
+   presets left out), the rings follow the parameters whatever moves them,
+   controls without one are dark.
 
    Turning acts on the parameter itself, finer than 128 steps (the synth's and
    the reverb's knobs, the voices' curves interpolated; the cutter's
@@ -411,12 +433,11 @@
    separation maxGrains tempoLock bgAdvance envHold pvTransient; velocity =
    volume (a multiplier on top of amp, also while a cutter plays the voice:
    0..1 up to 63, then up to +12 dB at 127), pitch bend = cutter handover
-   (voice 0) / noteMode (the MD sends only its 7 coarse bits), mod wheel =
-   grains / time stretcher, aftertouch = grainDur. gate: 1/32 bar .. 16 bars,
-   exponential (64 ~ 3/4 bar), also while the cutter plays. "noteOff": false
-   on a page: note-offs don't end its gate. midimap defaults rewrites the file
-   with these (the old one stays as /midimap.json.bak). Other channels use the
-   Monomachine table.
+   (voice 0) / noteMode, mod wheel = grains / time stretcher, aftertouch =
+   grainDur. gate: 1/32 bar .. 16 bars, exponential (64 ~ 3/4 bar), also while
+   the cutter plays. "noteOff": false on a page: note-offs don't end its gate.
+   midimap defaults rewrites the file with these (the old one stays as
+   /midimap.json.bak). Other channels use the Monomachine table.
 
    The synth has a page of its own on channel 9 ("synth"), laid out for a drum
    machine's MIDI track (six CCs, mod wheel, aftertouch, pitch bend): notes
@@ -476,17 +497,17 @@
      folders] writes the built-ins (basic, saw, square, pwm, sine, formant,
      fold) and any wavetable WAVs (frames from the "clm " chunk, else 2048
      samples; other sizes resampled, up to 256 frames) as
-     /wavetables/NNN_name.wtl: their band-limited levels, ready for SDRAM.
-     The board takes up to 2048 (names up to 63 characters; a longer one is
+     /wavetables/NNN_name.wtl: their band-limited levels, ready for SDRAM. The
+     board takes up to 2048 (names up to 63 characters; a longer one is
      skipped with a console line): the file's number is its index, aBank /
-     bBank pick a bank of 128 (16 banks) and aTable / bTable the table
-     in it (two MIDI controls, like the sample banks). The chosen table loads
-     in the background while the old one plays, the next one ahead; four stay
-     in the 8 MB. The board only reads them. host/wt_banks.sh <clone> <dir>
-     lays out a clone of mattetti's wavetable collection on GitHub as banks
-     1..13 (digital, analog + EDM, classic, by instrument, by manufacturer,
-     and its single-cycle folders as one table each) next to the card's first
-     128 (prepare_wt --first N numbers from N; --table-per-folder).
+     bBank pick a bank of 128 (16 banks) and aTable / bTable the table in it
+     (two MIDI controls, like the sample banks). The chosen table loads in the
+     background while the old one plays, the next one ahead; four stay in the
+     8 MB. host/wt_banks.sh <clone> <dir> lays out a clone of mattetti's
+     wavetable collection on GitHub as banks 1..13 (digital, analog + EDM,
+     classic, by instrument, by manufacturer, and its single-cycle folders as
+     one table each) next to the card's first 128 (prepare_wt --first N
+     numbers from N; --table-per-folder).
    · LOW-PASS GATE (filter model 3, after Parker and D'Angelo's model of the
      Buchla 292, DAFx-13; host/lpg_ref.py checks the form the microcode uses
      against the paper's): a vactrol-driven gate that closes by itself. cutoff
@@ -529,35 +550,33 @@
      set (the rings, a turn and the saved state see it), the route moves the
      sound, and the knob comes back when the route goes. They read each LFO
      from a copy of its own that no note restarts (a synced one on the clock's
-     32nds, its phase knob the offset; a generator as it steps) and are never
-     in a synth preset, so a preset from the Machinedrum doesn't rewire the
-     reverb or the cutter. fw/sysroute.c, console "synth routes";
-     host/test_sysroute.c checks them against stand-ins of the voices, the
-     reverb and the link.
+     32nds, its phase knob the offset; a generator as it steps) and are not
+     part of the synth presets, so loading a preset leaves them as they are.
+     fw/sysroute.c, console "synth routes"; host/test_sysroute.c checks them
+     against stand-ins of the voices, the reverb and the link.
    · PRESETS on the card, /presets/NNN_name.json (fw/synth_preset.h: the patch
      in natural units with the parameter names, the tables by name). presetA
      and presetB pick two by number, presetMorph morphs the patch between them
      (knobs move along their curve, switches and tables change at the middle);
      a program change on channel 9 picks A. Preset 0 is the power-up sound
-     when the card has it. Console synth save <n> [name] (the board writes the
-     current patch: only on request), synth load <n>, synth delete <n>, synth
-     presets, synth dump. synth keep (the Twister's right top button) writes
-     the patch as it sounds over preset A when the morph is below the middle
-     (0..62 of 127), over B above it (64..127), nothing at 63; the morph then
-     goes to that end, so the sound stays, and a MIDI knob on the morph takes
-     it again only once it reaches that value (pickup: the Machinedrum can't
-     be told). synth undo (right bottom) puts the last keep's preset and the
-     morph back (one step; the sound stays until the morph moves). A save goes
-     to a temporary file, is read back and compared, then replaces the old
-     file, so a failed write leaves the old preset (the card's driver recovers
-     the faults the SD core hides, see 05). It takes ~0.4 s of card work, with
-     MIDI and the synth served between its steps as during a bank load.
-     Console sdwt <KB> writes, reads back and compares a scratch file
-     /sdwt.bin, sdwt stress <n> n of them at random sizes, sdwt rm removes it.
-     host/lpg_presets.py builds a set around the low-pass gate and the bounce
-     (lab renders each in the simulator for its level, upload saves them
-     through the board), host/gen_presets.py presets 90..100 around the
-     generator LFOs; host/card_presets.sh puts a set on the card on the PC
+     when the card has it. Console synth save <n> [name] (the current patch),
+     synth load <n>, synth delete <n>, synth presets, synth dump. synth keep
+     (the Twister's right top button) writes the patch as it sounds over
+     preset A when the morph is below the middle (0..62 of 127), over B above
+     it (64..127), nothing at 63; the morph then goes to that end, so the
+     sound stays, and a MIDI knob on the morph takes it again only once it
+     reaches that value (pickup). synth undo (right bottom) puts the last
+     keep's preset and the morph back (one step; the sound stays until the
+     morph moves). A save goes to a temporary file, is read back and compared,
+     then replaces the old file, so a failed write leaves the old preset (the
+     card's driver recovers the faults the SD core hides, see 05). It takes
+     ~0.4 s of card work, with MIDI and the synth served between its steps as
+     during a bank load. Console sdwt <KB> writes, reads back and compares a
+     scratch file /sdwt.bin, sdwt stress <n> n of them at random sizes, sdwt
+     rm removes it. host/lpg_presets.py builds a set around the low-pass gate
+     and the bounce (lab renders each in the simulator for its level, upload
+     saves them through the board), host/gen_presets.py presets 90..100 around
+     the generator LFOs; host/card_presets.sh puts a set on the card on the PC
      (the older files of those numbers kept aside, then removed).
    · LIVE CONTROLS for a drum machine's few knobs, offsets on whatever the
      preset set (not saved in presets): liveAttack (every attack), liveLength
@@ -638,8 +657,7 @@
    position) would replace both and drop out until they load. In poly mode
    each voice plays at 1/sqrt(3) so three voices don't clip; a DC blocker (7.5
    Hz) follows the decimator, and the plate reverb has one on its input and
-   its return (its gain at DC is large: an offset in the send pinned the
-   return to a rail).
+   its return.
 
    ░▒▓ THE RTL ▓▒░ ···························································
 
@@ -671,19 +689,19 @@
      python3 soc/ulx3s_sampler.py --build [--synth-voices 2]
 
    Out of context the oscillators take 7.1k LUTs, 15 block RAMs and 17
-   multipliers (70 MHz), the filter engine 7.0k LUTs, 13 block RAMs (9 of
-   them its register files, read a cycle ahead, with a bypass for the write
-   at the read's own edge) and 15 multipliers (61 MHz). Of the 1024 cycles
-   per sample, the oscillators use 925 with 3 voices x 2 oscillators x
-   unison 4, the filter engine 981 with four TB-303 slots. In the full
-   gateware it needs all 208 block RAMs (with the BIOS built with LTO and
-   without its console, commands, SD-card boot and banner, which frees 15;
-   the boot sequence, flash or serial, stays) and 90 % of the logic; routing
-   then takes 1-4 hours. Seed 2 (the default): audio 53.8 MHz (49.15
-   needed), sys 47.9 (45), USB 75.6 (48); 208 / 208 block RAMs, 90 % of the
-   logic, 94 multipliers. The USB host's control port sits behind a register
-   stage (_WbSlice in soc/ulx3s_sampler.py): the shared bus's decode into
-   its clock-crossing inputs had become the sys clock's worst path.
+   multipliers (70 MHz), the filter engine 7.0k LUTs, 13 block RAMs (9 of them
+   its register files, read a cycle ahead, with a bypass for the write at the
+   read's own edge) and 15 multipliers (61 MHz). Of the 1024 cycles per
+   sample, the oscillators use 925 with 3 voices x 2 oscillators x unison 4,
+   the filter engine 981 with four TB-303 slots. In the full gateware it needs
+   all 208 block RAMs (with the BIOS built with LTO and without its console,
+   commands, SD-card boot and banner, which frees 15; the boot sequence, flash
+   or serial, stays) and 90 % of the logic; routing then takes 1-4 hours. Seed
+   2 (the default): audio 53.8 MHz (49.15 needed), sys 47.9 (45), USB 75.6
+   (48); 208 / 208 block RAMs, 90 % of the logic, 94 multipliers. The USB
+   host's control port sits behind a register stage (_WbSlice in
+   soc/ulx3s_sampler.py), which keeps the shared bus's decode off the sys
+   clock's critical path.
 
    ░▒▓ THE MODEL ▓▒░ ·························································
 
@@ -825,37 +843,34 @@
    its knobs stay where they are; switched in a phrase it acts from the
    current bar, off bringing back the phrase's own bars (as they were before
    the tala), on growing a tala from this bar. CC 35-45 are free.
-   host/test_cutter_rhythm.c checks each principle against its definition,
-   that the free CCs 39-42 change nothing, and the
-   switch; host/cutter_gaps.c how long voice 0 goes without a hit or a held
-   gate; host/test_cutter_voices.c the three cutters (each on its own voice,
-   the same phrase grid, their own dice and history).
+   host/test_cutter_rhythm.c checks each principle against its definition and
+   the switch; host/cutter_gaps.c how long voice 0 goes without a hit or a
+   held gate; host/test_cutter_voices.c the three cutters (each on its own
+   voice, the same phrase grid, their own dice and history).
 
-   The time page (CC 47.., the controllers' cutter bank 3) acts on heard
-   time: the cutter keeps what it played, 16th by 16th (2048 of them, a
-   take per phrase), and plays against it. All it adds sits on the 16th
-   grid at the voice's own speed: no hit moves in time. At rest (all 0, the
-   memory and the forecast 64) the cutter plays as without it. CC 47 haunt:
-   the take some phrases back pulls this one's choices to its own (a cut or
-   none, the move, where it read), silently. CC 48 how far back (1..16
-   phrases). CC 49 memory: how many phrases the forecast learns from (1..16,
-   8 at start-up). CC 50 the forecast (the chance of a cut on each 16th from
-   the history: the same 16th in the kept takes and this take's bars so far,
+   The time page (CC 47.., the controllers' cutter bank 3) acts on heard time:
+   the cutter keeps what it played, 16th by 16th (2048 of them, a take per
+   phrase), and plays against it. All it adds sits on the 16th grid. At rest
+   (all 0, the memory and the forecast 64) the cutter plays as without it. CC
+   47 haunt: the take some phrases back pulls this one's choices to its own (a
+   cut or none, the move, where it read), silently. CC 48 how far back (1..16
+   phrases). CC 49 memory: how many phrases the forecast learns from (1..16, 8
+   at start-up). CC 50 the forecast (the chance of a cut on each 16th from the
+   history: the same 16th in the kept takes and this take's bars so far,
    combined by their certainty as in IDyOM): above the centre the cutter
    fulfils it, below it betrays it. CC 51 ghosts: the old take's cuts where
    this one has none, faint for a 16th. CC 52 pre-echo: a cut the forecast
    expects, faint, a 16th before it. CC 55 eerie presence: once a phrase at
    most, the cut the forecast is surest of is left out (a silence). CC 56
-   eerie absence: a faint sound where it is surest nothing comes. CC 57
-   weird: rarely a cut from a sample 3..8 further along the bank, then back.
-   CC 58 departed agent: how often a rule (one move every 3, 5, 6 or 7
-   16ths) visits for 1..4 phrases, then leaves. CC 62 is the page's switch
-   (the bank's bottom right, on at start-up): off, the page is at rest from
-   the next 16th (a visiting agent leaves) and its knobs stay where they
-   are; what is heard is still kept, so the forecast and the haunt have
-   their history when it is on again. CC 53, 54, 59-61 are free.
-   host/test_cutter_time.c checks the rest, the grid, each knob and the
-   switch.
+   eerie absence: a faint sound where it is surest nothing comes. CC 57 weird:
+   rarely a cut from a sample 3..8 further along the bank, then back. CC 58
+   departed agent: how often a rule (one move every 3, 5, 6 or 7 16ths) visits
+   for 1..4 phrases, then leaves. CC 62 is the page's switch (the bank's
+   bottom right, on at start-up): off, the page is at rest from the next 16th
+   (a visiting agent leaves) and its knobs stay where they are; what is heard
+   is still kept, so the forecast and the haunt have their history when it is
+   on again. CC 53, 54, 59-61 are free. host/test_cutter_time.c checks the
+   rest, the grid, each knob and the switch.
 
    The core is the arrangement: every hit reads from (progress +
    bar offset + metric stability) rounded to 1/16 of the buffer, so the loop's
@@ -905,18 +920,17 @@
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
    The board has no shutdown (it is unplugged), so it keeps its playing state
-   itself: every synth knob (presets A / B and the morph too, so tweaks
-   never kept come back), each sampler voice's controls (bank and sample
-   included), the reverb, the cutter channel's CCs (sent to the ESP when its
-   link comes up), the Twister's instrument and bank, MIDI clock follow. About
-   5 s after the last change (at most every 30 s while things keep changing)
-   it writes them to the board's SPI flash: a ring of 256 sectors at 13 MB,
-   below the top 2 MB its protection bits cover (fw/state.c, records in
-   fw/state_rec.c: items keyed by name hashes, a sequence number and a CRC;
-   the header page goes last and the record is read back). At boot the newest
-   valid record comes back, so a write cut short by the power only loses that
-   one save. Nothing goes to the SD card. A Machinedrum kit load still sends
-   its own values over them.
+   itself: every synth knob (presets A / B and the morph too, so tweaks never
+   kept come back), each sampler voice's controls (bank and sample included),
+   the reverb, the cutter channel's CCs (sent to the ESP when its link comes
+   up), the Twister's instrument and bank, MIDI clock follow. About 5 s after
+   the last change (at most every 30 s while things keep changing) it writes
+   them to the board's SPI flash: a ring of 256 sectors at 13 MB, below the
+   top 2 MB its protection bits cover (fw/state.c, records in fw/state_rec.c:
+   items keyed by name hashes, a sequence number and a CRC; the header page
+   goes last and the record is read back). At boot the newest valid record
+   comes back, so a write cut short by the power only loses that one save. A
+   Machinedrum kit load still sends its own values over them.
 
    DEFAULTS: hold UP for 2 s while it runs (it then reboots), or hold it while
    plugging in and for about 10 s after (the firmware starts about 8 s after
